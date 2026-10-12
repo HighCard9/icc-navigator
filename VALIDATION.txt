@@ -1,63 +1,58 @@
-ICC Navigator 0.6.0 EXPERIMENTAL -- native background input bridge
+ICC Navigator 0.6.1 -- wall clearance and delayed-feedback steering
 
+USER LIVE RESULT
+The user confirmed 0.6.0 background movement works. They reported jittery turns
+and collision with walls while turning. This release addresses those reports;
+its new movement behavior has not yet been tested in the live client here.
+The native 32-bit helper and DLL are byte-for-byte identical to 0.6.0.
+
+CHANGES
+- 1.25-yard target clearance from mesh boundaries with endpoint taper.
+- Dense offsets, convex-corner refinement, and sampled full-segment checks.
+- No fallback to a wall-hugging path when the clearance route cannot fit.
+- Startup probe sensitivity seeds steering; one unobserved pulse at a time.
+- Smaller pulses, 40 ms minimum pulse spacing, W start/stop hysteresis.
+- W release and 180 ms settling before sharper turns.
+- Forward movement stops when the current heading crosses a mesh boundary
+  within 1.1 yards. This does not detect obstacles missing from the mesh.
+
+CHECKS
 Icecrown Citadel: loaded 70 tiles, 195977 polygons
-1 Complete static ground route. Doors, encounter hazards and movement are not evaluated. points=5 length=70.9131 snap=0.330807,0.122467
+1 Ground route with 1.25-yard target wall clearance (tapered at endpoints). Doors and moving obstacles are not evaluated. points=6 length=70.9076 snap=0.330807,0.122467
 -350,2211,42.3308
--362.667,2212.75,41.8558
--384,2215.71,42.1225
--405.333,2218.67,42.1225
+-363.852,2212.92,41.8706
+-378.074,2214.89,42.0484
+-392.296,2216.86,42.1225
+-406.462,2218.92,42.1225
 -420,2222,42.1225
 PASS: 20 distinct-tile boundary route checks
 PASS: route, reverse, same-point, unreachable, wrong-height and non-finite checks
 PASS: map switching, wrong-map coordinates, unsupported map and reload
 Stormwind area: loaded 30 tiles, 87842 polygons
-1 Complete static ground route. Doors, encounter hazards and movement are not evaluated. points=6 length=35.6924 snap=0.265686,0.317566
+1 Ground route with 1.25-yard target wall clearance (tapered at endpoints). Doors and moving obstacles are not evaluated. points=4 length=35.6781 snap=0.265686,0.317566
 -8833.38,628.628,94.2723
--8839.4,640,95.4093
--8844.03,648.73,96.9867
--8844.36,649.357,97.1216
--8849.73,659.487,97.2909
+-8839.95,641.027,95.5855
+-8846.24,652.903,97.3411
 -8850,660,97.3176
 PASS: 20 distinct-tile boundary route checks
 PASS: route, reverse, same-point, unreachable, wrong-height and non-finite checks
 PASS: map switching, wrong-map coordinates, unsupported map and reload
 PASS: object traversal, cache, cyclic list, GUID mismatch, invalid health, disconnected client
-PASS: 105 mouse-steering simulations (sensitivity, timestep, speed, corners, wraparound, both meshes)
+PASS: 111 mouse-steering simulations (sensitivity, timestep, speed, corners, wraparound, both meshes)
 PASS: stop on stale/invalid readings, changed GUID, death, jump, route deviation, no forward/turn progress, explicit stop
 PASS: background message coordinates/key bits, acquisition failures, release retry, no repeat flood, bounds, bidirectional mouse probe, ignored/wrong/unsafe feedback
-
 PASS: native bridge queue capacity, mouse bounds/wraparound, consumed release gate, heartbeat wraparound
-PASS: supplied client SHA-256 embedded correctly; native queue and mouse signatures match
-PASS: substituted import slots and internal right-button ID verified against supplied PE
-PASS: x64 Navigator and x86 helper/DLL cross-compilation; expected hook export and imports
+PASS: solid-building detour, full-segment clearance (minimum 1.17475 yd), delayed corner driving (0/50/100/150 ms), reverse route, endpoint taper, narrow-passage rejection
 
-WINDOWS AND LIVE-TEST LIMITS
-- Zig 0.13.0 builds completed. New bridge sources compile with -Wall -Wextra.
-- The host uses SetWindowsHookExW. The DLL uses VirtualProtect to substitute
-  selected in-process API pointers and invokes the inspected input queue.
-  No WriteProcessMemory, VirtualAllocEx or CreateRemoteThread imports are used;
-  this is nevertheless an injected DLL and in-process memory modification.
-- The DLL imports no physical cursor setter or SendInput. This static check does
-  not prove that every game/driver/overlay cursor path has been isolated.
-- The supplied executable and the original WRobot binaries are not distributed.
-- 0.5.0 live diagnostics showed no turn response and no W start. 0.4.0 CTM was
-  reported to crash; its cause remains unknown. CTM is still absent.
-- No Windows runtime or live WoW execution was available here. Hook loading,
-  native dispatch, virtual cursor behavior, stopping and crash-free operation
-  of 0.6.0 remain UNVERIFIED. Existing movement tests are simulations; the new
-  portable tests cover guards, not native Windows execution.
-- Startup requires the exact inspected executable hash and selected in-memory
-  signatures. Runtime third-party modifications outside those signatures are
-  not exhaustively validated.
-- The bidirectional turn probe still gates W. This is only the first live gate;
-  verify F8/manual stop and independent desktop-cursor movement separately.
-- The module remains pinned until WoW exits. After successful release it restores
-  its substituted pointers and becomes dormant. Restart WoW before a DLL upgrade.
-- A frozen game thread cannot execute its timer or releases until it resumes.
-  Failed release/restoration remains pending; it is not reported as successful.
-- One-client experimental movement only. No simultaneous ten-client controller.
+The synthetic building test densely samples the route at 0.025-yard intervals.
+Minimum observed clearance: 1.17475 yards, against a 1.25-yard target with
+sampling/numeric tolerance. Four simulated driving cases stayed on the mesh
+while rounding the building. This is not a universal exact-clearance guarantee.
+The actual 95-yard Stormwind route from the earlier diagnostics also plans.
+Native input-bridge code is unchanged; live mouse lag, frame rate, collision
+geometry differences, and corners outside these tests remain live-test limits.
 
 BUILD OUTPUTS
-ICCNavigator.exe: 715264 bytes; SHA256 6a28a984f25cb9de8623199a15fa50091f9ad0257031c0939b8e02a7c1a0d703
+ICCNavigator.exe: 735232 bytes; SHA256 1ab786bfbc99f2032e7601092a62ac8bc77a7245ea9cff4ef265c0b7c90e5038
 ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
 ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219

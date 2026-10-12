@@ -1,4 +1,4 @@
-ICC NAVIGATOR 0.6.0 EXPERIMENTAL -- NATIVE BACKGROUND W + MOUSE
+ICC NAVIGATOR 0.6.1 EXPERIMENTAL -- NATIVE BACKGROUND W + MOUSE
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
@@ -7,6 +7,18 @@ Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
 Restart WoW before upgrading this bridge after a previous bridge test.
 CTM is not included or used. Leave CTM disabled in WoW.
 
+STEERING AND CLEARANCE UPDATE
+0.6.0 background movement was confirmed working by the user. This update targets
+1.25 yards of extra clearance from mesh edges and checks the adjusted path segments.
+The margin tapers near your captured start and destination. Very narrow passages
+are rejected. It is not a guarantee against walls missing from the map data.
+Steering now calibrates from the startup test and waits for turn feedback before
+sending another correction. Sharp turns pause W for 180 ms; small corrections use
+W hysteresis to avoid rapid stop/start behavior. A forward mesh check also stops
+movement if the current heading would cross a boundary within 1.1 yards.
+The native helper and DLL are identical to 0.6.0. Test the changes on a short route
+with a street corner first; F8 remains the stop key.
+
 WHAT THIS BUILD DOES
 The previous posted-mouse-message test failed in the supplied diagnostics.
 This build loads a small helper DLL into the selected client. It sends W and
@@ -14,7 +26,8 @@ relative mouse events through the client's input queue and substitutes virtual
 cursor/key state inside that client. It temporarily changes in-process API
 pointers; it does not modify wow.exe on disk. Normal stop restores those pointers.
 The DLL remains dormant in memory until WoW exits to keep callbacks valid.
-This is an experimental native adapter, not proven working background support.
+The user has confirmed basic background movement; the new steering and clearance
+changes still need live testing. Ten-client control is not implemented.
 
 FIRST TEST IN STORMWIND
 1. Keep one WoW window visible and unminimized. Disable autorun, dismount,

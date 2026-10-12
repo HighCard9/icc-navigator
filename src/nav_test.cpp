@@ -29,6 +29,13 @@ int main(int argc, char **argv) {
   assert(!n.route(a, {std::numeric_limits<float>::quiet_NaN(), 0, 0}).complete);
   auto back = n.route(b, a);
   assert(back.complete);
+  if (profile.id == 0) {
+    auto live =
+        n.route({-8855.94f, 598.531f, 92.052f}, {-8935.92f, 549.063f, 94.346f});
+    if (!live.complete)
+      std::cerr << "Reported Stormwind route: " << live.message << '\n';
+    assert(live.complete);
+  }
   auto same = n.route(a, a);
   assert(same.complete);
   int crossings = 0;

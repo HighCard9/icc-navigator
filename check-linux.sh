@@ -13,3 +13,5 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/background_input_test.cpp -o .ch
 .checks/background_input_test
 g++ -std=c++17 -O2 src/bridge_safety_test.cpp -o .checks/bridge_safety_test
 .checks/bridge_safety_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/clearance_test.cpp vendor/Detour/Source/*.cpp -o .checks/clearance_test
+.checks/clearance_test

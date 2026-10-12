@@ -25,6 +25,9 @@ public:
   bool load(const std::filesystem::path &directory, std::string &error,
             int mapId = 631);
   RouteResult route(Position start, Position end);
+  static constexpr float wallMargin = 1.25f;
+  float wallClearance(Position point, float radius = 3.0f) const;
+  bool walkableSegment(Position start, Position end, float margin = 0) const;
   int tileCount() const { return tiles_; }
   int polygonCount() const { return polygons_; }
   const dtNavMesh *mesh() const { return mesh_; }
@@ -36,4 +39,6 @@ private:
   dtNavMeshQuery *query_ = nullptr;
   int tiles_ = 0, polygons_ = 0;
   void clear();
+  bool ground(Position point, dtPolyRef &ref, Position &snapped) const;
+  bool offsetRoute(std::vector<Position> &points) const;
 };

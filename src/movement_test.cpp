@@ -16,7 +16,7 @@ ClientState character(Position p = {}) {
 
 void simulate(const std::vector<Position> &path, float initialFacing,
               float mouseSensitivity, int frameMs, float speed,
-              Navigation *ground = nullptr, bool delayedInput = false) {
+              Navigation *ground = nullptr, unsigned delayFrames = 0) {
   auto s = character(path.front());
   s.facing = initialFacing;
   RouteFollower f;
@@ -38,14 +38,14 @@ void simulate(const std::vector<Position> &path, float initialFacing,
       assert(!d.forward && !d.turn);
       return;
     }
-    int pixels = mouse.step(s.facing, d.headingError, d.turn != 0);
+    int pixels = mouse.step(s.facing, d.headingError, d.turn != 0, now);
     assert(std::abs(pixels) <= 60);
     if (std::abs(d.headingError) <= 0.5f)
       assert(std::abs(pixels) <= 20);
     bool forward = d.forward;
-    if (delayedInput) {
+    if (delayFrames) {
       inputQueue.push_back({pixels, forward});
-      if (inputQueue.size() > 1) {
+      if (inputQueue.size() > delayFrames) {
         pixels = inputQueue.front().first;
         forward = inputQueue.front().second;
         inputQueue.pop_front();
@@ -78,10 +78,11 @@ int main() {
           simulate(bent, facing, gain, dt, speed);
           ++scenarios;
         }
-  for (float gain : {0.001f, 0.006f, 0.04f}) {
-    simulate(bent, 3.1f, gain, 50, 7, nullptr, true);
-    ++scenarios;
-  }
+  for (float gain : {0.001f, 0.006f, 0.04f})
+    for (unsigned delay : {1u, 2u, 3u}) {
+      simulate(bent, 3.1f, gain, 50, 7, nullptr, delay);
+      ++scenarios;
+    }
   for (const auto &profile : mapProfiles) {
     Navigation nav;
     std::string error;
@@ -132,6 +133,28 @@ int main() {
   begin();
   f.stop();
   assert(!f.step(s, 50).stopReason.empty());
+  // Stale feedback cannot queue a second mouse correction behind the first.
+  MouseSteering delayed;
+  delayed.reset(0, 0.006f);
+  const int pulse = delayed.step(0, 1, true, 50);
+  assert(pulse < 0);
+  assert(delayed.step(0, 1, true, 100) == 0);
+  assert(delayed.step(0, 1, true, 150) == 0);
+  assert(delayed.step(0, 1, true, 200) == 0);
+  assert(delayed.step(-pulse * 0.006f, 0.7f, true, 250) < 0);
+  // W remains stable across small heading noise, but releases before a sharp
+  // turn.
+  begin();
+  assert(f.step(s, 50).forward);
+  s.facing = 0.10f;
+  assert(f.step(s, 100).forward);
+  s.facing = -0.13f;
+  assert(f.step(s, 150).forward);
+  s.facing = 0.5f;
+  auto brake = f.step(s, 200);
+  assert(!brake.forward && !brake.turn);
+  assert(!f.step(s, 300).turn);
+  assert(f.step(s, 400).turn);
   std::cout << "PASS: " << scenarios
             << " mouse-steering simulations (sensitivity, timestep, speed, "
                "corners, wraparound, both meshes)\n";

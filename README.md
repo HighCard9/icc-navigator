@@ -1,9 +1,17 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.6.0 experimental** adds a native background input bridge for the exact inspected client executable. **Live Windows/WoW operation has not been verified.**
+Version **0.6.1 experimental** adds a native background input bridge for the exact inspected client executable. The user confirmed that background movement works in 0.6.0. The new steering and clearance changes in 0.6.1 need a live test.
 
-## What changed
+## Steering and wall clearance in 0.6.1
+
+- Routes target **1.25 yards of extra clearance from navmesh boundaries**, tapering near captured endpoints. Offset segments are refined and checked; a corner shortcut is accepted only after its whole segment passes. This is sampled mesh clearance, not an exact offset from every visible wall.
+- Routes that cannot fit this margin are rejected; no silent wall-hugging fallback is used. Endpoints remain where they were captured.
+- Steering uses sensitivity measured by the startup probe and waits for each outstanding correction to show up in facing feedback. Smaller pulses and W hysteresis reduce oscillation.
+- Sharp turns release W and allow 180 ms to settle before steering. A forward mesh ray stops movement when the current heading crosses a boundary within 1.1 yards.
+- The working 0.6.0 native helper and DLL are unchanged.
+
+## Background input backend
 
 The user tested 0.5.0: four window messages were queued, facing did not change, and the turn check correctly prevented W. Inspection of the supplied executable found that its mouse handler reads the physical cursor instead of posted coordinates.
 
@@ -20,7 +28,7 @@ The three required outputs are `ICCNavigator.exe` (64-bit), `ICCInputHost32.exe`
 
 Copy `data/mmaps/` from the complete package when building a fresh checkout. Map binaries are excluded from Git; provenance is in `data/`.
 
-Run `bash check-linux.sh` with GCC and map data to exercise both meshes, client-state reading, 105 steering simulations, and the existing turn-response probe. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
+Run `bash check-linux.sh` with GCC and map data to exercise both meshes, client-state reading, 111 steering simulations plus synthetic wall/corner driving tests, and the existing turn-response probe. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
 
 ## Limits
 

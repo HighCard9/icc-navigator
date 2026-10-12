@@ -97,6 +97,7 @@ public:
     position_ = s.position;
     facing_ = s.facing;
     phase_ = 0;
+    gain_ = 0.006f;
   }
   Result step(const ClientState &s, uint64_t now) {
     Result r;
@@ -134,6 +135,7 @@ public:
     bool responded = phase_ == 1 ? change < -0.015f : change > 0.015f;
     // Allow the first small pulse to settle before sending its opposite.
     if (responded && now - phaseBegan_ >= 350) {
+      gain_ = std::abs(change) / 12.0f;
       if (phase_ == 1) {
         facing_ = s.facing;
         phase_ = 2;
@@ -147,8 +149,12 @@ public:
     }
     if (now - phaseBegan_ > 1500)
       r.error = "Background mouse-look did not respond in both directions. W "
-                "was NOT started. Export diagnostics; this client may ignore "
-                "window mouse messages.";
+                "was NOT started. Export diagnostics to inspect native input "
+                "delivery.";
     return r;
   }
+  float gain() const { return gain_; }
+
+private:
+  float gain_ = 0.006f;
 };

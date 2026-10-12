@@ -207,10 +207,223 @@ RouteResult Navigation::route(Position start, Position end) {
   }
   for (int i = 0; i < n; ++i)
     r.points.push_back(toWorld(&straight[i * 3]));
+  if (!offsetRoute(r.points)) {
+    r.points.clear();
+    r.message =
+        "Cannot fit the wall-clearance route here. Choose a destination "
+        "in a wider passage or away from the wall.";
+    return r;
+  }
   for (size_t i = 1; i < r.points.size(); ++i)
     r.distance += distance(r.points[i - 1], r.points[i]);
   r.complete = true;
-  r.message = "Complete static ground route. Doors, encounter hazards and "
-              "movement are not evaluated.";
+  r.message = "Ground route with 1.25-yard target wall clearance (tapered at "
+              "endpoints). Doors and moving obstacles are not evaluated.";
   return r;
+}
+
+bool Navigation::ground(Position p, dtPolyRef &ref, Position &snapped) const {
+  if (!query_ || !valid(p))
+    return false;
+  auto a = toNav(p);
+  float q[3], ext[3] = {0.3f, 1.5f, 0.3f};
+  dtQueryFilter filter;
+  filter.setIncludeFlags(1);
+  if (dtStatusFailed(
+          query_->findNearestPoly(a.data(), ext, &filter, &ref, q)) ||
+      !ref)
+    return false;
+  snapped = toWorld(q);
+  return std::hypot(snapped.x - p.x, snapped.y - p.y) < 0.08f &&
+         std::abs(snapped.z - p.z) < 1.5f;
+}
+float Navigation::wallClearance(Position p, float radius) const {
+  dtPolyRef ref;
+  Position on;
+  if (!ground(p, ref, on) || !std::isfinite(radius) || radius <= 0)
+    return -1;
+  auto a = toNav(on);
+  float d, hit[3], normal[3];
+  dtQueryFilter filter;
+  filter.setIncludeFlags(1);
+  const auto status = query_->findDistanceToWall(ref, a.data(), radius, &filter,
+                                                 &d, hit, normal);
+  return dtStatusFailed(status) || dtStatusDetail(status, DT_OUT_OF_NODES) ? -1
+                                                                           : d;
+}
+bool Navigation::walkableSegment(Position start, Position end,
+                                 float margin) const {
+  if (!valid(start) || !valid(end) || !std::isfinite(margin) || margin < 0)
+    return false;
+  dtPolyRef ref;
+  Position on;
+  if (!ground(start, ref, on))
+    return false;
+  auto a = toNav(on), b = toNav(end);
+  dtQueryFilter filter;
+  filter.setIncludeFlags(1);
+  float t, normal[3];
+  dtPolyRef visited[256];
+  int count = 0;
+  auto status = query_->raycast(ref, a.data(), b.data(), &filter, &t, normal,
+                                visited, &count, 256);
+  if (dtStatusFailed(status) || dtStatusDetail(status, DT_BUFFER_TOO_SMALL) ||
+      t < 1 || count < 1)
+    return false;
+  float closest[3];
+  if (dtStatusFailed(query_->closestPointOnPoly(visited[count - 1], b.data(),
+                                                closest, nullptr)) ||
+      std::hypot(closest[0] - b[0], closest[2] - b[2]) > 0.08f ||
+      std::abs(closest[1] - end.z) > 1.5f)
+    return false;
+  if (margin <= 0)
+    return true;
+  int samples = std::max(1, int(std::ceil(distance(start, end) / 0.3f)));
+  for (int i = 0; i <= samples; ++i) {
+    float u = float(i) / samples;
+    Position p{start.x + (end.x - start.x) * u, start.y + (end.y - start.y) * u,
+               start.z + (end.z - start.z) * u};
+    if (wallClearance(p, margin + 0.1f) < margin)
+      return false;
+  }
+  return true;
+}
+bool Navigation::offsetRoute(std::vector<Position> &points) const {
+  if (points.size() < 2 || distance(points.front(), points.back()) < 0.05f)
+    return true;
+  const auto start = points.front(), end = points.back();
+  // Captured endpoints remain exact. Ease out of/into their existing clearance.
+  const float startWall = wallClearance(start), endWall = wallClearance(end);
+  if (startWall < 0 || endWall < 0)
+    return false;
+  auto required = [&](Position p) {
+    return std::min({wallMargin, startWall + 0.5f * distance(start, p),
+                     endWall + 0.5f * distance(end, p)});
+  };
+  std::vector<Position> dense{start};
+  for (size_t i = 1; i < points.size(); ++i) {
+    const auto a = points[i - 1], b = points[i];
+    int count = std::max(1, int(std::ceil(distance(a, b) / 0.6f)));
+    if (dense.size() + count > 8192)
+      return false;
+    for (int j = 1; j <= count; ++j) {
+      float t = float(j) / count;
+      dense.push_back({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                       a.z + (b.z - a.z) * t});
+    }
+  }
+  dtQueryFilter filter;
+  filter.setIncludeFlags(1);
+  auto adjust = [&](Position &p) {
+    for (int iteration = 0; iteration < 24; ++iteration) {
+      dtPolyRef ref;
+      Position on;
+      if (!ground(p, ref, on)) {
+        return false;
+      }
+      p = on;
+      auto a = toNav(p);
+      float d, hit[3], normal[3];
+      auto status = query_->findDistanceToWall(ref, a.data(), wallMargin + 0.3f,
+                                               &filter, &d, hit, normal);
+      if (dtStatusFailed(status) || dtStatusDetail(status, DT_OUT_OF_NODES))
+        return false;
+      const float wanted = required(p);
+      if (d >= wanted + 0.03f)
+        break;
+      if (!std::isfinite(normal[0]) || !std::isfinite(normal[2]) ||
+          std::hypot(normal[0], normal[2]) < 0.5f) {
+        // A funnel corner can lie exactly on a wall, giving no distance normal.
+        const dtMeshTile *tile;
+        const dtPoly *poly;
+        if (dtStatusFailed(mesh_->getTileAndPolyByRef(ref, &tile, &poly)))
+          return false;
+        float cx = 0, cz = 0;
+        for (int k = 0; k < poly->vertCount; ++k) {
+          cx += tile->verts[poly->verts[k] * 3];
+          cz += tile->verts[poly->verts[k] * 3 + 2];
+        }
+        normal[0] = cx / poly->vertCount - a[0];
+        normal[2] = cz / poly->vertCount - a[2];
+        float length = std::hypot(normal[0], normal[2]);
+        if (length < 0.001f)
+          return false;
+        normal[0] /= length;
+        normal[2] /= length;
+      }
+      const float push = std::min(0.4f, wanted + 0.07f - d);
+      float desired[3] = {a[0] + normal[0] * push, a[1],
+                          a[2] + normal[2] * push},
+            moved[3];
+      dtPolyRef visited[32];
+      int count = 0;
+      status = query_->moveAlongSurface(ref, a.data(), desired, &filter, moved,
+                                        visited, &count, 32);
+      if (dtStatusFailed(status) ||
+          dtStatusDetail(status, DT_BUFFER_TOO_SMALL) || count < 1)
+        return false;
+      float onPoly[3];
+      if (dtStatusFailed(query_->closestPointOnPoly(visited[count - 1], moved,
+                                                    onPoly, nullptr)))
+        return false;
+      p = toWorld(onPoly);
+    }
+    return wallClearance(p) + 0.1f >= required(p);
+  };
+  for (size_t i = 1; i + 1 < dense.size(); ++i)
+    if (!adjust(dense[i]))
+      return false;
+  auto clear = [&](Position a, Position b) {
+    if (!walkableSegment(a, b))
+      return false;
+    int samples = std::max(1, int(std::ceil(distance(a, b) / 0.3f)));
+    for (int i = 0; i <= samples; ++i) {
+      float t = float(i) / samples;
+      Position p{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                 a.z + (b.z - a.z) * t};
+      if (wallClearance(p, wallMargin + 0.2f) + 0.1f < required(p))
+        return false;
+    }
+    return true;
+  };
+  // Offsetting a convex corner can leave a chord inside the desired margin.
+  // Refine that chord on the mesh and project its midpoint outwards as well.
+  for (int pass = 0; pass < 6; ++pass) {
+    std::vector<Position> refined{dense.front()};
+    bool changed = false;
+    for (size_t i = 1; i < dense.size(); ++i) {
+      auto a = dense[i - 1], b = dense[i];
+      if (!clear(a, b)) {
+        if (!walkableSegment(a, b))
+          return false;
+        Position mid{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f,
+                     (a.z + b.z) * 0.5f};
+        if (!adjust(mid))
+          return false;
+        refined.push_back(mid);
+        changed = true;
+      }
+      refined.push_back(b);
+    }
+    if (refined.size() > 8192)
+      return false;
+    dense = std::move(refined);
+    if (!changed)
+      break;
+  }
+  // Keep only shortcuts whose whole segment fits; never smooth across a wall.
+  std::vector<Position> output{dense.front()};
+  for (size_t i = 0; i + 1 < dense.size();) {
+    size_t next = std::min(i + 24, dense.size() - 1);
+    while (next > i + 1 && !clear(dense[i], dense[next]))
+      --next;
+    if (!clear(dense[i], dense[next])) {
+      return false;
+    }
+    if (distance(output.back(), dense[next]) > 0.02f)
+      output.push_back(dense[next]);
+    i = next;
+  }
+  points = std::move(output);
+  return true;
 }

@@ -21,6 +21,8 @@ class RouteFollower {
   Position previous_{};
   float bestDistance_ = 1e9f, bestTurnError_ = 4;
   bool wasTurning_ = false, active_ = false;
+  bool forward_ = false;
+  uint64_t settleUntil_ = 0;
 
 public:
   static float horizontal(Position a, Position b) {
@@ -39,6 +41,8 @@ public:
     bestDistance_ = 1e9f;
     bestTurnError_ = 4;
     wasTurning_ = false;
+    forward_ = false;
+    settleUntil_ = 0;
     active_ = !points.empty();
   }
   void stop() { active_ = false; }
@@ -69,6 +73,7 @@ public:
       return fail("Position jumped unexpectedly. Recalculate the route.");
     previous_ = s.position;
     previousTime_ = now;
+    const size_t previousWaypoint = next_;
     while (next_ < points_.size()) {
       float radius = next_ + 1 == points_.size() ? 0.8f : 0.55f;
       if (horizontal(s.position, points_[next_]) > radius ||
@@ -104,8 +109,19 @@ public:
               s.facing);
     float error = std::abs(d.headingError);
     // Turn in place before moving; small corrections are allowed while walking.
-    d.turn = error > 0.07f ? (d.headingError > 0 ? 1 : -1) : 0;
-    d.forward = error < 0.12f;
+    // Hysteresis avoids alternating W down/up around a single threshold.
+    // At a bend, release W and allow queued movement to settle before turning.
+    if (forward_ &&
+        (error > 0.18f || (next_ != previousWaypoint && error > 0.10f))) {
+      forward_ = false;
+      settleUntil_ = now + 180;
+    }
+    if (!forward_ && now >= settleUntil_ && error < 0.065f)
+      forward_ = true;
+    d.turn = error > 0.04f && now >= settleUntil_
+                 ? (d.headingError > 0 ? 1 : -1)
+                 : 0;
+    d.forward = forward_;
     float distance = horizontal(s.position, target);
     if (!d.forward) {
       if (!wasTurning_ || error < bestTurnError_ - 0.025f) {
@@ -133,30 +149,44 @@ public:
 class MouseSteering {
   float radiansPerPixel_ = 0.006f, previousFacing_ = 0;
   int previousPixels_ = 0;
+  uint64_t issued_ = 0, clock_ = 0;
 
 public:
-  void reset(float facing) {
-    radiansPerPixel_ = 0.006f;
+  void reset(float facing, float calibratedGain = 0.006f) {
+    radiansPerPixel_ = std::clamp(calibratedGain, 0.0005f, 0.06f);
     previousFacing_ = facing;
     previousPixels_ = 0;
+    issued_ = clock_ = 0;
   }
-  int step(float facing, float headingError, bool turn) {
+  int step(float facing, float headingError, bool turn, uint64_t now = 0) {
+    if (!now)
+      now = clock_ + 50;
+    clock_ = now;
     float changed = RouteFollower::angle(facing - previousFacing_);
-    if (previousPixels_ && changed * previousPixels_ < 0) {
+    if (previousPixels_) {
+      // Only one unobserved correction at a time. Repeating pulses against
+      // stale facing was causing overshoot when the background client lagged.
+      if (changed * previousPixels_ >= -0.00001f)
+        return 0;
       float observed = std::abs(changed / previousPixels_);
       if (observed > 0.0002f && observed < 0.08f)
-        radiansPerPixel_ = 0.7f * radiansPerPixel_ + 0.3f * observed;
+        radiansPerPixel_ = observed;
+      previousPixels_ = 0;
     }
+    if (now - issued_ < 40)
+      return 0;
     int pixels = 0;
     if (turn) {
-      float magnitude =
-          std::clamp(std::abs(headingError) * 0.35f / radiansPerPixel_, 1.0f,
-                     std::abs(headingError) > 0.5f ? 60.0f : 20.0f);
+      float magnitude = std::clamp(
+          std::min(std::abs(headingError) * 0.45f, 0.16f) / radiansPerPixel_,
+          1.0f, std::abs(headingError) > 0.5f ? 40.0f : 16.0f);
       pixels =
           static_cast<int>(std::round(magnitude)) * (headingError > 0 ? -1 : 1);
     }
     previousFacing_ = facing;
     previousPixels_ = pixels;
+    if (pixels)
+      issued_ = now;
     return pixels;
   }
 };
