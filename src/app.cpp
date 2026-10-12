@@ -36,8 +36,8 @@ std::vector<ProcessChoice> choices;
 std::vector<std::unique_ptr<WowClient>> clients;
 NearbyHistory nearbyHistory;
 FlameTrails flameTrails;
-constexpr uint64_t trailDurations[] = {0, 3000, 8000, 12000, 20000};
-uint64_t trailHistoryMs = 8000;
+constexpr uint64_t trailDurations[] = {0, 3000, 5000, 8000, 12000, 20000};
+uint64_t trailHistoryMs = 5000;
 DWORD nearbyPid = 0;
 bool showNpcs = false;
 Navigation nav;
@@ -620,7 +620,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.6.3\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.6.4\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -987,12 +987,14 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           BS_AUTOCHECKBOX | WS_TABSTOP);
     HWND trailCombo = child(L"COMBOBOX", L"", TRAIL_HISTORY,
                             CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP);
-    for (const auto *label :
-         {L"Trail history: off", L"Trail history: 3 seconds",
-          L"Trail history: 8 seconds", L"Trail history: 12 seconds",
-          L"Trail history: 20 seconds"})
+    for (const auto duration : trailDurations) {
+      std::wstring label = duration ? L"Trail history: " +
+                                          std::to_wstring(duration / 1000) +
+                                          L" seconds"
+                                    : L"Trail history: off";
       SendMessageW(trailCombo, CB_ADDSTRING, 0,
-                   reinterpret_cast<LPARAM>(label));
+                   reinterpret_cast<LPARAM>(label.c_str()));
+    }
     SendMessageW(trailCombo, CB_SETCURSEL, 2, 0);
     fillCoordinates();
     refresh();
@@ -1053,7 +1055,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (HIWORD(wp) == CBN_SELCHANGE) {
         int index = static_cast<int>(
             SendMessageW(GetDlgItem(h, TRAIL_HISTORY), CB_GETCURSEL, 0, 0));
-        if (index >= 0 && index < 5)
+        if (index >= 0 && index < static_cast<int>(std::size(trailDurations)))
           trailHistoryMs = trailDurations[index];
         InvalidateRect(canvas, nullptr, FALSE);
       }
@@ -1183,7 +1185,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.6.3  /  WoW 3.3.5a 12340  /  Coldflame trail preview", MUTED);
+           L"0.6.4  /  WoW 3.3.5a 12340  /  Coldflame trail preview", MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
     textAt(dc, 24, 435, L"DESTINATION  /  World X, Y, Z", ORANGE);
@@ -1246,7 +1248,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.6.3 - Coldflame trails",
+      0, L"ICCNavigator", L"ICC Navigator 0.6.4 - Coldflame trails",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

@@ -1,4 +1,4 @@
-# Coldflame trail preview — 0.6.3
+# Coldflame trail preview — 0.6.4
 
 The user confirmed the blue markers follow the moving flame emitters on the
 ChromieCraft test server. Version 0.6.3 adds a separate fading trail reconstructed
@@ -6,8 +6,10 @@ from their observed paths. This is a visual estimate, not direct detection of
 all burning patches. Damage width and expiry still need validation; zero markers
 or expired history never establishes that the floor is safe.
 
-The **Trail history** dropdown has off / 3 / 8 / 12 / 20 second options. The
-8-second default is a chosen display window, not an assertion about the server.
+The **Trail history** dropdown has off / 3 / 5 / 8 / 12 / 20 second options. The
+5-second default in 0.6.4 follows the user's visual PTR observation: they report
+that dissipation works well and estimate a five-second burn. It is still a
+provisional display estimate, not verified Warmane timing or damage geometry.
 Compare the trail with visible fire and choose the closest window for testing.
 Each section fades and expires according to its own observation time, rather
 than holding an entire line alive until the emitter disappears. Stationary

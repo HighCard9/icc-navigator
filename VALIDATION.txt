@@ -1,28 +1,22 @@
-ICC Navigator 0.6.3 -- inferred Coldflame trail history
+ICC Navigator 0.6.4 -- five-second trail default
 
 USER LIVE RESULT
-The user confirmed 0.6.2 sees the moving flame emitters on the test server.
-The screenshot shows multiple Coldflame markers and a partial-scan indicator.
-This does not yet validate burning-trail lifetimes, damage widths or Warmane.
+The user reports that trail dissipation works well and visually estimates a
+five-second lifetime on the ChromieCraft test server. This is not verified
+Warmane timing or a measured damage footprint.
 
-CHANGES
-Separate fading trails reconstructed from each emitter's observed path.
-History dropdown: off / 3 / 8 / 12 / 20 seconds. Default 8 is a display estimate.
-Per-section expiry, persistence after emitter disappearance and no stationary
-refresh. Lines break across gaps over 1.2 s, jumps over 12 yd and floors over 3 yd.
-Bounded storage, client/map/session clearing and diagnostic segment export.
-No automatic avoidance or in-game overlay. Movement code and bridge unchanged.
+CHANGE
+Default trail history is now 5 seconds. Options: off / 3 / 5 / 8 / 12 / 20.
+The dropdown labels are generated from the duration values. Trail reconstruction,
+object reading, movement and the native bridge are unchanged from 0.6.3.
 
-CHECKS RUN FOR THIS CHANGE
-Windows x64 GUI cross-compiled successfully with Zig 0.13. No Windows runtime
-available here; actual drawing and expiry alignment need the user's live test.
-PASS: Coldflame/NPC detection, dynamic metadata, range filter, invalid positions, cyclic/recycled objects, session changes, caps, duplicate GUIDs, freshness and history
-PASS: separate Coldflame trails, per-section expiry, despawn persistence, stationary heads, gaps, jumps, floors, resets and bounded storage
-
-The navigation, steering and native-input regression suite passed for 0.6.2.
-Those implementations were not changed by 0.6.3.
+VERIFICATION
+Windows x64 GUI cross-compiled successfully using Zig 0.13.
+No new automated tests were added for this display-setting change. The scanner
+and trail tests passed for 0.6.3; navigation/input tests passed for 0.6.2.
+No Windows runtime is available here; the new default has not been tested in-game.
 
 BUILD OUTPUTS
-ICCNavigator.exe: 784896 bytes; SHA256 9a3b2805f5b4968d407ae3c715a6b125321a839b4e826df7a5b2332333619d29
+ICCNavigator.exe: 785920 bytes; SHA256 ab6760d2868451dbbd1ad293fbf7ece13a2f6ca2fa63805c68d3155a96d575ef
 ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
 ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219

@@ -1,4 +1,4 @@
-ICC NAVIGATOR 0.6.3 EXPERIMENTAL -- COLDFLAME TRAIL PREVIEW
+ICC NAVIGATOR 0.6.4 EXPERIMENTAL -- COLDFLAME TRAIL PREVIEW
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
@@ -9,8 +9,8 @@ CTM is not included or used. Leave CTM disabled in WoW.
 
 COLDFLAME TRAIL PREVIEW
 Moving emitters now leave fading lines on the map, retained after they disappear.
-Trail history offers off / 3 / 8 / 12 / 20 seconds. Default 8 seconds is an
-unverified display estimate, NOT the server's confirmed fire lifetime.
+Trail history offers off / 3 / 5 / 8 / 12 / 20 seconds. Default 5 seconds follows
+the user's visual PTR test; it still needs checking on Warmane.
 Each section expires separately; stationary emitters do not refresh old trails.
 Select your attached character, choose its map, then click Centre on player.
 Tick Show nearby NPC IDs to test the scanner beside Stormwind guards.

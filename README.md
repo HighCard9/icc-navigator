@@ -1,12 +1,12 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.6.3 experimental** adds fading Coldflame trail history. The user confirmed 0.6.2 detects the moving emitters on the test server; ground-fire lifetime and footprint are still unverified.
+Version **0.6.4 experimental** defaults to five seconds of Coldflame trail history, based on the user's visual test on ChromieCraft PTR. The user reports trail dissipation works well. Warmane timing and the damage footprint still need validation.
 
 ## Coldflame trail history in 0.6.3
 
 - Each emitter leaves its own fading line from observed positions, including after it disappears.
-- **Trail history** selects off, 3, 8, 12 or 20 seconds; default 8 seconds is a display estimate, not a verified fire lifetime.
+- **Trail history** selects off, 3, 5, 8, 12 or 20 seconds; default 5 seconds follows the user's PTR observation and remains adjustable.
 - Individual sections age out independently. A stationary emitter does not keep renewing its old trail.
 - Different emitters are never joined. Long observation gaps, large jumps and floor changes break the line.
 - Capture export includes the selected history setting and estimated segments.
