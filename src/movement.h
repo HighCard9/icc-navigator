@@ -42,8 +42,7 @@ public:
     active_ = !points.empty();
   }
   void stop() { active_ = false; }
-  MotionDecision step(const ClientState &s, uint64_t now,
-                      bool nativeMovement = false) {
+  MotionDecision step(const ClientState &s, uint64_t now) {
     MotionDecision d;
     auto fail = [&](const char *reason) {
       active_ = false;
@@ -106,7 +105,7 @@ public:
     float error = std::abs(d.headingError);
     // Turn in place before moving; small corrections are allowed while walking.
     d.turn = error > 0.07f ? (d.headingError > 0 ? 1 : -1) : 0;
-    d.forward = nativeMovement || error < 0.12f;
+    d.forward = error < 0.12f;
     float distance = horizontal(s.position, target);
     if (!d.forward) {
       if (!wasTurning_ || error < bestTurnError_ - 0.025f) {
@@ -122,11 +121,7 @@ public:
         bestDistance_ = distance;
       }
       if (now - progressTime_ > 3000)
-        return fail(
-            nativeMovement
-                ? "No CTM progress. Enable Click-to-Move in WoW and check for "
-                  "an obstacle."
-                : "No forward progress. Check W binding or an obstacle.");
+        return fail("No forward progress. Check W binding or an obstacle.");
     }
     wasTurning_ = !d.forward;
     return d;

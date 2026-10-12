@@ -1,4 +1,4 @@
-ICC Navigator 0.4.0 -- completed validation
+ICC Navigator 0.5.0 -- background W + mouse test; CTM removed
 
 Icecrown Citadel: loaded 70 tiles, 195977 polygons
 1 Complete static ground route. Doors, encounter hazards and movement are not evaluated. points=5 length=70.9131 snap=0.330807,0.122467
@@ -24,19 +24,26 @@ PASS: map switching, wrong-map coordinates, unsupported map and reload
 PASS: object traversal, cache, cyclic list, GUID mismatch, invalid health, disconnected client
 PASS: 105 mouse-steering simulations (sensitivity, timestep, speed, corners, wraparound, both meshes)
 PASS: stop on stale/invalid readings, changed GUID, death, jump, route deviation, no forward/turn progress, explicit stop
-PASS: CTM field order, MOVE committed last, all write failures, STOP fallback, invalid targets and native waypoint progress
+PASS: background message coordinates/key bits, acquisition failures, release retry, no repeat flood, bounds, bidirectional mouse probe, ignored/wrong/unsafe feedback
 
-WINDOWS BUILD AND REMAINING LIVE TESTS
-- Compiled with Zig 0.13.0 for x86_64-windows-gnu.
-- PE verified as AMD64 / Windows GUI. CTM mode adds WriteProcessMemory and
-  VirtualQueryEx; no CreateRemoteThread or VirtualAllocEx imports.
-- 105 steering simulations include sensitivity/facing/timestep/speed variations,
-  delayed input, and routes on the actual bundled ICC/Stormwind meshes.
-- CTM tests check field write order, MOVE last, failure at each write position,
-  STOP fallback, invalid/overflow targets, and native waypoint progress.
-- CTM tests use a mock writer, not a real WoW process.
-- The user confirmed the previous foreground mouse build worked, with slow turns.
-- This EXE has not been executed here. Windows input delivery, CTM validation
-  and writes, actual game stopping, background/minimized behavior, GUI layout,
-  and the Windows watchdogs still need live testing. Native tests do not prove
-  these behaviors. No claim of simultaneous ten-client movement is made.
+WINDOWS BUILD AND LIVE-TEST LIMITS
+- Zig 0.13.0 cross-compilation succeeded for x86_64-windows-gnu.
+- PE confirmed AMD64 Windows GUI with ReadProcessMemory, PostMessageW, SendInput
+  and RegisterHotKey imports. No WriteProcessMemory, VirtualAllocEx or
+  CreateRemoteThread imports. CTM source files and tests removed.
+- Native tests include message encoding, failure of each acquisition/movement
+  send, retaining failed release ownership, attempting both releases, coordinate
+  bounds, no key-repeat flood, and accepting/rejecting probe feedback.
+- The existing 105 steering simulations and map/reader/stop tests passed again.
+- Tests use mock message delivery; the Windows worker itself has not run here.
+- The user reported that 0.4.0 CTM crashes WoW. No crash dump or root cause was
+  established; CTM is removed rather than offered as a fallback.
+- The new EXE has not run against a live WoW client. Acceptance of background
+  key/mouse messages, physical cursor isolation, actual stop handling, window
+  discovery and Windows watchdog behavior remain unverified.
+- Successful PostMessage does not prove a game consumed the command. The app
+  checks both turn directions before W; that is not proof of cursor isolation.
+- This release remains a one-client movement compatibility test, not verified
+  background control or simultaneous ten-client movement.
+
+EXE SHA256: 4869b91fe9fbd5b29ced8faa1602601e00b26be285ee6acf6cd35b66a0d62c09

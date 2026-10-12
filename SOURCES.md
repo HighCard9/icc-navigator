@@ -3,7 +3,7 @@
 ## Program
 
 The files in src/ are a new implementation of a read-only client connector and
-Stormwind/ICC navigation and movement prototype, now with optional CTM writes. WRobot executables and DLLs are not linked or
+Stormwind/ICC navigation and movement prototype using read-only telemetry and Windows input. WRobot executables and DLLs are not linked or
 required. WRobot's inspected architecture informed the separation between path
 queries and movement, but this build uses an editable Detour implementation.
 
@@ -90,22 +90,28 @@ Win32 input and hotkey documentation:
 https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput
 https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey
 
-## Experimental background Click-to-Move (0.4.0)
+## Background W and mouse messages (0.5.0)
 
-The CTM writer is independently implemented from published 12340 field values.
-It uses WriteProcessMemory on four allowlisted data fields only. No code injection,
-hooks, remote threads or anti-cheat functionality is included. Foreground mouse
-mode remains available and large heading errors now permit larger mouse pulses.
+CTM was removed after a user-reported game crash in 0.4.0. Its controller,
+worker, command tests and memory-write code are no longer in the current build.
+The cause of the crash is not established. Historical code remains in Git history.
 
-Pinned layout and action references, commit dbdfa2bfda48c8ed32573931a8682d2a961ebda1:
-https://github.com/TheRaven-dev/AmeisenBot-3.3.5a/blob/dbdfa2bfda48c8ed32573931a8682d2a961ebda1/AmeisenBot.Utilities/Offsets.cs
-https://github.com/TheRaven-dev/AmeisenBot-3.3.5a/blob/dbdfa2bfda48c8ed32573931a8682d2a961ebda1/AmeisenBot.Utilities/Enums/InteractionType.cs
-https://github.com/TheRaven-dev/AmeisenBot-3.3.5a/blob/dbdfa2bfda48c8ed32573931a8682d2a961ebda1/AmeisenBot.Core/AmeisenCore.cs
+The new original transport posts WM_KEYDOWN/WM_KEYUP for W (scan code 0x11),
+WM_RBUTTONDOWN/UP and WM_MOUSEMOVE to the selected client's window. Mouse movement
+uses signed client coordinates with MK_RBUTTON. It does not change the physical
+cursor, synthesize global input, claim a foreground window, or write game memory.
+The client itself may still consult or capture the desktop cursor; live testing
+is required. There are no injected components or input API hooks.
 
-At the stock image base 0x400000: stopping distance is at 0xCA11E4, action at
-0xCA11F4, target GUID at 0xCA11F8, and XYZ at 0xCA1264. The implementation
-rebases these addresses. STOP is 3 and MOVE is 4. Each move transaction writes
-STOP, then destination/distance/GUID, then MOVE last; failed writes request STOP.
-A separate worker monitors the heartbeat/F8 without requiring window focus.
-A successful memory write is not an acknowledgment from the game that movement
-has stopped. Actual background movement and stopping still require live testing.
+A small bidirectional mouse probe requires observed facing changes before W is
+requested. A separate worker requests releases on F8, stale heartbeat, foreground
+activation, minimization, a hung window, or transport errors. Failed releases
+retain ownership for retry. A successful PostMessage means queued, not consumed.
+
+Primary Windows documentation:
+https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew
+https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keydown
+https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keyup
+https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-rbuttondown
+https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousemove
+https://devblogs.microsoft.com/oldnewthing/20250319-00/?p=110979
