@@ -1,0 +1,1024 @@
+#define UNICODE
+#define _UNICODE
+#include "windows_client.h"
+#include "map_profiles.h"
+#include "movement.h"
+#include "windows_input.h"
+#include "windows_ctm.h"
+#include <algorithm>
+#include <cmath>
+#include <commdlg.h>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <windowsx.h>
+
+namespace fs = std::filesystem;
+namespace {
+constexpr int REFRESH = 101, ATTACH = 102, DETACH = 103, PROCESSES = 104,
+              ROSTER = 105;
+constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
+              EXPORT = 124, ZOOM_IN = 125, ZOOM_OUT = 126, MAP_SELECT = 127,
+              MOVE = 128, STOP = 129, STOP_HOTKEY = 130, MOVE_MODE = 131;
+constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
+                   TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
+                   CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
+HWND mainWindow, canvas, processCombo, roster, statusLabel, routeLabel,
+    meshLabel, mapCombo, movementLabel, movementCombo, edits[6];
+HFONT font, titleFont, smallFont;
+HBRUSH bgBrush, panelBrush;
+std::vector<ProcessChoice> choices;
+std::vector<std::unique_ptr<WowClient>> clients;
+Navigation nav;
+RouteResult route;
+int selectedMap = 0;
+bool capturedStart = false, capturedEnd = false;
+bool fillingCoordinates = false, hotkeyReady = false, inputReady = false;
+bool ctmReady = false, backgroundMode = false;
+size_t lastNativeWaypoint = SIZE_MAX;
+bool armed = false, moving = false;
+bool followerStarted = false;
+DWORD movementPid = 0;
+ULONGLONG countdownUntil = 0, lastGroundCheck = 0;
+ULONGLONG mouseWarmupUntil = 0;
+ULONGLONG lastMotionLog = 0;
+Position warmupPosition;
+uint64_t movementGuid = 0;
+std::wstring movementStatus =
+    L"Capture a destination, walk away, then Start move. F8 stops.";
+ForegroundInput keyboard;
+BackgroundCtm ctm;
+RouteFollower follower;
+MouseSteering mouseSteering;
+Position start = mapProfiles[0].sampleStart, goal = mapProfiles[0].sampleEnd;
+fs::path appDir;
+std::wstring attachStatus =
+    L"Start WoW and log into your character, then select its PID and attach.";
+std::wstring routeStatus = L"Use the sample route, enter world coordinates, or "
+                           L"capture a live position.";
+std::vector<std::wstring> logLines;
+double scale = 1.0, viewSpan = 190;
+float centerX = -385, centerY = 2215, floorZ = 42;
+int D(int x) { return static_cast<int>(x * scale + 0.5); }
+std::wstring widen(const std::string &s) {
+  if (s.empty())
+    return {};
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), s.size(), nullptr, 0);
+  std::wstring r(n, 0);
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), s.size(), r.data(), n);
+  return r;
+}
+std::string narrow(const std::wstring &s) {
+  if (s.empty())
+    return {};
+  int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), s.size(), nullptr, 0,
+                              nullptr, nullptr);
+  std::string r(n, 0);
+  WideCharToMultiByte(CP_UTF8, 0, s.data(), s.size(), r.data(), n, nullptr,
+                      nullptr);
+  return r;
+}
+std::string escape(const std::string &s) {
+  std::string r;
+  for (unsigned char c : s) {
+    if (c == '"' || c == '\\') {
+      r += '\\';
+      r += c;
+    } else if (c >= 32)
+      r += c;
+  }
+  return r;
+}
+void log(const std::wstring &s) {
+  if (logLines.size() > 100)
+    logLines.erase(logLines.begin());
+  logLines.push_back(s);
+}
+HWND child(const wchar_t *type, const wchar_t *text, int id, DWORD style = 0) {
+  HWND h = CreateWindowExW(type == std::wstring(L"EDIT") ? WS_EX_CLIENTEDGE : 0,
+                           type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 1,
+                           1, mainWindow,
+                           reinterpret_cast<HMENU>(static_cast<intptr_t>(id)),
+                           GetModuleHandleW(nullptr), nullptr);
+  SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+  return h;
+}
+void place(int id, int x, int y, int w, int h) {
+  MoveWindow(GetDlgItem(mainWindow, id), D(x), D(y), D(w), D(h), TRUE);
+}
+int selectedClient() {
+  return static_cast<int>(SendMessageW(roster, LB_GETCURSEL, 0, 0));
+}
+void fillCoordinates() {
+  fillingCoordinates = true;
+  float v[] = {start.x, start.y, start.z, goal.x, goal.y, goal.z};
+  for (int i = 0; i < 6; ++i) {
+    wchar_t b[40];
+    swprintf(b, 40, L"%.3f", v[i]);
+    SetWindowTextW(edits[i], b);
+  }
+  fillingCoordinates = false;
+}
+bool readCoordinates() {
+  float v[6];
+  for (int i = 0; i < 6; ++i) {
+    wchar_t b[128];
+    GetWindowTextW(edits[i], b, 128);
+    wchar_t *end = nullptr;
+    double x = wcstod(b, &end);
+    while (end && iswspace(*end))
+      ++end;
+    if (end == b || !end || *end || !std::isfinite(x) || std::abs(x) > 50000) {
+      routeStatus = L"Enter six valid world-coordinate numbers (X, Y, Z).";
+      return false;
+    }
+    v[i] = static_cast<float>(x);
+  }
+  start = {v[0], v[1], v[2]};
+  goal = {v[3], v[4], v[5]};
+  return true;
+}
+void frameRoute() {
+  centerX = (start.x + goal.x) * .5f;
+  centerY = (start.y + goal.y) * .5f;
+  floorZ = start.z;
+  viewSpan =
+      std::max(100.0, static_cast<double>(std::max(std::abs(start.x - goal.x),
+                                                   std::abs(start.y - goal.y)) +
+                                          90));
+}
+void showRouteStatus() {
+  SetWindowTextW(routeLabel, routeStatus.c_str());
+  InvalidateRect(canvas, nullptr, FALSE);
+}
+void movementControls();
+void stopMovement(const std::wstring &reason) {
+  keyboard.stop();
+  bool ctmStopped = ctm.stop();
+  follower.stop();
+  armed = moving = false;
+  movementStatus =
+      ctmStopped
+          ? reason
+          : L"CTM stop write failed. Stop the character in WoW manually.";
+  SetWindowTextW(movementLabel, movementStatus.c_str());
+  log(movementStatus);
+  movementControls();
+}
+void plan() {
+  route = {};
+  if (readCoordinates()) {
+    route = nav.route(start, goal);
+    frameRoute();
+    std::wostringstream s;
+    s << widen(route.message);
+    if (route.complete)
+      s << L"\r\n"
+        << route.points.size() << L" waypoints  |  " << std::fixed
+        << std::setprecision(1) << route.distance << L" yards  |  snap "
+        << route.startSnap << L" / " << route.endSnap << L" yd";
+    routeStatus = s.str();
+  }
+  log(routeStatus);
+  showRouteStatus();
+}
+void sampleRoute() {
+  start = mapProfiles[selectedMap].sampleStart;
+  goal = mapProfiles[selectedMap].sampleEnd;
+  capturedStart = capturedEnd = false;
+  fillCoordinates();
+  plan();
+}
+void loadMap() {
+  route = {};
+  capturedStart = capturedEnd = false;
+  std::string error;
+  if (nav.load(appDir / L"data" / L"mmaps", error,
+               mapProfiles[selectedMap].id)) {
+    std::wstring message = std::wstring(mapProfiles[selectedMap].label) +
+                           L"  |  " + std::to_wstring(nav.tileCount()) +
+                           L" tiles  |  Local / offline";
+    SetWindowTextW(meshLabel, message.c_str());
+    log(message);
+    sampleRoute();
+  } else {
+    SetWindowTextW(meshLabel, L"Navigation data failed to load");
+    start = mapProfiles[selectedMap].sampleStart;
+    goal = mapProfiles[selectedMap].sampleEnd;
+    fillCoordinates();
+    frameRoute();
+    routeStatus = widen(error);
+    log(routeStatus);
+    showRouteStatus();
+  }
+}
+void refresh() {
+  choices = findWowProcesses();
+  SendMessageW(processCombo, CB_RESETCONTENT, 0, 0);
+  for (auto &c : choices)
+    SendMessageW(processCombo, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(c.label.c_str()));
+  if (!choices.empty())
+    SendMessageW(processCombo, CB_SETCURSEL, 0, 0);
+  else {
+    attachStatus =
+        L"No Wow.exe process found. Start the 3.3.5a client, then refresh.";
+    SetWindowTextW(statusLabel, attachStatus.c_str());
+  }
+}
+void updateRoster() {
+  int sel = selectedClient();
+  SendMessageW(roster, WM_SETREDRAW, FALSE, 0);
+  SendMessageW(roster, LB_RESETCONTENT, 0, 0);
+  for (auto &c : clients) {
+    std::wostringstream s;
+    s << L"PID " << c->pid << L"  |  " << c->name;
+    if (c->state.valid)
+      s << L"  |  " << c->state.health << L"/" << c->state.maxHealth
+        << L" HP  |  " << std::fixed << std::setprecision(1)
+        << c->state.position.x << L", " << c->state.position.y << L", "
+        << c->state.position.z;
+    else
+      s << L"  |  " << widen(c->state.message);
+    SendMessageW(roster, LB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(s.str().c_str()));
+  }
+  if (sel >= 0 && sel < static_cast<int>(clients.size()))
+    SendMessageW(roster, LB_SETCURSEL, sel, 0);
+  else if (!clients.empty())
+    SendMessageW(roster, LB_SETCURSEL, 0, 0);
+  SendMessageW(roster, WM_SETREDRAW, TRUE, 0);
+  InvalidateRect(roster, nullptr, TRUE);
+  bool ready = selectedClient() >= 0 && clients[selectedClient()]->state.valid;
+  EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !armed && !moving);
+  EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !armed && !moving);
+  movementControls();
+}
+void movementControls() {
+  bool active = armed || moving;
+  int i = selectedClient();
+  bool ready = i >= 0 && i < static_cast<int>(clients.size()) &&
+               clients[i]->state.valid && clients[i]->state.health > 0;
+  for (int id : {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH,
+                 EXPORT, ROSTER, PLAN, SAMPLE, 300, 301, 302, 303, 304, 305})
+    EnableWindow(GetDlgItem(mainWindow, id), !active);
+  EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
+  EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
+  EnableWindow(GetDlgItem(mainWindow, MOVE),
+               ready && !active && capturedEnd && hotkeyReady &&
+                   (backgroundMode ? ctmReady : inputReady));
+  EnableWindow(GetDlgItem(mainWindow, STOP), active);
+}
+WowClient *movementClient() {
+  for (auto &c : clients)
+    if (c->pid == movementPid)
+      return c.get();
+  return nullptr;
+}
+void startMovement() {
+  int i = selectedClient();
+  if (armed || moving || !hotkeyReady ||
+      !(backgroundMode ? ctmReady : inputReady) || !capturedEnd || i < 0 ||
+      i >= static_cast<int>(clients.size()))
+    return;
+  auto &client = *clients[i];
+  client.poll();
+  if (!client.state.valid || !client.state.health || !readCoordinates()) {
+    stopMovement(
+        L"Cannot start: check live character readings and coordinates.");
+    return;
+  }
+  start = client.state.position;
+  fillCoordinates();
+  plan();
+  if (!route.complete || route.distance > 150) {
+    stopMovement(
+        L"Need a complete route of 150 yards or less for this movement test.");
+    return;
+  }
+  movementPid = client.pid;
+  movementGuid = client.state.guid;
+  countdownUntil = GetTickCount64() + 5000;
+  armed = true;
+  movementControls();
+  movementStatus =
+      backgroundMode
+          ? L"Background CTM starts in 5 seconds. WoW may stay unfocused. F8 "
+            L"stops."
+          : L"Starting in 5 seconds. Switch to the selected WoW window. "
+            L"Close chat; release keys. F8 cancels.";
+  SetWindowTextW(movementLabel, movementStatus.c_str());
+  log(movementStatus);
+}
+void movementTick() {
+  if (!armed && !moving)
+    return;
+  ULONGLONG now = GetTickCount64();
+  if (GetAsyncKeyState(VK_F8) & 0x8000) {
+    stopMovement(L"Stopped with F8.");
+    return;
+  }
+  if (armed && now < countdownUntil)
+    return;
+  auto *client = movementClient();
+  if (!client) {
+    stopMovement(L"Movement client is unavailable.");
+    return;
+  }
+  if (!backgroundMode && !ForegroundInput::foregroundIs(movementPid)) {
+    stopMovement(L"Stopped: selected WoW window is not in the foreground.");
+    return;
+  }
+  client->poll();
+  if (!client->state.valid || !client->state.health ||
+      client->state.guid != movementGuid) {
+    stopMovement(L"Stopped: character readings failed, character changed, or "
+                 L"health is zero.");
+    return;
+  }
+  if (armed) {
+    start = client->state.position;
+    fillCoordinates();
+    plan();
+    if (!route.complete || route.distance > 150) {
+      stopMovement(L"Stopped: no complete route within 150 yards from the "
+                   L"current position.");
+      return;
+    }
+    std::wstring ctmError;
+    if (backgroundMode && !ctm.begin(*client, ctmError)) {
+      stopMovement(ctmError);
+      return;
+    }
+    if (!backgroundMode && !keyboard.begin(movementPid)) {
+      stopMovement(L"Could not start input control. Release W and mouse "
+                   L"buttons, focus WoW, then retry.");
+      return;
+    }
+    now = GetTickCount64();
+    mouseWarmupUntil = now + (backgroundMode ? 0 : 250);
+    warmupPosition = client->state.position;
+    lastMotionLog = 0;
+    followerStarted = false;
+    lastNativeWaypoint = SIZE_MAX;
+    lastGroundCheck = now;
+    armed = false;
+    moving = true;
+    log((backgroundMode ? L"Background CTM started for PID "
+                        : L"Mouse movement started for PID ") +
+        std::to_wstring(movementPid));
+  }
+  int fault = backgroundMode ? ctm.fault() : keyboard.fault();
+  if (fault) {
+    if (backgroundMode) {
+      stopMovement(fault == 3 ? L"Stopped with F8."
+                   : fault == 2
+                       ? L"Background movement watchdog timed out."
+                       : L"Background CTM write failed. Movement stopped.");
+      return;
+    }
+    const wchar_t *reasons[] = {
+        L"",
+        L"WoW lost focus.",
+        L"Movement update watchdog timed out.",
+        L"F8 was pressed.",
+        L"Windows rejected keyboard input. Check both apps run at the same "
+        L"privilege level.",
+        L"Manual keyboard or mouse input interrupted movement."};
+    stopMovement(L"Stopped: " + std::wstring(reasons[std::min(fault, 5)]));
+    return;
+  }
+  if (now < mouseWarmupUntil) {
+    keyboard.command(false, 0);
+    return;
+  }
+  if (!followerStarted) {
+    if (RouteFollower::horizontal(client->state.position, warmupPosition) >
+            0.4f ||
+        std::abs(client->state.position.z - warmupPosition.z) > 0.5f) {
+      stopMovement(L"Character was moving before control began. Stop autorun, "
+                   L"stand still, then retry.");
+      return;
+    }
+    follower.begin(route.points, client->state, now);
+    mouseSteering.reset(client->state.facing);
+    followerStarted = true;
+  }
+  if (now - lastGroundCheck >= 250) {
+    auto position = client->state.position;
+    if (!nav.route(position, position).complete) {
+      stopMovement(
+          L"Stopped: live position is outside the selected ground mesh.");
+      return;
+    }
+    lastGroundCheck = now;
+  }
+  auto decision = follower.step(client->state, now, backgroundMode);
+  if (!decision.stopReason.empty()) {
+    stopMovement(widen(decision.stopReason));
+    return;
+  }
+  if (decision.arrived) {
+    stopMovement(backgroundMode ? L"Arrived. CTM stop requested."
+                                : L"Arrived. Movement keys released.");
+    return;
+  }
+  int mousePixels = 0;
+  if (backgroundMode) {
+    ctm.command(route.points[decision.waypoint],
+                decision.waypoint != lastNativeWaypoint);
+    lastNativeWaypoint = decision.waypoint;
+  } else {
+    mousePixels = mouseSteering.step(client->state.facing,
+                                     decision.headingError, decision.turn != 0);
+    keyboard.command(decision.forward, mousePixels);
+  }
+  if (now - lastMotionLog >= 500) {
+    std::wostringstream trace;
+    trace << L"Move PID " << movementPid << L" XYZ " << client->state.position.x
+          << L"," << client->state.position.y << L","
+          << client->state.position.z << L" facing=" << client->state.facing
+          << L" error=" << decision.headingError << L" mouse_dx=" << mousePixels
+          << L" W=" << (!backgroundMode && decision.forward) << L" native_ctm="
+          << backgroundMode;
+    log(trace.str());
+    lastMotionLog = now;
+  }
+  movementStatus = L"Moving: waypoint " +
+                   std::to_wstring(decision.waypoint + 1) + L" / " +
+                   std::to_wstring(route.points.size()) +
+                   (backgroundMode ? L". Background CTM; F8 stops."
+                                   : L". F8 stops. Keep WoW focused.");
+  SetWindowTextW(movementLabel, movementStatus.c_str());
+}
+void attach() {
+  int sel = static_cast<int>(SendMessageW(processCombo, CB_GETCURSEL, 0, 0));
+  if (sel < 0 || sel >= static_cast<int>(choices.size()))
+    return;
+  if (clients.size() >= 10) {
+    attachStatus = L"Ten clients are already attached.";
+  } else {
+    DWORD pid = choices[sel].pid;
+    if (std::any_of(clients.begin(), clients.end(),
+                    [&](const auto &c) { return c->pid == pid; })) {
+      attachStatus = L"That client is already attached.";
+    } else {
+      auto c = std::make_unique<WowClient>();
+      std::wstring error;
+      if (c->attach(pid, error)) {
+        clients.push_back(std::move(c));
+        attachStatus = L"Attached to verified 3.3.5.12340 client. Select its "
+                       L"row to capture positions.";
+        updateRoster();
+        SendMessageW(roster, LB_SETCURSEL, clients.size() - 1, 0);
+      } else
+        attachStatus = error;
+    }
+  }
+  log(attachStatus);
+  SetWindowTextW(statusLabel, attachStatus.c_str());
+}
+void detach() {
+  int i = selectedClient();
+  if (i >= 0 && i < static_cast<int>(clients.size())) {
+    clients.erase(clients.begin() + i);
+    updateRoster();
+    attachStatus = L"Selected client detached.";
+    SetWindowTextW(statusLabel, attachStatus.c_str());
+  }
+}
+void capture(bool end) {
+  int i = selectedClient();
+  if (i < 0 || i >= static_cast<int>(clients.size()))
+    return;
+  clients[i]->poll();
+  if (!clients[i]->state.valid)
+    return;
+  if (end) {
+    goal = clients[i]->state.position;
+    capturedEnd = true;
+    if (!capturedStart)
+      start = goal;
+  } else {
+    start = clients[i]->state.position;
+    capturedStart = true;
+    if (!capturedEnd)
+      goal = start;
+  }
+  fillCoordinates();
+  route = {};
+  frameRoute();
+  routeStatus = L"Position captured for " +
+                widen(mapProfiles[selectedMap].name) +
+                L". Capture the other endpoint, then Calculate route. Map "
+                L"selection is manual.";
+  showRouteStatus();
+  movementControls();
+}
+void exportReport() {
+  wchar_t file[MAX_PATH] = L"ICC_Navigator_diagnostics.json";
+  OPENFILENAMEW of{};
+  of.lStructSize = sizeof(of);
+  of.hwndOwner = mainWindow;
+  of.lpstrFilter = L"JSON report\0*.json\0\0";
+  of.lpstrFile = file;
+  of.nMaxFile = MAX_PATH;
+  of.lpstrDefExt = L"json";
+  of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+  if (!GetSaveFileNameW(&of))
+    return;
+  std::ofstream f(fs::path(file), std::ios::binary);
+  if (!f) {
+    MessageBoxW(mainWindow, L"Could not write the selected file.", L"Export",
+                MB_ICONERROR);
+    return;
+  }
+  f << "{\n  \"build\": \"ICC Navigator 0.4.0\",\n  \"mode\": \""
+    << (backgroundMode ? "background CTM (experimental)" : "foreground mouse")
+    << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
+    << "\",\n  \"tiles\": " << nav.tileCount()
+    << ",\n  \"selected_map_id\": " << mapProfiles[selectedMap].id
+    << ",\n  \"selected_map_name\": \"" << mapProfiles[selectedMap].name
+    << "\",\n  \"map_selection\": \"manual\",\n"
+    << "  \"start_world_xyz\": [" << start.x << ',' << start.y << ',' << start.z
+    << "],\n"
+    << "  \"goal_world_xyz\": [" << goal.x << ',' << goal.y << ',' << goal.z
+    << "],\n"
+    << "  \"clients\": [";
+  for (size_t i = 0; i < clients.size(); ++i) {
+    auto &c = *clients[i];
+    if (i)
+      f << ',';
+    f << "\n    {\"pid\":" << c.pid << ",\"character\":\""
+      << escape(narrow(c.name))
+      << "\",\"valid\":" << (c.state.valid ? "true" : "false")
+      << ",\"status\":\"" << escape(c.state.message) << "\"";
+    if (c.state.valid)
+      f << ",\"position\":[" << c.state.position.x << ',' << c.state.position.y
+        << ',' << c.state.position.z << "],\"health\":" << c.state.health
+        << ",\"max_health\":" << c.state.maxHealth
+        << ",\"facing_radians\":" << c.state.facing;
+    f << '}';
+  }
+  f << "\n  ],\n  \"route_complete\": " << (route.complete ? "true" : "false")
+    << ",\n  \"route_status\": \"" << escape(narrow(routeStatus))
+    << "\",\n  \"waypoints_world_xyz\": [";
+  for (size_t i = 0; i < route.points.size(); ++i) {
+    if (i)
+      f << ',';
+    auto p = route.points[i];
+    f << '[' << p.x << ',' << p.y << ',' << p.z << ']';
+  }
+  f << "],\n  \"events\": [";
+  for (size_t i = 0; i < logLines.size(); ++i) {
+    if (i)
+      f << ',';
+    f << '"' << escape(narrow(logLines[i])) << '"';
+  }
+  f << "]\n}\n";
+  f.close();
+  if (!f) {
+    MessageBoxW(mainWindow, L"The report could not be fully written.",
+                L"Export", MB_ICONERROR);
+    return;
+  }
+  MessageBoxW(mainWindow,
+              L"Diagnostic report saved. It includes character names, "
+              L"positions and route results.",
+              L"Export", MB_OK);
+}
+void textAt(HDC dc, int x, int y, const std::wstring &s, COLORREF c,
+            HFONT f = nullptr) {
+  SetTextColor(dc, c);
+  SetBkMode(dc, TRANSPARENT);
+  auto old = SelectObject(dc, f ? f : font);
+  TextOutW(dc, D(x), D(y), s.c_str(), s.size());
+  SelectObject(dc, old);
+}
+LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_ERASEBKGND)
+    return 1;
+  if (msg != WM_PAINT)
+    return DefWindowProcW(h, msg, wp, lp);
+  PAINTSTRUCT ps;
+  HDC screen = BeginPaint(h, &ps);
+  RECT rc;
+  GetClientRect(h, &rc);
+  HDC dc = CreateCompatibleDC(screen);
+  HBITMAP bmp = CreateCompatibleBitmap(screen, std::max(1L, rc.right),
+                                       std::max(1L, rc.bottom));
+  auto oldBmp = SelectObject(dc, bmp);
+  FillRect(dc, &rc, panelBrush);
+  double pixels = std::min(rc.right, rc.bottom) / viewSpan;
+  auto point = [&](Position p) {
+    return POINT{static_cast<LONG>(rc.right / 2 + (p.y - centerY) * pixels),
+                 static_cast<LONG>(rc.bottom / 2 - (p.x - centerX) * pixels)};
+  };
+  // North (world +X) up; west (world +Y) right, matching a top-down Y/X
+  // projection.
+  HPEN grid = CreatePen(PS_SOLID, 1, RGB(33, 46, 65));
+  auto oldPen = SelectObject(dc, grid);
+  double step = viewSpan > 700 ? 100 : (viewSpan > 250 ? 50 : 20);
+  for (double x = std::floor((centerX - viewSpan) / step) * step;
+       x < centerX + viewSpan; x += step) {
+    auto p = point({static_cast<float>(x), centerY, 0});
+    MoveToEx(dc, 0, p.y, nullptr);
+    LineTo(dc, rc.right, p.y);
+  }
+  for (double y = std::floor((centerY - viewSpan) / step) * step;
+       y < centerY + viewSpan; y += step) {
+    auto p = point({centerX, static_cast<float>(y), 0});
+    MoveToEx(dc, p.x, 0, nullptr);
+    LineTo(dc, p.x, rc.bottom);
+  }
+  SelectObject(dc, oldPen);
+  DeleteObject(grid);
+  HPEN polyPen = CreatePen(PS_SOLID, 1, RGB(68, 87, 105));
+  HBRUSH polyBrush = CreateSolidBrush(RGB(36, 53, 65));
+  oldPen = SelectObject(dc, polyPen);
+  auto oldBrush = SelectObject(dc, polyBrush);
+  if (nav.mesh())
+    for (int i = 0; i < nav.mesh()->getMaxTiles(); ++i) {
+      auto *t = nav.mesh()->getTile(i);
+      if (!t || !t->header)
+        continue;
+      for (int j = 0; j < t->header->polyCount; ++j) {
+        const auto &p = t->polys[j];
+        if (p.getType() != DT_POLYTYPE_GROUND || p.vertCount < 3)
+          continue;
+        POINT points[DT_VERTS_PER_POLYGON];
+        bool floorMatch = false, visible = false;
+        for (int k = 0; k < p.vertCount; ++k) {
+          auto world = Navigation::toWorld(&t->verts[p.verts[k] * 3]);
+          floorMatch |= std::abs(world.z - floorZ) <= 8;
+          points[k] = point(world);
+          visible |= points[k].x > -100 && points[k].x < rc.right + 100 &&
+                     points[k].y > -100 && points[k].y < rc.bottom + 100;
+        }
+        if (floorMatch && visible)
+          Polygon(dc, points, p.vertCount);
+      }
+    }
+  SelectObject(dc, oldPen);
+  SelectObject(dc, oldBrush);
+  DeleteObject(polyPen);
+  DeleteObject(polyBrush);
+  if (route.complete && !route.points.empty()) {
+    HPEN pen = CreatePen(PS_SOLID, D(3), CYAN);
+    oldPen = SelectObject(dc, pen);
+    auto a = point(route.points.front());
+    MoveToEx(dc, a.x, a.y, nullptr);
+    for (auto p : route.points) {
+      a = point(p);
+      LineTo(dc, a.x, a.y);
+    }
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+  }
+  auto dot = [&](Position p, COLORREF color, int size) {
+    auto q = point(p);
+    auto pen = CreatePen(PS_SOLID, 1, color);
+    auto br = CreateSolidBrush(color);
+    auto op = SelectObject(dc, pen);
+    auto ob = SelectObject(dc, br);
+    Ellipse(dc, q.x - D(size), q.y - D(size), q.x + D(size), q.y + D(size));
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen);
+    DeleteObject(br);
+  };
+  dot(start, CYAN, 5);
+  dot(goal, ORANGE, 6);
+  for (auto &c : clients)
+    if (c->state.valid && std::abs(c->state.position.z - floorZ) < 8)
+      dot(c->state.position, RGB(232, 235, 255), 3);
+  std::wostringstream info;
+  info << widen(mapProfiles[selectedMap].name) << L" ground mesh  |  floor Z "
+       << std::fixed << std::setprecision(1) << floorZ << L"  |  "
+       << static_cast<int>(viewSpan) << L" yd view";
+  textAt(dc, 12, 12, info.str(), TEXT, smallFont);
+  textAt(dc, 12, 34,
+         L"Cyan: start / route     Amber: destination     White: live clients",
+         MUTED, smallFont);
+  BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
+  SelectObject(dc, oldBmp);
+  DeleteObject(bmp);
+  DeleteDC(dc);
+  EndPaint(h, &ps);
+  return 0;
+}
+void layout() {
+  RECT r;
+  GetClientRect(mainWindow, &r);
+  int w = static_cast<int>(r.right / scale),
+      h = static_cast<int>(r.bottom / scale);
+  place(MAP_SELECT, 700, 42, w - 724, 180);
+  place(PROCESSES, 24, 100, 340, 240);
+  place(REFRESH, 374, 99, 100, 30);
+  place(ATTACH, 484, 99, 130, 30);
+  place(DETACH, 624, 99, 140, 30);
+  place(EXPORT, w - 190, 99, 166, 30);
+  place(200, 24, 140, w - 48, 40);
+  place(ROSTER, 24, 184, w - 48, 116);
+  for (int i = 0; i < 6; ++i)
+    place(300 + i, 24 + (i % 3) * 104, 361 + (i / 3) * 91, 96, 29);
+  place(LIVE_START, 24, 398, 304, 29);
+  place(LIVE_END, 24, 489, 304, 29);
+  place(PLAN, 24, 541, 148, 35);
+  place(SAMPLE, 180, 541, 148, 35);
+  place(MOVE, 24, 589, 148, 33);
+  place(STOP, 180, 589, 148, 33);
+  place(204, 24, 632, 304, 73);
+  place(201, 24, 710, 304, std::max(63, h - 754));
+  place(ZOOM_IN, 350, 304, 90, 27);
+  place(ZOOM_OUT, 448, 304, 90, 27);
+  place(MOVE_MODE, 550, 304, w - 574, 160);
+  place(202, 350, h - 43, w - 374, 25);
+  MoveWindow(canvas, D(350), D(341), D(std::max(100, w - 374)),
+             D(std::max(150, h - 398)), TRUE);
+  InvalidateRect(mainWindow, nullptr, TRUE);
+}
+LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+  case WM_CREATE: {
+    mainWindow = h;
+    mapCombo = child(L"COMBOBOX", L"", MAP_SELECT,
+                     CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP);
+    for (const auto &profile : mapProfiles)
+      SendMessageW(mapCombo, CB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(profile.label));
+    SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
+    processCombo = child(L"COMBOBOX", L"", PROCESSES,
+                         CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP);
+    child(L"BUTTON", L"Refresh", REFRESH, WS_TABSTOP);
+    child(L"BUTTON", L"Attach client", ATTACH, WS_TABSTOP);
+    child(L"BUTTON", L"Detach selected", DETACH, WS_TABSTOP);
+    child(L"BUTTON", L"Export diagnostics", EXPORT, WS_TABSTOP);
+    statusLabel = child(L"STATIC", attachStatus.c_str(), 200);
+    roster =
+        child(L"LISTBOX", L"", ROSTER,
+              LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP);
+    SendMessageW(roster, LB_SETHORIZONTALEXTENT, D(1000), 0);
+    for (int i = 0; i < 6; ++i)
+      edits[i] = child(L"EDIT", L"", 300 + i, ES_AUTOHSCROLL | WS_TABSTOP);
+    child(L"BUTTON", L"Use selected client's position", LIVE_START, WS_TABSTOP);
+    child(L"BUTTON", L"Use selected client's position", LIVE_END, WS_TABSTOP);
+    child(L"BUTTON", L"Calculate route", PLAN, WS_TABSTOP);
+    child(L"BUTTON", L"Sample route", SAMPLE, WS_TABSTOP);
+    child(L"BUTTON", L"Start move (5s)", MOVE, WS_TABSTOP);
+    child(L"BUTTON", L"Stop / F8", STOP, WS_TABSTOP);
+    movementCombo =
+        child(L"COMBOBOX", L"", MOVE_MODE, CBS_DROPDOWNLIST | WS_TABSTOP);
+    SendMessageW(
+        movementCombo, CB_ADDSTRING, 0,
+        reinterpret_cast<LPARAM>(L"Movement: foreground mouse (faster turns)"));
+    SendMessageW(
+        movementCombo, CB_ADDSTRING, 0,
+        reinterpret_cast<LPARAM>(L"Movement: background CTM (experimental)"));
+    SendMessageW(movementCombo, CB_SETCURSEL, 0, 0);
+    child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
+    child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
+    routeLabel = child(L"STATIC", routeStatus.c_str(), 201);
+    movementLabel = child(L"STATIC", movementStatus.c_str(), 204);
+    meshLabel = child(L"STATIC", L"Loading navigation data...", 202);
+    canvas = child(L"ICCMapCanvas", L"", 203);
+    fillCoordinates();
+    refresh();
+    hotkeyReady = RegisterHotKey(h, STOP_HOTKEY, MOD_NOREPEAT, VK_F8);
+    inputReady = keyboard.initialize();
+    ctmReady = ctm.initialize();
+    if (!hotkeyReady || !inputReady) {
+      movementStatus =
+          L"Movement disabled: F8 stop key or input worker unavailable. Close "
+          L"other Navigator copies and restart.";
+      SetWindowTextW(movementLabel, movementStatus.c_str());
+    }
+    updateRoster();
+    SetTimer(h, 1, 500, nullptr);
+    SetTimer(h, 2, 50, nullptr);
+    PostMessageW(h, WM_APP, 0, 0);
+    return 0;
+  }
+  case WM_APP: {
+    loadMap();
+    return 0;
+  }
+  case WM_SIZE:
+    layout();
+    return 0;
+  case WM_GETMINMAXINFO: {
+    auto *m = reinterpret_cast<MINMAXINFO *>(lp);
+    m->ptMinTrackSize = {D(1040), D(900)};
+    return 0;
+  }
+  case WM_TIMER:
+    if (wp == 2) {
+      movementTick();
+      return 0;
+    }
+    for (auto &c : clients)
+      c->poll();
+    updateRoster();
+    InvalidateRect(canvas, nullptr, FALSE);
+    return 0;
+  case WM_HOTKEY:
+    if (wp == STOP_HOTKEY && (armed || moving))
+      stopMovement(L"Stopped with F8.");
+    return 0;
+  case WM_ENTERSIZEMOVE:
+  case WM_ENTERMENULOOP:
+    if (armed || moving)
+      stopMovement(L"Stopped while interacting with the Navigator window.");
+    break;
+  case WM_COMMAND:
+    switch (LOWORD(wp)) {
+    case MOVE_MODE:
+      if (HIWORD(wp) == CBN_SELCHANGE && !armed && !moving) {
+        backgroundMode = SendMessageW(movementCombo, CB_GETCURSEL, 0, 0) == 1;
+        movementStatus =
+            backgroundMode
+                ? L"Experimental background CTM. Enable Click-to-Move in WoW. "
+                  L"Writes movement targets to the selected client. F8 stops."
+                : L"Faster mouse steering. Keep the selected WoW window "
+                  L"focused. F8 stops.";
+        SetWindowTextW(movementLabel, movementStatus.c_str());
+        movementControls();
+      }
+      break;
+    case MOVE:
+      startMovement();
+      break;
+    case STOP:
+      stopMovement(L"Stopped by user.");
+      break;
+    case MAP_SELECT:
+      if (HIWORD(wp) == CBN_SELCHANGE) {
+        int chosen =
+            static_cast<int>(SendMessageW(mapCombo, CB_GETCURSEL, 0, 0));
+        if (chosen >= 0 && chosen < 2 && chosen != selectedMap) {
+          selectedMap = chosen;
+          loadMap();
+        }
+      }
+      break;
+    case REFRESH:
+      refresh();
+      break;
+    case ATTACH:
+      attach();
+      break;
+    case DETACH:
+      detach();
+      break;
+    case LIVE_START:
+      capture(false);
+      break;
+    case LIVE_END:
+      capture(true);
+      break;
+    case PLAN:
+      plan();
+      break;
+    case SAMPLE:
+      sampleRoute();
+      break;
+    case EXPORT:
+      exportReport();
+      break;
+    case ZOOM_IN:
+      viewSpan = std::max(30.0, viewSpan / 1.5);
+      InvalidateRect(canvas, nullptr, FALSE);
+      break;
+    case ZOOM_OUT:
+      viewSpan = std::min(10000.0, viewSpan * 1.5);
+      InvalidateRect(canvas, nullptr, FALSE);
+      break;
+    case ROSTER:
+      if (HIWORD(wp) == LBN_SELCHANGE)
+        updateRoster();
+      break;
+    default:
+      if (LOWORD(wp) >= 300 && LOWORD(wp) < 306 && HIWORD(wp) == EN_CHANGE &&
+          routeLabel) {
+        if (!fillingCoordinates) {
+          if (armed || moving)
+            stopMovement(L"Stopped because coordinates changed.");
+          if (LOWORD(wp) >= 303)
+            capturedEnd = true;
+          else
+            capturedStart = true;
+          movementControls();
+        }
+        route = {};
+        routeStatus = L"Coordinates changed. Click Calculate route to update "
+                      L"the preview.";
+        showRouteStatus();
+      }
+      break;
+    }
+    return 0;
+  case WM_CTLCOLORSTATIC:
+  case WM_CTLCOLOREDIT:
+  case WM_CTLCOLORLISTBOX: {
+    HDC dc = reinterpret_cast<HDC>(wp);
+    SetTextColor(dc, TEXT);
+    SetBkColor(dc, msg == WM_CTLCOLORSTATIC ? BG : PANEL);
+    return reinterpret_cast<LRESULT>(msg == WM_CTLCOLORSTATIC ? bgBrush
+                                                              : panelBrush);
+  }
+  case WM_ERASEBKGND:
+    return 1;
+  case WM_PAINT: {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(h, &ps);
+    RECT r;
+    GetClientRect(h, &r);
+    FillRect(dc, &r, bgBrush);
+    textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
+    textAt(dc, 25, 57,
+           L"0.4.0  /  WoW 3.3.5a 12340  /  Mouse or background CTM", MUTED);
+    textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
+    textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
+    textAt(dc, 24, 435, L"DESTINATION  /  World X, Y, Z", ORANGE);
+    textAt(dc, 24, static_cast<int>(r.bottom / scale) - 32,
+           L"F8 stops  /  One movement job  /  No combat", MUTED, smallFont);
+    EndPaint(h, &ps);
+    return 0;
+  }
+  case WM_DESTROY:
+    keyboard.shutdown();
+    ctm.shutdown();
+    if (hotkeyReady)
+      UnregisterHotKey(h, STOP_HOTKEY);
+    KillTimer(h, 1);
+    KillTimer(h, 2);
+    clients.clear();
+    PostQuitMessage(0);
+    return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+} // namespace
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+  SetProcessDPIAware();
+  HDC screen = GetDC(nullptr);
+  scale = GetDeviceCaps(screen, LOGPIXELSX) / 96.0;
+  ReleaseDC(nullptr, screen);
+  RECT workArea{};
+  if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+    scale = std::max(
+        0.65, std::min({scale, (workArea.right - workArea.left - 24) / 1140.0,
+                        (workArea.bottom - workArea.top - 24) / 940.0}));
+  }
+  wchar_t path[32768];
+  DWORD count = GetModuleFileNameW(nullptr, path, 32768);
+  if (!count || count >= 32768)
+    return 1;
+  appDir = fs::path(path).parent_path();
+  font = CreateFontW(-D(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                     CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+  titleFont =
+      CreateFontW(-D(27), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+  smallFont =
+      CreateFontW(-D(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+  bgBrush = CreateSolidBrush(BG);
+  panelBrush = CreateSolidBrush(PANEL);
+  WNDCLASSW c{};
+  c.hInstance = instance;
+  c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  c.lpfnWndProc = canvasProc;
+  c.lpszClassName = L"ICCMapCanvas";
+  RegisterClassW(&c);
+  c.lpfnWndProc = windowProc;
+  c.lpszClassName = L"ICCNavigator";
+  c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+  RegisterClassW(&c);
+  HWND window = CreateWindowExW(
+      0, L"ICCNavigator", L"ICC Navigator 0.4.0 - Movement test",
+      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+      D(1140), D(940), nullptr, nullptr, instance, nullptr);
+  if (!window)
+    return 2;
+  ShowWindow(window, show);
+  UpdateWindow(window);
+  MSG msg;
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    if (!IsDialogMessageW(window, &msg)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+  }
+  DeleteObject(font);
+  DeleteObject(titleFont);
+  DeleteObject(smallFont);
+  DeleteObject(bgBrush);
+  DeleteObject(panelBrush);
+  return 0;
+}

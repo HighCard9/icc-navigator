@@ -1,0 +1,42 @@
+ICC Navigator 0.4.0 -- completed validation
+
+Icecrown Citadel: loaded 70 tiles, 195977 polygons
+1 Complete static ground route. Doors, encounter hazards and movement are not evaluated. points=5 length=70.9131 snap=0.330807,0.122467
+-350,2211,42.3308
+-362.667,2212.75,41.8558
+-384,2215.71,42.1225
+-405.333,2218.67,42.1225
+-420,2222,42.1225
+PASS: 20 distinct-tile boundary route checks
+PASS: route, reverse, same-point, unreachable, wrong-height and non-finite checks
+PASS: map switching, wrong-map coordinates, unsupported map and reload
+Stormwind area: loaded 30 tiles, 87842 polygons
+1 Complete static ground route. Doors, encounter hazards and movement are not evaluated. points=6 length=35.6924 snap=0.265686,0.317566
+-8833.38,628.628,94.2723
+-8839.4,640,95.4093
+-8844.03,648.73,96.9867
+-8844.36,649.357,97.1216
+-8849.73,659.487,97.2909
+-8850,660,97.3176
+PASS: 20 distinct-tile boundary route checks
+PASS: route, reverse, same-point, unreachable, wrong-height and non-finite checks
+PASS: map switching, wrong-map coordinates, unsupported map and reload
+PASS: object traversal, cache, cyclic list, GUID mismatch, invalid health, disconnected client
+PASS: 105 mouse-steering simulations (sensitivity, timestep, speed, corners, wraparound, both meshes)
+PASS: stop on stale/invalid readings, changed GUID, death, jump, route deviation, no forward/turn progress, explicit stop
+PASS: CTM field order, MOVE committed last, all write failures, STOP fallback, invalid targets and native waypoint progress
+
+WINDOWS BUILD AND REMAINING LIVE TESTS
+- Compiled with Zig 0.13.0 for x86_64-windows-gnu.
+- PE verified as AMD64 / Windows GUI. CTM mode adds WriteProcessMemory and
+  VirtualQueryEx; no CreateRemoteThread or VirtualAllocEx imports.
+- 105 steering simulations include sensitivity/facing/timestep/speed variations,
+  delayed input, and routes on the actual bundled ICC/Stormwind meshes.
+- CTM tests check field write order, MOVE last, failure at each write position,
+  STOP fallback, invalid/overflow targets, and native waypoint progress.
+- CTM tests use a mock writer, not a real WoW process.
+- The user confirmed the previous foreground mouse build worked, with slow turns.
+- This EXE has not been executed here. Windows input delivery, CTM validation
+  and writes, actual game stopping, background/minimized behavior, GUI layout,
+  and the Windows watchdogs still need live testing. Native tests do not prove
+  these behaviors. No claim of simultaneous ten-client movement is made.

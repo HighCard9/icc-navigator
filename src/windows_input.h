@@ -1,0 +1,181 @@
+#pragma once
+#include <windows.h>
+#include <initializer_list>
+
+// Only foreground W + right-mouse input. A worker releases owned inputs if the
+// UI stops supplying commands, the selected window loses focus, or F8 is
+// pressed.
+class ForegroundInput {
+  SRWLOCK lock_ = SRWLOCK_INIT;
+  HANDLE wake_ = nullptr, thread_ = nullptr;
+  bool shuttingDown_ = false, enabled_ = false;
+  DWORD pid_ = 0;
+  ULONGLONG heartbeat_ = 0;
+  unsigned desired_ = 0, held_ = 0;
+  int pendingMouse_ = 0;
+  int fault_ = 0;
+  static DWORD WINAPI workerEntry(void *p) {
+    static_cast<ForegroundInput *>(p)->worker();
+    return 0;
+  }
+  static bool key(unsigned bit, bool down) {
+    INPUT input{};
+    if (bit == 1) {
+      input.type = INPUT_KEYBOARD;
+      input.ki.wScan = 0x11; // Physical W, with no dependency on text input.
+      input.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP);
+    } else {
+      input.type = INPUT_MOUSE;
+      input.mi.dwFlags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+    }
+    return SendInput(1, &input, sizeof(input)) == 1;
+  }
+  bool apply(unsigned want) {
+    bool ok = true;
+    for (unsigned bit : {1u, 2u})
+      if ((held_ & bit) && !(want & bit)) {
+        if (key(bit, false))
+          held_ &= ~bit;
+        else
+          ok = false;
+      }
+    if (!ok)
+      return false;
+    for (unsigned bit : {2u, 1u})
+      if ((want & bit) && !(held_ & bit)) {
+        if (key(bit, true))
+          held_ |= bit;
+        else
+          return false;
+      }
+    return true;
+  }
+  void worker() {
+    for (;;) {
+      WaitForSingleObject(wake_, 20);
+      AcquireSRWLockExclusive(&lock_);
+      if (shuttingDown_) {
+        apply(0);
+        ReleaseSRWLockExclusive(&lock_);
+        break;
+      }
+      if (enabled_) {
+        DWORD foreground = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
+        if (GetAsyncKeyState(VK_F8) & 0x8000)
+          fault_ = 3;
+        else if (foreground != pid_)
+          fault_ = 1;
+        else if (GetTickCount64() - heartbeat_ > 250)
+          fault_ = 2;
+        else if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU) |
+                  GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_LWIN) |
+                  GetAsyncKeyState(VK_RWIN) | GetAsyncKeyState(VK_RETURN) |
+                  GetAsyncKeyState(VK_ESCAPE) | GetAsyncKeyState(VK_LBUTTON)) &
+                 0x8000)
+          fault_ = 5;
+        if (fault_)
+          enabled_ = false;
+      }
+      if (!apply(enabled_ ? desired_ : 0)) {
+        fault_ = 4;
+        enabled_ = false;
+        apply(0);
+      }
+      if (enabled_ && pendingMouse_ && (held_ & 2)) {
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dx = pendingMouse_;
+        input.mi.dwFlags = MOUSEEVENTF_MOVE;
+        if (SendInput(1, &input, sizeof(input)) != 1) {
+          fault_ = 4;
+          enabled_ = false;
+          apply(0);
+        }
+      }
+      pendingMouse_ = 0;
+      ReleaseSRWLockExclusive(&lock_);
+    }
+  }
+
+public:
+  ~ForegroundInput() { shutdown(); }
+  bool initialize() {
+    wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!wake_)
+      return false;
+    thread_ = CreateThread(nullptr, 0, workerEntry, this, 0, nullptr);
+    return thread_ != nullptr;
+  }
+  static bool foregroundIs(DWORD pid) {
+    DWORD foreground = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
+    return foreground == pid;
+  }
+  bool begin(DWORD pid) {
+    if (!thread_ || !foregroundIs(pid) ||
+        ((GetAsyncKeyState('W') | GetAsyncKeyState(VK_LBUTTON) |
+          GetAsyncKeyState(VK_RBUTTON)) &
+         0x8000))
+      return false;
+    HWND window = GetForegroundWindow();
+    RECT area{};
+    if (!GetClientRect(window, &area) || area.right < 100 || area.bottom < 100)
+      return false;
+    POINT center{area.right / 2, area.bottom / 2};
+    if (!ClientToScreen(window, &center) || !SetCursorPos(center.x, center.y))
+      return false;
+    AcquireSRWLockExclusive(&lock_);
+    bool ready = held_ == 0;
+    if (ready) {
+      pid_ = pid;
+      fault_ = 0;
+      desired_ = 2; // Hold right mouse before enabling forward movement.
+      pendingMouse_ = 0;
+      heartbeat_ = GetTickCount64();
+      enabled_ = true;
+    }
+    ReleaseSRWLockExclusive(&lock_);
+    return ready;
+  }
+  void command(bool forward, int mousePixels) {
+    AcquireSRWLockExclusive(&lock_);
+    desired_ = (forward ? 1 : 0) | 2;
+    pendingMouse_ = mousePixels;
+    heartbeat_ = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock_);
+    SetEvent(wake_);
+  }
+  int fault() {
+    AcquireSRWLockShared(&lock_);
+    int result = fault_;
+    ReleaseSRWLockShared(&lock_);
+    return result;
+  }
+  void stop() {
+    AcquireSRWLockExclusive(&lock_);
+    enabled_ = false;
+    desired_ = 0;
+    pendingMouse_ = 0;
+    apply(0);
+    ReleaseSRWLockExclusive(&lock_);
+    if (wake_)
+      SetEvent(wake_);
+  }
+  void shutdown() {
+    if (thread_) {
+      stop();
+      AcquireSRWLockExclusive(&lock_);
+      shuttingDown_ = true;
+      ReleaseSRWLockExclusive(&lock_);
+      SetEvent(wake_);
+      WaitForSingleObject(thread_, INFINITE);
+      CloseHandle(thread_);
+      thread_ = nullptr;
+    }
+    if (wake_) {
+      CloseHandle(wake_);
+      wake_ = nullptr;
+    }
+  }
+};
