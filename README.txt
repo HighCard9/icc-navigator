@@ -1,4 +1,4 @@
-ICC NAVIGATOR 0.6.2 EXPERIMENTAL -- COLDFLAME DETECTION PREVIEW
+ICC NAVIGATOR 0.6.3 EXPERIMENTAL -- COLDFLAME TRAIL PREVIEW
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
@@ -7,11 +7,16 @@ Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
 Restart WoW before upgrading this bridge after a previous bridge test.
 CTM is not included or used. Leave CTM disabled in WoW.
 
-COLDFLAME PREVIEW
+COLDFLAME TRAIL PREVIEW
+Moving emitters now leave fading lines on the map, retained after they disappear.
+Trail history offers off / 3 / 8 / 12 / 20 seconds. Default 8 seconds is an
+unverified display estimate, NOT the server's confirmed fire lifetime.
+Each section expires separately; stationary emitters do not refresh old trails.
 Select your attached character, choose its map, then click Centre on player.
 Tick Show nearby NPC IDs to test the scanner beside Stormwind guards.
 In ICC, Coldflame trigger NPCs (36672) are blue and Marrowgar is purple.
-The short blue line shows trigger facing, NOT the full burning trail or radius.
+Bright blue points show emitters and facing; darker lines show estimated history.
+No fire damage radius is measured. Compare the history with visible flames in game.
 No automatic flame avoidance is enabled. Zero markers does not prove safety.
 Export diagnostics during/just after flames to save up to 20 seconds of readings.
 Read docs/coldflame-testing.md for details and test-server options.
@@ -36,7 +41,8 @@ cursor/key state inside that client. It temporarily changes in-process API
 pointers; it does not modify wow.exe on disk. Normal stop restores those pointers.
 The DLL remains dormant in memory until WoW exits to keep callbacks valid.
 The user has confirmed basic background movement. This release leaves movement
-logic and the native bridge unchanged. Coldflame detection needs live ICC testing.
+logic and the native bridge unchanged. The user confirmed moving-emitter detection
+on the test server; the new trail display still needs comparison in game.
 Ten-client control is not implemented.
 
 FIRST TEST IN STORMWIND

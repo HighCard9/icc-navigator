@@ -1,7 +1,16 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.6.2 experimental** adds read-only nearby-object scans and a Coldflame map preview. Basic background movement was confirmed by the user; live Coldflame detection still needs validation in ICC.
+Version **0.6.3 experimental** adds fading Coldflame trail history. The user confirmed 0.6.2 detects the moving emitters on the test server; ground-fire lifetime and footprint are still unverified.
+
+## Coldflame trail history in 0.6.3
+
+- Each emitter leaves its own fading line from observed positions, including after it disappears.
+- **Trail history** selects off, 3, 8, 12 or 20 seconds; default 8 seconds is a display estimate, not a verified fire lifetime.
+- Individual sections age out independently. A stationary emitter does not keep renewing its old trail.
+- Different emitters are never joined. Long observation gaps, large jumps and floor changes break the line.
+- Capture export includes the selected history setting and estimated segments.
+- This remains a map preview: no in-game overlay or automatic fire avoidance.
 
 ## Coldflame map preview in 0.6.2
 
@@ -10,7 +19,7 @@ Version **0.6.2 experimental** adds read-only nearby-object scans and a Coldflam
 - Blue markers show Coldflame trigger NPC 36672 and its facing; purple marks Marrowgar.
 - Background scans do not block the movement timer. Stale markers expire after one second.
 - **Export diagnostics** includes up to 20 seconds of object observations for the selected client.
-- This is detection only: no flame avoidance, ground-damage footprint, or four-ray prediction.
+- This is detection only: trails show history, not a verified ground-damage footprint or four-ray prediction.
 - Dynamic-object spell metadata is recorded, but its coordinates are not yet decoded.
 
 See [Coldflame testing and test-server options](docs/coldflame-testing.md).

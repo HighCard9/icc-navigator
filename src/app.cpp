@@ -6,6 +6,7 @@
 #include "windows_input.h"
 #include "windows_bridge_input.h"
 #include "background_messages.h"
+#include "flame_trails.h"
 #include <algorithm>
 #include <cmath>
 #include <commdlg.h>
@@ -23,7 +24,7 @@ constexpr int REFRESH = 101, ATTACH = 102, DETACH = 103, PROCESSES = 104,
 constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               EXPORT = 124, ZOOM_IN = 125, ZOOM_OUT = 126, MAP_SELECT = 127,
               MOVE = 128, STOP = 129, STOP_HOTKEY = 130, MOVE_MODE = 131,
-              CENTER_LIVE = 132, SHOW_NPCS = 133;
+              CENTER_LIVE = 132, SHOW_NPCS = 133, TRAIL_HISTORY = 134;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -34,6 +35,9 @@ HBRUSH bgBrush, panelBrush;
 std::vector<ProcessChoice> choices;
 std::vector<std::unique_ptr<WowClient>> clients;
 NearbyHistory nearbyHistory;
+FlameTrails flameTrails;
+constexpr uint64_t trailDurations[] = {0, 3000, 8000, 12000, 20000};
+uint64_t trailHistoryMs = 8000;
 DWORD nearbyPid = 0;
 bool showNpcs = false;
 Navigation nav;
@@ -130,19 +134,25 @@ void nearbyTick() {
                   : 0;
   if (pid != nearbyPid) {
     nearbyHistory.clear();
+    flameTrails.clear();
     nearbyPid = pid;
   }
   for (auto &c : clients) {
     NearbySnapshot snapshot;
     if (c->collectNearby(snapshot) && c->pid == pid && c->state.valid &&
-        snapshot.playerGuid == c->state.guid)
+        snapshot.playerGuid == c->state.guid) {
       nearbyHistory.add(snapshot);
+      flameTrails.add(snapshot);
+    }
     if (c->pid == pid) {
-      if (!c->state.valid)
+      if (!c->state.valid) {
         nearbyHistory.clear();
+        flameTrails.clear();
+      }
       c->requestNearby();
     }
   }
+  flameTrails.prune(GetTickCount64());
   InvalidateRect(canvas, nullptr, FALSE);
 }
 void fillCoordinates() {
@@ -610,7 +620,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.6.2\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.6.3\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -655,13 +665,25 @@ void exportReport() {
   }
   f << "],\n  \"nearby_capture\": {\"source_pid\":" << nearbyPid
     << ",\"capture_end_ms\":" << GetTickCount64()
-    << ",\"note\":\"Observed NPC triggers only; no damage footprint or "
-       "automatic avoidance. Dynamic objects have metadata "
-       "only.\",\"frames\":[";
+    << ",\"trail_history_ms\":" << trailHistoryMs
+    << ",\"note\":\"NPC emitters are observed. Trails are inferred history, "
+       "not confirmed damage areas or lifetimes. No automatic avoidance. "
+       "Dynamic objects have metadata only.\",\"frames\":[";
   for (size_t i = 0; i < nearbyHistory.frames.size(); ++i) {
     if (i)
       f << ',';
     writeNearbyJson(f, nearbyHistory.frames[i]);
+  }
+  f << "],\"estimated_trail_segments\":[";
+  auto trailSegments = flameTrails.visible(GetTickCount64(), trailHistoryMs);
+  for (size_t i = 0; i < trailSegments.size(); ++i) {
+    if (i)
+      f << ',';
+    const auto &s = trailSegments[i];
+    f << "{\"emitter_guid\":\"" << s.emitter << "\",\"from_ms\":" << s.fromMs
+      << ",\"to_ms\":" << s.toMs << ",\"from\":[" << s.from.x << ',' << s.from.y
+      << ',' << s.from.z << "],\"to\":[" << s.to.x << ',' << s.to.y << ','
+      << s.to.z << "]}";
   }
   f << "]}\n}\n";
   f.close();
@@ -788,6 +810,30 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         nearbyHistory.live(GetTickCount64(), clients[selected]->state);
   size_t flames = 0, visibleFlames = 0, npcs = 0;
   if (observations) {
+    auto now = GetTickCount64();
+    // Fading, fixed-width history; the stroke is not a hazard radius.
+    for (const auto &s : flameTrails.visible(now, trailHistoryMs)) {
+      if (std::abs(s.from.z - floorZ) >= 8 || std::abs(s.to.z - floorZ) >= 8)
+        continue;
+      auto a = point(s.from), b = point(s.to);
+      if ((a.x < 0 && b.x < 0) || (a.y < 0 && b.y < 0) ||
+          (a.x > rc.right && b.x > rc.right) ||
+          (a.y > rc.bottom && b.y > rc.bottom))
+        continue;
+      double freshness = 1.0 - double(now - s.toMs) / trailHistoryMs;
+      COLORREF color = RGB(45 + int(35 * freshness), 80 + int(65 * freshness),
+                           100 + int(90 * freshness));
+      auto pen = CreatePen(PS_SOLID, D(4), color);
+      auto previous = SelectObject(dc, pen);
+      if (a.x == b.x && a.y == b.y)
+        dot(s.to, color, 2);
+      else {
+        MoveToEx(dc, a.x, a.y, nullptr);
+        LineTo(dc, b.x, b.y);
+      }
+      SelectObject(dc, previous);
+      DeleteObject(pen);
+    }
     for (const auto &o : observations->objects) {
       if (!o.positioned)
         continue;
@@ -849,8 +895,7 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   }
   textAt(dc, 12, 55, objectStatus, RGB(90, 184, 255), smallFont);
   textAt(dc, 12, 76,
-         L"Blue: observed trigger + facing; not the full fire area. Detection "
-         L"only.",
+         L"Blue: emitter. Fading blue: estimated trail history. No auto dodge.",
          MUTED, smallFont);
   BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
   SelectObject(dc, oldBmp);
@@ -887,6 +932,7 @@ void layout() {
   place(MOVE_MODE, 550, 304, w - 574, 160);
   place(CENTER_LIVE, 350, 341, 120, 27);
   place(SHOW_NPCS, 480, 341, 230, 27);
+  place(TRAIL_HISTORY, 720, 341, w - 744, 180);
   place(202, 350, h - 43, w - 374, 25);
   MoveWindow(canvas, D(350), D(376), D(std::max(100, w - 374)),
              D(std::max(150, h - 433)), TRUE);
@@ -939,6 +985,15 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Centre on player", CENTER_LIVE, WS_TABSTOP);
     child(L"BUTTON", L"Show nearby NPC IDs", SHOW_NPCS,
           BS_AUTOCHECKBOX | WS_TABSTOP);
+    HWND trailCombo = child(L"COMBOBOX", L"", TRAIL_HISTORY,
+                            CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP);
+    for (const auto *label :
+         {L"Trail history: off", L"Trail history: 3 seconds",
+          L"Trail history: 8 seconds", L"Trail history: 12 seconds",
+          L"Trail history: 20 seconds"})
+      SendMessageW(trailCombo, CB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(label));
+    SendMessageW(trailCombo, CB_SETCURSEL, 2, 0);
     fillCoordinates();
     refresh();
     hotkeyReady = RegisterHotKey(h, STOP_HOTKEY, MOD_NOREPEAT, VK_F8);
@@ -994,6 +1049,15 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     break;
   case WM_COMMAND:
     switch (LOWORD(wp)) {
+    case TRAIL_HISTORY:
+      if (HIWORD(wp) == CBN_SELCHANGE) {
+        int index = static_cast<int>(
+            SendMessageW(GetDlgItem(h, TRAIL_HISTORY), CB_GETCURSEL, 0, 0));
+        if (index >= 0 && index < 5)
+          trailHistoryMs = trailDurations[index];
+        InvalidateRect(canvas, nullptr, FALSE);
+      }
+      break;
     case CENTER_LIVE: {
       int i = selectedClient();
       if (i >= 0 && i < static_cast<int>(clients.size()) &&
@@ -1038,6 +1102,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             static_cast<int>(SendMessageW(mapCombo, CB_GETCURSEL, 0, 0));
         if (chosen >= 0 && chosen < 2 && chosen != selectedMap) {
           selectedMap = chosen;
+          flameTrails.clear();
+          nearbyHistory.clear();
           loadMap();
         }
       }
@@ -1117,8 +1183,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.6.2  /  WoW 3.3.5a 12340  /  Coldflame detection preview",
-           MUTED);
+           L"0.6.3  /  WoW 3.3.5a 12340  /  Coldflame trail preview", MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
     textAt(dc, 24, 435, L"DESTINATION  /  World X, Y, Z", ORANGE);
@@ -1181,7 +1246,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.6.2 - Coldflame detection",
+      0, L"ICCNavigator", L"ICC Navigator 0.6.3 - Coldflame trails",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

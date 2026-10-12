@@ -1,47 +1,28 @@
-ICC Navigator 0.6.2 -- Coldflame detection preview
+ICC Navigator 0.6.3 -- inferred Coldflame trail history
 
-IMPLEMENTED
-Read-only selected-client NPC scans (150-yard range), Coldflame entry 36672
-markers with facing lines, Marrowgar marker, nearby NPC IDs and Centre on player.
-Asynchronous bounded scanning, fresh-data gate and up to 20 seconds of capture.
-Dynamic-object spell/caster/radius metadata is diagnostic only; no coordinates.
-No fire footprint prediction or automatic avoidance. Input bridge and movement
-logic are unchanged. Warmane detection has not been live-tested here.
+USER LIVE RESULT
+The user confirmed 0.6.2 sees the moving flame emitters on the test server.
+The screenshot shows multiple Coldflame markers and a partial-scan indicator.
+This does not yet validate burning-trail lifetimes, damage widths or Warmane.
 
-VERIFICATION
-Windows x64 GUI cross-compiled with Zig 0.13. No Windows/WoW runtime is available
-here, so map rendering and process reads need a live check. Synthetic memory
-fixtures verify normal and failure paths; they do not establish Warmane visibility.
+CHANGES
+Separate fading trails reconstructed from each emitter's observed path.
+History dropdown: off / 3 / 8 / 12 / 20 seconds. Default 8 is a display estimate.
+Per-section expiry, persistence after emitter disappearance and no stationary
+refresh. Lines break across gaps over 1.2 s, jumps over 12 yd and floors over 3 yd.
+Bounded storage, client/map/session clearing and diagnostic segment export.
+No automatic avoidance or in-game overlay. Movement code and bridge unchanged.
 
-Icecrown Citadel: loaded 70 tiles, 195977 polygons
-1 Ground route with 1.25-yard target wall clearance (tapered at endpoints). Doors and moving obstacles are not evaluated. points=6 length=70.9076 snap=0.330807,0.122467
--350,2211,42.3308
--363.852,2212.92,41.8706
--378.074,2214.89,42.0484
--392.296,2216.86,42.1225
--406.462,2218.92,42.1225
--420,2222,42.1225
-PASS: 20 distinct-tile boundary route checks
-PASS: route, reverse, same-point, unreachable, wrong-height and non-finite checks
-PASS: map switching, wrong-map coordinates, unsupported map and reload
-Stormwind area: loaded 30 tiles, 87842 polygons
-1 Ground route with 1.25-yard target wall clearance (tapered at endpoints). Doors and moving obstacles are not evaluated. points=4 length=35.6781 snap=0.265686,0.317566
--8833.38,628.628,94.2723
--8839.95,641.027,95.5855
--8846.24,652.903,97.3411
--8850,660,97.3176
-PASS: 20 distinct-tile boundary route checks
-PASS: route, reverse, same-point, unreachable, wrong-height and non-finite checks
-PASS: map switching, wrong-map coordinates, unsupported map and reload
-PASS: object traversal, cache, cyclic list, GUID mismatch, invalid health, disconnected client
+CHECKS RUN FOR THIS CHANGE
+Windows x64 GUI cross-compiled successfully with Zig 0.13. No Windows runtime
+available here; actual drawing and expiry alignment need the user's live test.
 PASS: Coldflame/NPC detection, dynamic metadata, range filter, invalid positions, cyclic/recycled objects, session changes, caps, duplicate GUIDs, freshness and history
-PASS: 111 mouse-steering simulations (sensitivity, timestep, speed, corners, wraparound, both meshes)
-PASS: stop on stale/invalid readings, changed GUID, death, jump, route deviation, no forward/turn progress, explicit stop
-PASS: background message coordinates/key bits, acquisition failures, release retry, no repeat flood, bounds, bidirectional mouse probe, ignored/wrong/unsafe feedback
-PASS: native bridge queue capacity, mouse bounds/wraparound, consumed release gate, heartbeat wraparound
-PASS: solid-building detour, full-segment clearance (minimum 1.17475 yd), delayed corner driving, reverse route, endpoint taper, narrow-passage rejection
+PASS: separate Coldflame trails, per-section expiry, despawn persistence, stationary heads, gaps, jumps, floors, resets and bounded storage
+
+The navigation, steering and native-input regression suite passed for 0.6.2.
+Those implementations were not changed by 0.6.3.
 
 BUILD OUTPUTS
-ICCNavigator.exe: 772096 bytes; SHA256 0ba5f92a5a24c7973ed29f056838e87ede27e68905754af15a42068f6086d9fa
+ICCNavigator.exe: 784896 bytes; SHA256 9a3b2805f5b4968d407ae3c715a6b125321a839b4e826df7a5b2332333619d29
 ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
 ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219

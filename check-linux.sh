@@ -9,6 +9,8 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/client_state_test.cpp -o .checks
 .checks/client_state_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/nearby_objects_test.cpp -o .checks/nearby_objects_test
 .checks/nearby_objects_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/flame_trails_test.cpp -o .checks/flame_trails_test
+.checks/flame_trails_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/movement_test.cpp vendor/Detour/Source/*.cpp -o .checks/movement_test
 .checks/movement_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/background_input_test.cpp -o .checks/background_input_test

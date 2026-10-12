@@ -1,10 +1,26 @@
-# Coldflame detection preview — 0.6.2
+# Coldflame trail preview — 0.6.3
 
-This build observes nearby NPCs and marks Coldflame trigger entry **36672**.
-It does not yet avoid fire or implement encounter roles. The blue marker is the
-observed trigger position and the short line is its facing, not the complete
-burning trail, a damage radius, or a prediction of where fire will appear.
-Zero markers is not evidence that the floor is safe.
+The user confirmed the blue markers follow the moving flame emitters on the
+ChromieCraft test server. Version 0.6.3 adds a separate fading trail reconstructed
+from their observed paths. This is a visual estimate, not direct detection of
+all burning patches. Damage width and expiry still need validation; zero markers
+or expired history never establishes that the floor is safe.
+
+The **Trail history** dropdown has off / 3 / 8 / 12 / 20 second options. The
+8-second default is a chosen display window, not an assertion about the server.
+Compare the trail with visible fire and choose the closest window for testing.
+Each section fades and expires according to its own observation time, rather
+than holding an entire line alive until the emitter disappears. Stationary
+emitters do not continually renew old sections.
+
+Tracks are separated by emitter GUID. No connection is made across a sample gap
+over 1.2 seconds, a jump over 12 yards or a vertical change over 3 yards. Joining
+samples assumes the short intervening path; no positions before first observation
+are invented. The display retains at most 20 seconds, 128 emitter records and
+4,096 segments. Invalid snapshots, client/map changes and detected large player
+teleports clear the estimate. Fresh scanning is required to display it.
+
+No automatic fire avoidance or in-game overlay has been added.
 
 ## Quick check in Stormwind
 
@@ -21,9 +37,10 @@ Zero markers is not evidence that the floor is safe.
 
 1. Enter ICC, select the ICC map, select the attached character and centre the map.
 2. Observe a real Marrowgar pull, including normal Coldflame and Bone Storm.
-3. Marrowgar (entry 36612) is purple. Observed Coldflame triggers are blue, even
+3. Marrowgar (entry 36612) is purple. Observed Coldflame emitters are bright blue, even
    when ordinary NPC labels are switched off. The count distinguishes captured
-   triggers from those visible in the current map view/floor.
+   triggers from those visible in the current map view/floor. Darker blue lines
+   show the estimated trail history; check how its disappearance compares to fire.
 4. Export diagnostics during or immediately after the flames. A rolling capture
    retains up to 20 seconds / 100 frames for the selected client. A screen capture
    alongside the JSON would help compare markers against the actual fire.
@@ -43,7 +60,8 @@ diagnosis. Their coordinates are **not decoded** and they are not map markers.
 The unit position layout must not be applied to other object types. The capture
 records all loaded dynamic-object metadata, which has no distance filter without
 verified coordinates. It deliberately does not infer four fixed world-axis rays
-or a lasting fire area from a lone trigger.
+or a confirmed damaging fire area from a lone trigger. The separate visual trail
+only reconstructs a recent observed path and uses a user-selected history window.
 
 Map choice remains manual. This build cannot prove the client's map/instance ID;
 select the correct map and floor. Client state and objects are sampled separately,
