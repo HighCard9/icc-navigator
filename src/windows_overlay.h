@@ -81,27 +81,63 @@ public:
       Gdiplus::GdiplusShutdown(token_);
     token_ = 0;
   }
-  static HWND findWindow(DWORD pid) {
+  std::string windowDiagnostics = "Window lookup not run.";
+  HWND findWindow(DWORD pid) {
     struct Search {
       DWORD pid;
-      HWND found;
-    } s{pid, nullptr};
+      HWND known = nullptr, fallback = nullptr;
+      int knownCount = 0, fallbackCount = 0, total = 0;
+      std::string details;
+    } s{pid};
     EnumWindows(
         [](HWND h, LPARAM p) -> BOOL {
           auto &s = *reinterpret_cast<Search *>(p);
           DWORD pid = 0;
           GetWindowThreadProcessId(h, &pid);
-          wchar_t name[64]{};
-          GetClassNameW(h, name, 64);
-          if (pid == s.pid && IsWindowVisible(h) &&
-              wcscmp(name, L"GxWindowClass") == 0) {
-            s.found = h;
-            return FALSE;
+          if (pid != s.pid)
+            return TRUE;
+          ++s.total;
+          wchar_t name[128]{};
+          GetClassNameW(h, name, 128);
+          const std::wstring cls(name);
+          RECT r{};
+          const bool rect = GetClientRect(h, &r);
+          const bool visible = IsWindowVisible(h), minimized = IsIconic(h);
+          const bool owned = GetWindow(h, GW_OWNER) != nullptr;
+          if (s.total <= 8) {
+            if (!s.details.empty())
+              s.details += "; ";
+            s.details += std::string(cls.begin(), cls.end()) +
+                         " visible=" + std::to_string(visible) +
+                         " minimized=" + std::to_string(minimized) +
+                         " owned=" + std::to_string(owned) +
+                         " size=" + std::to_string(r.right) + "x" +
+                         std::to_string(r.bottom);
+          }
+          // Stock renderer names end in D3d, D3d9Ex or OpenGl.
+          // Always bind to the selected PID; never find a global title match.
+          if (!owned && cls.rfind(L"GxWindowClass", 0) == 0) {
+            s.known = h;
+            ++s.knownCount;
+          }
+          if (!owned && visible && rect && r.right >= 100 && r.bottom >= 100) {
+            s.fallback = h;
+            ++s.fallbackCount;
           }
           return TRUE;
         },
         reinterpret_cast<LPARAM>(&s));
-    return s.found;
+    windowDiagnostics = "PID " + std::to_string(pid) + " | " + s.details;
+    if (s.knownCount == 1)
+      return s.known;
+    if (s.knownCount == 0 && s.fallbackCount == 1)
+      return s.fallback;
+    hide(s.knownCount > 1 || s.fallbackCount > 1
+             ? "Multiple possible WoW windows for the selected PID. Export "
+               "diagnostics."
+             : "No WoW game window found for the selected PID. "
+               "Refresh/re-attach or export diagnostics.");
+    return nullptr;
   }
   void render(HWND game, const overlay::Camera &c, const ClientState &player,
               const NearbySnapshot *snapshot,
@@ -109,8 +145,18 @@ public:
               uint64_t lifetime, float range, bool npcs,
               const std::vector<Position> &path, const std::wstring &action) {
     camera = c;
-    if (!game || !IsWindow(game) || !IsWindowVisible(game) || IsIconic(game)) {
-      hide("WoW window hidden or minimized.");
+    if (!game)
+      return; // findWindow already hid the overlay and explained why.
+    if (!IsWindow(game)) {
+      hide("Selected WoW window closed; re-attach the client.");
+      return;
+    }
+    if (IsIconic(game)) {
+      hide("Selected WoW window is minimized. Restore that client.");
+      return;
+    }
+    if (!IsWindowVisible(game)) {
+      hide("Selected WoW window is hidden.");
       return;
     }
     if (!player.valid || !c.valid) {

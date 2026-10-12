@@ -1,7 +1,11 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.8.0 experimental** adds a click-through world overlay for the selected client. It retains the 0.7.2 movement and emergency-escape behavior.
+Version **0.8.1 experimental** adds a click-through world overlay for the selected client. It retains the 0.7.2 movement and emergency-escape behavior.
+
+## Window lookup fix in 0.8.1
+
+Fixes a false minimized message caused by matching only the exact `GxWindowClass` name. Stock 12340 uses renderer suffixes such as `D3d`, `D3d9Ex` and `OpenGl`. The lookup is scoped to the selected PID, supports these names and falls back to a unique visible main window. Missing, hidden and genuinely minimized windows get distinct messages; diagnostics record the enumerated classes and states.
 
 ## In-game overlay in 0.8.0
 
@@ -55,7 +59,7 @@ Read [the two-account test instructions](docs/marrowgar-dps-testing.md). The new
 - Individual sections age out independently. A stationary emitter does not keep renewing its old trail.
 - Different emitters are never joined. Long observation gaps, large jumps and floor changes break the line.
 - Capture export includes the selected history setting and estimated segments.
-- In 0.6.3 this was a map preview; 0.7.0 adds estimated avoidance in the opt-in DPS profile. The world overlay is added in 0.8.0.
+- In 0.6.3 this was a map preview; 0.7.0 adds estimated avoidance in the opt-in DPS profile. The world overlay is added in 0.8.1.
 
 ## Coldflame map preview in 0.6.2
 

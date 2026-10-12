@@ -212,7 +212,7 @@ void overlayTick() {
   auto trails = snapshot ? flameTrails.visible(now, trailHistoryMs)
                          : std::vector<FlameTrailSegment>{};
   gameOverlay.render(
-      GameOverlay::findWindow(client.pid), camera, client.state, snapshot,
+      gameOverlay.findWindow(client.pid), camera, client.state, snapshot,
       trails, now, trailHistoryMs, overlayRange, showNpcs, path,
       moving && client.pid == movementPid ? movementStatus
                                           : L"Visuals only | movement idle");
@@ -898,13 +898,14 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.8.0\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.8.1\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
     << "\",\n  \"overlay_enabled\": " << (overlayEnabled ? "true" : "false")
     << ",\n  \"overlay_status\": \"" << escape(gameOverlay.status)
-    << "\",\n  \"camera_valid\": "
+    << "\",\n  \"overlay_window_lookup\": \""
+    << escape(gameOverlay.windowDiagnostics) << "\",\n  \"camera_valid\": "
     << (gameOverlay.camera.valid ? "true" : "false") << ",\n  \"camera_fov\": "
     << (gameOverlay.camera.valid ? gameOverlay.camera.fov : 0)
     << ",\n  \"camera_aspect\": "
@@ -1515,7 +1516,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.8.0  /  WoW 3.3.5a 12340  /  Marrowgar movement + world overlay",
+           L"0.8.1  /  WoW 3.3.5a 12340  /  Marrowgar movement + world overlay",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
@@ -1583,7 +1584,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.8.0 - World overlay",
+      0, L"ICCNavigator", L"ICC Navigator 0.8.1 - World overlay",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

@@ -1,5 +1,17 @@
-ICC Navigator 0.8.0 -- selected-client world overlay
+ICC Navigator 0.8.1 -- fix false minimized status
 
+0.8.1 FIX AND VERIFICATION
+Screenshot shows a visible borderless game while the overlay reports hidden/minimized.
+Found exact class-name lookup rejected stock renderer names. Supplied wow.exe
+contains GxWindowClassD3d, GxWindowClassD3d9Ex and GxWindowClassOpenGl.
+Lookup now accepts the renderer suffixes within the selected PID, with a unique
+visible unowned main-window fallback. Multiple candidates are reported as ambiguous.
+Missing window, hidden window and IsIconic (minimized) now have distinct messages.
+Diagnostic export includes the PID window classes, dimensions and visible/minimized
+states. Windows x64 GUI rebuilt successfully; source whitespace check passed.
+Actual Windows window enumeration/visibility still requires the user's live test.
+
+RETAINED 0.8.0 VALIDATION
 CHANGES
 External antialiased, premultiplied-alpha, click-through layered window.
 Read-only camera position, basis, FOV and aspect; client-area window tracking.
@@ -35,6 +47,6 @@ The 0.7.2 movement bridge and controller are retained without behavior changes.
 See docs/overlay-testing.md for the live validation steps.
 
 BUILD OUTPUTS
-ICCNavigator.exe: 886784 bytes; SHA256 4fe2208b1a9b2d45a11012d3eb76d4e476a08a4297c1e32fba32aba85ba2bef9
+ICCNavigator.exe: 896512 bytes; SHA256 9a6d66664e2166705be4ff8f97e4ef2346371f6d8c076da1209a49889d529198
 ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
 ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219

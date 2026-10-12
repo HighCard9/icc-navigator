@@ -1,4 +1,9 @@
-ICC NAVIGATOR 0.8.0 EXPERIMENTAL -- WORLD OVERLAY
+ICC NAVIGATOR 0.8.1 EXPERIMENTAL -- WINDOW LOOKUP FIX IN 0.8.1
+Recognizes D3d/D3d9Ex/OpenGl renderer window names and falls back to one
+visible main window for the selected PID. Missing, hidden and minimized
+windows now have distinct messages; exports include window lookup details.
+
+WORLD OVERLAY
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
