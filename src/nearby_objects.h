@@ -126,6 +126,14 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
            get(address + 0x7a8, o.facing) && validWorldPosition(o.position) &&
            std::isfinite(o.facing) && o.facing >= 0 && o.facing <= 6.284f;
       o.positioned = ok;
+      // Optional display metadata; missing ordinary-NPC reach never blocks
+      // movement.
+      if (ok && o.entry != 36612) {
+        float reach = 0;
+        if (get(uint64_t(fields) + 0x108, reach) && std::isfinite(reach) &&
+            reach > 0 && reach < 50)
+          o.combatReach = reach;
+      }
       if (ok && o.entry == 36612) {
         auto auras = readUnitAuras(read, uint32_t(address));
         o.bossStateValid = auras.valid &&

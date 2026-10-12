@@ -8,6 +8,7 @@
 #include "background_messages.h"
 #include "flame_trails.h"
 #include "marrowgar.h"
+#include "windows_overlay.h"
 #include <algorithm>
 #include <cmath>
 #include <commdlg.h>
@@ -26,7 +27,7 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               EXPORT = 124, ZOOM_IN = 125, ZOOM_OUT = 126, MAP_SELECT = 127,
               MOVE = 128, STOP = 129, STOP_HOTKEY = 130, MOVE_MODE = 131,
               CENTER_LIVE = 132, SHOW_NPCS = 133, TRAIL_HISTORY = 134,
-              DPS = 135;
+              DPS = 135, OVERLAY = 136, OVERLAY_RANGE = 137;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -41,7 +42,11 @@ FlameTrails flameTrails;
 constexpr uint64_t trailDurations[] = {0, 3000, 5000, 8000, 12000, 20000};
 uint64_t trailHistoryMs = 5000;
 DWORD nearbyPid = 0;
-bool showNpcs = false;
+bool showNpcs = false, overlayEnabled = false;
+GameOverlay gameOverlay;
+float overlayRange = 5;
+constexpr float overlayRanges[] = {5, 8, 10, 20, 30, 40};
+uint64_t overlayPollAt = 0;
 Navigation nav;
 RouteResult route;
 int selectedMap = 0;
@@ -173,6 +178,44 @@ void nearbyTick() {
     InvalidateRect(canvas, nullptr, FALSE);
     nearbyPaintAt = GetTickCount64() + 200;
   }
+}
+void overlayTick() {
+  if (!overlayEnabled) {
+    gameOverlay.hide("Overlay off.");
+    return;
+  }
+  int i = selectedClient();
+  if (i < 0 || i >= static_cast<int>(clients.size())) {
+    gameOverlay.hide("Attach and select a client for the overlay.");
+    return;
+  }
+  auto &client = *clients[i];
+  uint64_t now = GetTickCount64();
+  if (now >= overlayPollAt) {
+    client.poll();
+    overlayPollAt = now + 100;
+  }
+  auto camera = overlay::readCamera(
+      [&](uint32_t a, void *b, size_t n) { return client.read(a, b, n); },
+      client.base);
+  const NearbySnapshot *snapshot =
+      client.pid == nearbyPid ? nearbyHistory.live(now, client.state) : nullptr;
+  std::vector<Position> path;
+  if (moving && client.pid == movementPid && client.state.valid) {
+    if (dpsMode && !dpsPlan.points.empty()) {
+      path.push_back(client.state.position);
+      for (size_t j = dpsWaypoint; j < dpsPlan.points.size(); ++j)
+        path.push_back(dpsPlan.points[j]);
+    } else if (!dpsMode && route.complete)
+      path = route.points;
+  }
+  auto trails = snapshot ? flameTrails.visible(now, trailHistoryMs)
+                         : std::vector<FlameTrailSegment>{};
+  gameOverlay.render(
+      GameOverlay::findWindow(client.pid), camera, client.state, snapshot,
+      trails, now, trailHistoryMs, overlayRange, showNpcs, path,
+      moving && client.pid == movementPid ? movementStatus
+                                          : L"Visuals only | movement idle");
 }
 void fillCoordinates() {
   fillingCoordinates = true;
@@ -855,11 +898,18 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.7.2\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.8.0\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
-    << "\",\n  \"tiles\": " << nav.tileCount()
+    << "\",\n  \"overlay_enabled\": " << (overlayEnabled ? "true" : "false")
+    << ",\n  \"overlay_status\": \"" << escape(gameOverlay.status)
+    << "\",\n  \"camera_valid\": "
+    << (gameOverlay.camera.valid ? "true" : "false") << ",\n  \"camera_fov\": "
+    << (gameOverlay.camera.valid ? gameOverlay.camera.fov : 0)
+    << ",\n  \"camera_aspect\": "
+    << (gameOverlay.camera.valid ? gameOverlay.camera.aspect : 0)
+    << ",\n  \"tiles\": " << nav.tileCount()
     << ",\n  \"selected_map_id\": " << mapProfiles[selectedMap].id
     << ",\n  \"selected_map_name\": \"" << mapProfiles[selectedMap].name
     << "\",\n  \"map_selection\": \"manual\",\n"
@@ -1170,9 +1220,12 @@ void layout() {
   place(CENTER_LIVE, 350, 341, 120, 27);
   place(SHOW_NPCS, 480, 341, 230, 27);
   place(TRAIL_HISTORY, 720, 341, w - 744, 180);
+  place(OVERLAY, 350, 376, 260, 27);
+  place(OVERLAY_RANGE, 630, 376, w - 654, 180);
+  place(205, 350, 409, w - 374, 22);
   place(202, 350, h - 43, w - 374, 25);
-  MoveWindow(canvas, D(350), D(376), D(std::max(100, w - 374)),
-             D(std::max(150, h - 433)), TRUE);
+  MoveWindow(canvas, D(350), D(437), D(std::max(100, w - 374)),
+             D(std::max(150, h - 494)), TRUE);
   InvalidateRect(mainWindow, nullptr, TRUE);
 }
 LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1234,6 +1287,18 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                    reinterpret_cast<LPARAM>(label.c_str()));
     }
     SendMessageW(trailCombo, CB_SETCURSEL, 2, 0);
+    child(L"BUTTON", L"In-game overlay (selected client)", OVERLAY,
+          BS_AUTOCHECKBOX | WS_TABSTOP);
+    child(L"STATIC", L"Overlay off.", 205);
+    HWND rangeCombo =
+        child(L"COMBOBOX", L"", OVERLAY_RANGE, CBS_DROPDOWNLIST | WS_TABSTOP);
+    for (float range : overlayRanges) {
+      std::wstring label =
+          std::to_wstring(int(range)) + L" yd player range guide";
+      SendMessageW(rangeCombo, CB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(label.c_str()));
+    }
+    SendMessageW(rangeCombo, CB_SETCURSEL, 0, 0);
     fillCoordinates();
     refresh();
     hotkeyReady = RegisterHotKey(h, STOP_HOTKEY, MOD_NOREPEAT, VK_F8);
@@ -1249,6 +1314,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SetTimer(h, 1, 500, nullptr);
     SetTimer(h, 2, 50, nullptr);
     SetTimer(h, 3, 50, nullptr);
+    SetTimer(h, 4, 33, nullptr);
     PostMessageW(h, WM_APP, 0, 0);
     return 0;
   }
@@ -1265,6 +1331,15 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_TIMER:
+    if (wp == 4) {
+      overlayTick();
+      std::wstring status = widen(gameOverlay.status);
+      wchar_t previous[256]{};
+      GetWindowTextW(GetDlgItem(h, 205), previous, 256);
+      if (status != previous)
+        SetWindowTextW(GetDlgItem(h, 205), status.c_str());
+      return 0;
+    }
     if (wp == 3) {
       nearbyTick();
       return 0;
@@ -1289,6 +1364,20 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     break;
   case WM_COMMAND:
     switch (LOWORD(wp)) {
+    case OVERLAY:
+      overlayEnabled = SendMessageW(GetDlgItem(h, OVERLAY), BM_GETCHECK, 0,
+                                    0) == BST_CHECKED;
+      overlayPollAt = 0;
+      overlayTick();
+      break;
+    case OVERLAY_RANGE:
+      if (HIWORD(wp) == CBN_SELCHANGE) {
+        int i =
+            int(SendMessageW(GetDlgItem(h, OVERLAY_RANGE), CB_GETCURSEL, 0, 0));
+        if (i >= 0 && i < int(std::size(overlayRanges)))
+          overlayRange = overlayRanges[i];
+      }
+      break;
     case TRAIL_HISTORY:
       if (HIWORD(wp) == CBN_SELCHANGE) {
         int index = static_cast<int>(
@@ -1426,7 +1515,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.7.2  /  WoW 3.3.5a 12340  /  Marrowgar DPS movement test",
+           L"0.8.0  /  WoW 3.3.5a 12340  /  Marrowgar movement + world overlay",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
@@ -1438,6 +1527,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_DESTROY:
+    gameOverlay.shutdown();
+    KillTimer(h, 3);
+    KillTimer(h, 4);
     keyboard.shutdown();
     backgroundInput.shutdown();
     if (hotkeyReady)
@@ -1491,7 +1583,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.7.2 - Marrowgar DPS test",
+      0, L"ICCNavigator", L"ICC Navigator 0.8.0 - World overlay",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

@@ -1,36 +1,40 @@
-ICC Navigator 0.7.2 -- emergency escape and reaction update
-
-USER REPORT
-0.7.1 mostly works, but boss overlap during Bone Storm causes unstable behavior
-and the DPS reacts too slowly to flames. No new diagnostic capture was supplied.
+ICC Navigator 0.8.0 -- selected-client world overlay
 
 CHANGES
-Emergency escape is evaluated before attack-position planning each movement tick.
-Stable exit goal; leave attack range if necessary; avoid undefined close-boss bearing.
-Group same-emitter trail sections into one hazard. Permit escape from flames
-already containing the player, while rejecting new-flame entry and re-entry.
-50 ms requested active scan interval, 200 ms routine planning and map repaint.
-Brief partial scans no longer restart a five-second observation window.
-80 ms emergency turn settling; normal setting remains 180 ms.
-Preserve accumulated movement timestamps for high-frequency flame sampling.
-Keep 400 history frames / 20 seconds and log scan age plus emergency state.
+External antialiased, premultiplied-alpha, click-through layered window.
+Read-only camera position, basis, FOV and aspect; client-area window tracking.
+Selectable 5/8/10/20/30/40 yd player guide; dashed NPC/boss melee estimates.
+Fading estimated Coldflame rails/fill and remaining-history labels.
+Active route/destination and observed Marrowgar phase display.
+Invalid camera/player, minimized/hidden window or viewport mismatch hides overlay.
+Overlay toggle/status and camera diagnostic fields; movement unchanged from 0.7.2.
+Optional ordinary-NPC combat-reach reads do not affect encounter coverage.
 
 VERIFICATION
-Windows x64 GUI cross-compiles successfully with Zig 0.13.
-Updated nearby-object, flame-trail and Marrowgar regression tests pass.
-New tests: exact boss overlap, boss-position jitter, committed escape, departure
-from attack range, overlapping flames, blocked exits, clear-state hysteresis,
-history recovery, simulated driving and escape on the actual ICC mesh.
-The ICC mesh test reproduced a false-blocked exit with segment-wise hazards;
-it passes with the new per-emitter grouping.
-No live Windows/WoW validation is available in this environment.
+Windows x64 GUI cross-compiled with Zig 0.13. System GDI+ dependency linked.
+Camera tests passed: centred projection, handedness, yaw/pitch, near plane,
+side-plane clipping, offscreen rejection, invalid basis/NaN rejection,
+relocated memory layout, supported virtual tables, derived FOV, transport
+suppression and pointer read failure during camera validation.
+Existing nearby-object scanner regression tests passed after optional reach reads.
+Camera offsets/projection calculation checked in the supplied 12340 executable:
+4F5960, 4F6650, 5FEE70, 5FEE80, 5FEEA0, 5FEEC0, 5FF500,
+600C20, 600CC0, 600D60, 607CB0 and 6BF370.
+Source whitespace check passed. No live Windows/WoW runtime is available here.
 
-LIMITS
-50 ms is a requested scan interval, not guaranteed total reaction latency.
-Flames remain estimated from observations and configured history.
-Bridge binaries are unchanged; no CTM. Targeting/attacks remain external.
+LIMITS / REQUIRED LIVE TEST
+Verify ground alignment while turning/zooming, resizing and moving the window.
+Verify mouse click-through, foreground/background z-order and minimize/restore.
+Use windowed/borderless and the standard full-window WorldFrame; one selected
+client is drawn. No depth-buffer occlusion or sloped-ground conformance.
+Melee boundaries assume standard player reach; guides do not detect spell range.
+Only Marrowgar/Coldflame hazard visuals. Damage footprints/lifetime are estimates.
+Rendering interval is requested, not a guaranteed frame rate. Trail rendering
+is bounded to 512 recent sections and approximately 12 ms per frame.
+The 0.7.2 movement bridge and controller are retained without behavior changes.
+See docs/overlay-testing.md for the live validation steps.
 
 BUILD OUTPUTS
-ICCNavigator.exe: 856064 bytes; SHA256 68fd054f7760baf90e0e34b6f34de2029c2dd95c3d4d7cb193505b51d23349fe
+ICCNavigator.exe: 886784 bytes; SHA256 4fe2208b1a9b2d45a11012d3eb76d4e476a08a4297c1e32fba32aba85ba2bef9
 ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
 ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219

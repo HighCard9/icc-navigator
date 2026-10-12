@@ -1,4 +1,4 @@
-ICC NAVIGATOR 0.7.2 EXPERIMENTAL -- MARROWGAR DPS MOVEMENT
+ICC NAVIGATOR 0.8.0 EXPERIMENTAL -- WORLD OVERLAY
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
@@ -6,6 +6,25 @@ Keep ICCNavigator.exe, ICCInputHost32.exe, ICCInput32.dll and data/ together.
 Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
 Restart WoW before upgrading this bridge after a previous bridge test.
 CTM is not included or used. Leave CTM disabled in WoW.
+
+WORLD OVERLAY
+1. Put WoW in windowed or borderless mode and attach/select your character.
+2. Tick In-game overlay (selected client). You do not need to start movement.
+3. Choose a player range guide: 5, 8, 10, 20, 30 or 40 yards.
+4. Enable Show nearby NPC IDs for dashed estimated NPC melee boundaries.
+5. In ICC, look for blue Coldflame boundaries with fading lifetime labels,
+   a dashed Marrowgar melee estimate, and the green active movement path.
+6. Turn/zoom the camera and resize/move WoW. The small white ring should stay
+   at your character's feet. If it drifts, export diagnostics and send a screenshot.
+Untick the overlay to hide it; F8 still stops movement independently.
+
+Range rings are guides/estimates, not proof an attack can land. Blue trails use
+an estimated 3-yard radius; movement uses its separate larger safety margin.
+Only Marrowgar hazards are supported initially. No depth occlusion or sloped-ground
+conformance; shapes can draw over walls/models. Requires the standard WorldFrame.
+Exclusive fullscreen is unsupported. The selected client must remain unminimized.
+The status line below the overlay controls explains missing-camera failures.
+See docs/overlay-testing.md. Windows runtime testing is still needed.
 
 REACTION FIXES IN 0.7.2
 Emergency escape takes priority over attack range. Expect ESCAPE in the status

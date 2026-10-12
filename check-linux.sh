@@ -21,3 +21,6 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/clearance_tes
 .checks/clearance_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/marrowgar_test.cpp vendor/Detour/Source/*.cpp -o .checks/marrowgar_test
 .checks/marrowgar_test
+
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/camera_test.cpp -o .checks/camera_test
+.checks/camera_test

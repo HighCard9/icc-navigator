@@ -1,7 +1,21 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.7.2 experimental** prioritises emergency escapes from Coldflame and Marrowgar overlap during Bone Storm. The user reports the previous controller mostly works; this update targets slow reactions and unstable close-boss steering.
+Version **0.8.0 experimental** adds a click-through world overlay for the selected client. It retains the 0.7.2 movement and emergency-escape behavior.
+
+## In-game overlay in 0.8.0
+
+Use windowed or borderless WoW, attach/select your character, and tick **In-game overlay (selected client)**. You can test visuals without starting movement. See [overlay testing](docs/overlay-testing.md).
+
+- Camera-aligned player range guides: 5, 8, 10, 20, 30 or 40 yards. These are reference distances, not a spell-range detector.
+- Dashed estimated melee boundaries around Marrowgar; enable **Show nearby NPC IDs** for up to 12 nearby ordinary NPCs with readable combat reach. NPC rings do not indicate hostility or aggro range.
+- Fading Coldflame side boundaries, faint fill and estimated remaining trail time. Width is an estimated 3-yard radius; the movement controller separately uses its larger avoidance margin.
+- Green active movement path and destination; Bone Storm phase label from the observed boss aura.
+- Transparent antialiased rendering at a requested 33 ms interval, following the game client area. It passes mouse input through, does not take focus, and stays below other windows covering WoW.
+- Missing/invalid camera or character data, minimized/hidden WoW and mismatched viewport aspect hide the graphics. A status line below the controls explains failures; diagnostics include overlay status and camera parameters.
+- This version displays one selected client. Standard full-window WorldFrame required; exclusive fullscreen and modified/cropped WorldFrames are not supported. Shapes do not use the game's depth buffer or conform to sloped terrain, so they can draw over models/walls. Best initial test is the flat Marrowgar room.
+- Boss spell profiles beyond Marrowgar are not implemented; dynamic-object positions remain undecoded. A lack of blue marks does not mean a position is safe.
+
 
 ## Emergency reactions in 0.7.2
 
@@ -41,7 +55,7 @@ Read [the two-account test instructions](docs/marrowgar-dps-testing.md). The new
 - Individual sections age out independently. A stationary emitter does not keep renewing its old trail.
 - Different emitters are never joined. Long observation gaps, large jumps and floor changes break the line.
 - Capture export includes the selected history setting and estimated segments.
-- In 0.6.3 this was a map preview; 0.7.0 adds estimated avoidance in the opt-in DPS profile. No in-game overlay.
+- In 0.6.3 this was a map preview; 0.7.0 adds estimated avoidance in the opt-in DPS profile. The world overlay is added in 0.8.0.
 
 ## Coldflame map preview in 0.6.2
 
