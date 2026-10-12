@@ -1,4 +1,4 @@
-ICC NAVIGATOR 0.7.0 EXPERIMENTAL -- MARROWGAR DPS MOVEMENT
+ICC NAVIGATOR 0.7.1 EXPERIMENTAL -- MARROWGAR DPS MOVEMENT
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
@@ -6,6 +6,15 @@ Keep ICCNavigator.exe, ICCInputHost32.exe, ICCInput32.dll and data/ together.
 Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
 Restart WoW before upgrading this bridge after a previous bridge test.
 CTM is not included or used. Leave CTM disabled in WoW.
+
+STARTUP FIXES IN 0.7.1
+A failed DPS start now shows the specific reason in a dialog and the status log.
+If your character is attached to a vehicle/transport (possibly a Bone Spike),
+free it or reset the encounter first. Raw coordinates such as 0,0,4 are relative
+in that state and cannot be used as the character's position in the room.
+Confirmed unrelated NPC read failures no longer block the Marrowgar profile.
+Unknown objects or missing boss/flame data still block it. Export diagnostics
+if it refuses to start while you are freely standing on the floor near the boss.
 
 MARROWGAR DPS TEST
 1. Attach/select the DPS account and select Icecrown Citadel in the map dropdown.

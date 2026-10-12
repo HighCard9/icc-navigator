@@ -57,15 +57,15 @@ int main() {
   p.position = {-10, -10, 42};
   p.facing = 0;
   NearbySnapshot scan;
-  scan.valid = scan.unitsComplete = true;
+  scan.valid = scan.unitsComplete = scan.encounterComplete = true;
   scan.playerGuid = 1;
   scan.timeMs = 10000;
   scan.objects = {b};
   assert(observationError(&scan, p, 10000).empty());
   assert(!observationError(&scan, p, 10751).empty());
-  scan.unitsComplete = false;
+  scan.encounterComplete = false;
   assert(!observationError(&scan, p, 10000).empty());
-  scan.unitsComplete = true;
+  scan.encounterComplete = true;
   scan.objects[0].bossStateValid = false;
   assert(!observationError(&scan, p, 10000).empty());
   Driver d;

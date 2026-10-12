@@ -324,8 +324,8 @@ void movementControls() {
                                                  hotkeyReady &&
                                                  movementWorkerReady());
   EnableWindow(GetDlgItem(mainWindow, DPS),
-               ready && !active && hotkeyReady && movementWorkerReady() &&
-                   mapProfiles[selectedMap].id == 631);
+               i >= 0 && i < int(clients.size()) && !active && hotkeyReady &&
+                   movementWorkerReady() && mapProfiles[selectedMap].id == 631);
   EnableWindow(GetDlgItem(mainWindow, STOP), active);
 }
 WowClient *movementClient() {
@@ -378,13 +378,40 @@ void startDps() {
   client.poll();
   auto scan = nearbyHistory.live(GetTickCount64(), client.state);
   auto boss = marrowgar::boss(scan);
-  if (!client.state.valid || !client.state.health || !scan ||
-      !scan->unitsComplete || !boss || !boss->bossStateValid || !boss->health ||
-      marrowgar::distance(client.state.position, boss->position) > 40 ||
-      std::abs(client.state.position.z - boss->position.z) > 3) {
-    stopMovement(
-        L"DPS needs fresh complete NPC readings and a live Marrowgar within 40 "
-        L"yd on this floor. Export diagnostics if unavailable.");
+  std::string blocked;
+  if (!client.state.valid)
+    blocked = client.state.message;
+  else if (!client.state.health)
+    blocked = "Character is dead.";
+  else if (!nav.route(client.state.position, client.state.position).complete)
+    blocked = "Player position is outside the ICC ground mesh. Check the "
+              "selected account/map or reset your position.";
+  else if (!scan)
+    blocked = "No fresh nearby scan. Wait a moment, then retry.";
+  else if (!boss)
+    blocked = "Marrowgar is not in the object scan. Move closer; export "
+              "diagnostics if you are beside him.";
+  else if (!boss->bossStateValid)
+    blocked = "Marrowgar found, but aura/health/reach readings failed. Export "
+              "diagnostics.";
+  else if (!boss->health)
+    blocked = "Marrowgar is dead. Reset the encounter first.";
+  else if (marrowgar::distance(client.state.position, boss->position) > 40)
+    blocked = "Marrowgar is " +
+              std::to_string(int(
+                  marrowgar::distance(client.state.position, boss->position))) +
+              " yards away; move within 40 yards.";
+  else if (std::abs(client.state.position.z - boss->position.z) > 3)
+    blocked = "Player and Marrowgar are on different floors/heights. Return to "
+              "the ground.";
+  else if (!scan->encounterComplete)
+    blocked =
+        "Boss/flame scan incomplete. " +
+        (scan->readIssues.empty() ? scan->message : scan->readIssues.front());
+  if (!blocked.empty()) {
+    stopMovement(L"DPS blocked: " + widen(blocked));
+    MessageBoxW(mainWindow, widen(blocked).c_str(), L"DPS could not start",
+                MB_OK | MB_ICONINFORMATION);
     return;
   }
   dpsMode = true;
@@ -543,8 +570,8 @@ void movementTick() {
   client->poll();
   if (!client->state.valid || !client->state.health ||
       client->state.guid != movementGuid) {
-    stopMovement(L"Stopped: character readings failed, character changed, or "
-                 L"health is zero.");
+    stopMovement(L"Stopped: " + widen(client->state.message) +
+                 L" (check character/health).");
     return;
   }
   if (armed) {
@@ -792,7 +819,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.7.0\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.7.1\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -812,7 +839,8 @@ void exportReport() {
     f << "\n    {\"pid\":" << c.pid << ",\"character\":\""
       << escape(narrow(c.name))
       << "\",\"valid\":" << (c.state.valid ? "true" : "false")
-      << ",\"status\":\"" << escape(c.state.message) << "\"";
+      << ",\"status\":\"" << escape(c.state.message) << "\""
+      << ",\"transport_guid\":\"" << c.state.transportGuid << "\"";
     if (c.state.valid)
       f << ",\"position\":[" << c.state.position.x << ',' << c.state.position.y
         << ',' << c.state.position.z << "],\"health\":" << c.state.health
@@ -1362,7 +1390,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.7.0  /  WoW 3.3.5a 12340  /  Marrowgar DPS movement test",
+           L"0.7.1  /  WoW 3.3.5a 12340  /  Marrowgar DPS movement test",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
@@ -1427,7 +1455,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.7.0 - Marrowgar DPS test",
+      0, L"ICCNavigator", L"ICC Navigator 0.7.1 - Marrowgar DPS test",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

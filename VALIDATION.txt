@@ -1,26 +1,31 @@
-ICC Navigator 0.7.0 -- Marrowgar DPS movement test
+ICC Navigator 0.7.1 -- startup diagnostics and relative-position guard
+
+REPORTED FAILURE
+0.7.0 export: player XYZ (0,0,4), no positioned NPCs retained, one skipped NPC,
+startup rejected before input bridge initialization. Bone Spike/vehicle-relative
+coordinates are suspected; transport GUID was absent in the old capture.
+
+CHANGES
+Check transport GUID before accepting raw unit position as world coordinates.
+Show the specific startup blocker in a dialog and status/log.
+Ignore positioning failures only for stable, identified unrelated NPCs.
+Keep blocking unknown/recycled objects and missing boss/Coldflame observations.
+Retain distant boss for diagnostics; export transport GUID, scan origin,
+filtered counts and bounded per-object failure reasons.
 
 VERIFICATION
-Windows x64 GUI cross-compiled successfully using Zig 0.13.
-Existing navigation, telemetry, trails, input, steering and clearance tests pass.
-New tests pass for normal/storm position selection, crossing rejection, escape,
-blocked paths, prediction, stale/partial observations, persistent watchdogs,
-aura storage layouts/races and boss scanner metadata.
-Actual bundled ICC mesh tested with and without crossing flame segments.
-Representative clear ICC plan: 2 points, approximately 1 ms in this environment.
-No Windows/WoW runtime is available here; live testing is still required.
+Windows x64 GUI cross-compiles with Zig 0.13.
+Full check-linux.sh suite passes, including new relative (0,0,4), transport
+transition race, unrelated-NPC failure and required-hazard failure fixtures.
+Existing ICC/Stormwind routing, steering, input and Marrowgar tests also pass.
+No Windows/WoW runtime here; user live test is still required.
 
-UNCHANGED INPUT BRIDGE
-ICCInputHost32.exe and ICCInput32.dll are unchanged from the working 0.6.0 bridge.
-No CTM or player position/facing writes. One controlled account at a time.
-
-LIMITS
-Five-second trail lifetime is based on user PTR visual observation.
-Four-yard avoidance radius and combat-range positioning are test assumptions.
-Movement only: targeting, spells, healing and Bone Spikes are external.
-See docs/marrowgar-dps-testing.md for startup, pauses and stops.
+LIMITATION
+This patch does not free a Bone Spike or move a vehicle passenger.
+Free/reset the DPS character and start on the ground near Marrowgar.
+The working native helper and DLL are unchanged.
 
 BUILD OUTPUTS
-ICCNavigator.exe: 828416 bytes; SHA256 86673e5fd9514deac1750d3141fb9aeeea6d7a98512e9417c1059a08e9556c30
+ICCNavigator.exe: 838144 bytes; SHA256 2793159937c7df42eff8cca754825115558dc8663cae9ffcec234f4c34c753a3
 ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
 ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219

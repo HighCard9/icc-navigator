@@ -29,6 +29,7 @@ int main() {
   put(0x30003c, uint32_t(0x400000));
   put(0x400030, uint64_t(123));
   put(0x400014, uint32_t(4));
+  put(0x400790, uint64_t(0));
   put(0x400798, Position{-400, 2211, 42});
   put(0x4007a8, 1.0f);
   put(0x400008, uint32_t(0x500000));
@@ -39,6 +40,24 @@ int main() {
   auto s = readClientState(read, 0x400000, cached);
   assert(s.valid && s.position.x == -400 && s.health == 17000 &&
          cached == 0x400000);
+  // Regression: a spiked/passenger character's local (0,0,4) is not world XYZ.
+  put(0x400790, uint64_t(0xf130000000000123ull));
+  put(0x400798, Position{0, 0, 4});
+  s = readClientState(read, 0x400000, cached);
+  assert(!s.valid && s.transportGuid &&
+         s.message.find("vehicle/transport") != std::string::npos);
+  put(0x400790, uint64_t(0));
+  put(0x400798, Position{-400, 2211, 42});
+  assert(readClientState(read, 0x400000, cached).valid);
+  int transportReads = 0;
+  MemoryRead race = [&](uint32_t a, void *out, size_t n) {
+    if (a == 0x400790 && ++transportReads == 2)
+      put(a, uint64_t(7));
+    return read(a, out, n);
+  };
+  assert(!readClientState(race, 0x400000, cached).valid);
+  put(0x400790, uint64_t(0));
+  assert(readClientState(read, 0x400000, cached).valid);
   put(0x30003c, uint32_t(0x300000));
   s = readClientState(read, 0x400000, cached);
   assert(s.valid); // cached pointer remains usable

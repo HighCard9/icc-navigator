@@ -1,7 +1,15 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.7.0 experimental** adds a single-character Marrowgar DPS movement test.
+Version **0.7.1 experimental** fixes startup diagnostics and handling of vehicle/transport-relative positions in the single-character Marrowgar DPS movement test.
+
+## Startup fixes in 0.7.1
+
+- Startup failures now show a readable reason, rather than one combined condition.
+- A nonzero transport GUID means the raw unit coordinates are relative; movement is refused with an instruction to leave the vehicle or free the character from a possible Bone Spike. The app does not invent world coordinates or attempt to move an impaled character.
+- A malformed, stably identified unrelated NPC no longer blocks the encounter. Unknown identities and missing boss/Coldflame data still block movement.
+- Diagnostics retain Marrowgar beyond the ordinary range filter and include transport GUIDs, scan origin, out-of-range counts and individual read failures.
+- After a failed start, reset/free the DPS and begin while standing on the floor within 40 yards of Marrowgar. A new export will show the precise remaining blocker if any.
 
 ## Marrowgar DPS movement in 0.7.0
 
@@ -11,7 +19,7 @@ Attach the DPS client, select ICC, stand within 40 yards of Marrowgar and click 
 - Bone Storm: detect his live aura 69076, choose reachable positions between estimated trails near his combat reach, and face him while holding.
 - Local paths check flames along the route, navmesh boundaries and a forward movement lookahead. Normal-phase planning excludes the frontal area.
 - Avoidance uses at least five seconds of inferred trail history (or your longer selected history), an estimated 4-yard exclusion radius, and a short prediction from observed emitter motion. Displaying less history does not disable avoidance.
-- Missing/stale/incomplete NPC data releases W. Recovery waits five seconds to rebuild history. Boss death/combat exit, F8, input faults or stalled movement stop the test.
+- Missing/stale/incomplete boss or Coldflame data releases W. Recovery waits five seconds to rebuild history. Boss death/combat exit, F8, input faults or stalled movement stop the test.
 - Target Marrowgar and handle abilities yourself or with your existing rotation. This build does not select targets, cast spells, free spikes, coordinate tanks, or move multiple clients.
 
 Read [the two-account test instructions](docs/marrowgar-dps-testing.md). The new controller has compiled and passed synthetic/ICC mesh checks, but still needs live Windows and server testing. The existing input bridge is unchanged.

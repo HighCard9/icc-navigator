@@ -23,10 +23,12 @@ struct NearbyObject {
   bool coldflame() const { return type == 3 && entry == 36672; }
 };
 struct NearbySnapshot {
-  bool valid = false, complete = false, unitsComplete = false;
+  bool valid = false, complete = false, unitsComplete = false,
+       encounterComplete = false;
   uint64_t playerGuid = 0, timeMs = 0;
   Position origin{};
-  uint32_t visited = 0, skipped = 0, omitted = 0;
+  uint32_t visited = 0, skipped = 0, omitted = 0, outOfRange = 0;
+  std::vector<std::string> readIssues;
   std::array<uint32_t, 8> types{};
   std::vector<NearbyObject> objects;
   std::string message = "Waiting for an object scan.";
@@ -70,7 +72,12 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
   auto deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
   s.complete = true;
-  bool unitsOK = true;
+  bool unitsOK = true, encounterOK = true;
+  auto issue = [&](const NearbyObject &o, const char *reason) {
+    if (s.readIssues.size() < 16)
+      s.readIssues.push_back("GUID " + std::to_string(o.guid) + " entry " +
+                             std::to_string(o.entry) + ": " + reason);
+  };
   std::string reason;
   while (current && !(current & 1)) {
     if (!pointerOK(current) || !addresses.insert(current).second) {
@@ -98,14 +105,24 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
     if (!o.guid || !get(address + 8, fields) || !pointerOK(fields)) {
       ++s.skipped;
       if (o.type == 3)
-        unitsOK = false;
+        unitsOK = encounterOK = false;
+      issue(o, "identity/descriptor unavailable");
       continue;
     }
     uint64_t descriptorGuid = 0;
     bool ok = get(fields, descriptorGuid) && descriptorGuid == o.guid &&
               get(uint64_t(fields) + 0xc, o.entry);
+    const bool identified = ok && o.entry;
+    const char *failed = identified ? "position/facing unavailable or invalid"
+                                    : "entry/GUID unavailable";
     if (o.type == 3) {
-      ok = ok && o.entry && get(address + 0x798, o.position) &&
+      uint64_t transport = 0;
+      bool transportRead = get(address + 0x790, transport);
+      bool world = transportRead && !transport;
+      if (!world)
+        failed = transportRead ? "vehicle/transport-relative NPC position"
+                               : "NPC transport read unavailable";
+      ok = ok && world && o.entry && get(address + 0x798, o.position) &&
            get(address + 0x7a8, o.facing) && validWorldPosition(o.position) &&
            std::isfinite(o.facing) && o.facing >= 0 && o.facing <= 6.284f;
       o.positioned = ok;
@@ -122,6 +139,7 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
             std::find(o.auras.begin(), o.auras.end(), 69076) != o.auras.end();
       }
     } else {
+      failed = "dynamic-object metadata unavailable/invalid";
       // 12340 update fields: OBJECT_END=6; caster=6, spell=9, radius=10.
       // Dynamic-object coordinates are intentionally NOT guessed from unit
       // offsets.
@@ -132,18 +150,32 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
     }
     uint64_t finalGuid = 0;
     uint32_t finalType = 0, finalFields = 0;
-    ok = ok && get(address + 0x30, finalGuid) && finalGuid == o.guid &&
-         get(address + 0x14, finalType) && finalType == o.type &&
-         get(address + 8, finalFields) && finalFields == fields;
+    uint32_t finalEntry = 0;
+    bool stable = get(address + 0x30, finalGuid) && finalGuid == o.guid &&
+                  get(address + 0x14, finalType) && finalType == o.type &&
+                  get(address + 8, finalFields) && finalFields == fields &&
+                  get(uint64_t(fields) + 0xc, finalEntry) &&
+                  finalEntry == o.entry;
+    ok = ok && stable;
+    if (!stable)
+      failed = "object identity changed during scan";
     if (!ok) {
       ++s.skipped;
-      if (o.type == 3)
+      if (o.type == 3) {
         unitsOK = false;
+        // Known, stable unrelated NPCs cannot be Marrowgar/Coldflame.
+        // Unknown or changing identities remain blocking.
+        if (!identified || !stable || o.entry == 36612 || o.coldflame())
+          encounterOK = false;
+      }
+      issue(o, failed);
       continue;
     }
-    if (o.positioned &&
-        objectDistanceSquared(o.position, player.position) > 150 * 150)
+    if (o.positioned && o.entry != 36612 &&
+        objectDistanceSquared(o.position, player.position) > 150 * 150) {
+      ++s.outOfRange;
       continue;
+    }
     if (!guids.insert(o.guid).second)
       continue;
     // Keep scanning after reaching the display cap so later flame triggers win.
@@ -160,6 +192,8 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
             });
         if (ordinary != s.objects.end())
           *ordinary = o;
+        else
+          encounterOK = false;
       }
     }
   }
@@ -177,6 +211,7 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
   }
   s.valid = true;
   s.unitsComplete = reason.empty() && unitsOK;
+  s.encounterComplete = reason.empty() && encounterOK;
   s.complete = reason.empty() && !s.skipped && !s.omitted;
   s.message = s.complete
                   ? "Object scan complete."
@@ -224,13 +259,22 @@ inline void writeNearbyJson(std::ostream &f, const NearbySnapshot &s) {
     << ",\"valid\":" << (s.valid ? "true" : "false")
     << ",\"complete\":" << (s.complete ? "true" : "false")
     << ",\"units_complete\":" << (s.unitsComplete ? "true" : "false")
-    << ",\"player_guid\":\"" << s.playerGuid << "\",\"visited\":" << s.visited
+    << ",\"encounter_complete\":" << (s.encounterComplete ? "true" : "false")
+    << ",\"origin\":[" << s.origin.x << ',' << s.origin.y << ',' << s.origin.z
+    << ']' << ",\"out_of_range\":" << s.outOfRange << ",\"player_guid\":\""
+    << s.playerGuid << "\",\"visited\":" << s.visited
     << ",\"skipped\":" << s.skipped << ",\"omitted\":" << s.omitted
     << ",\"status\":" << std::quoted(s.message) << ",\"type_counts\":[";
   for (size_t i = 0; i < s.types.size(); ++i) {
     if (i)
       f << ',';
     f << s.types[i];
+  }
+  f << "],\"read_issues\":[";
+  for (size_t i = 0; i < s.readIssues.size(); ++i) {
+    if (i)
+      f << ',';
+    f << std::quoted(s.readIssues[i]);
   }
   f << "],\"objects\":[";
   for (size_t i = 0; i < s.objects.size(); ++i) {

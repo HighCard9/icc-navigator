@@ -138,3 +138,8 @@ https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi
 - https://335.trinitycore.net/df/d21/updatefields_8h_source — 12340 public unit health, flags and combat-reach descriptor fields.
 - https://www.azerothcore.org/doxygen/da/d90/classSpellMgr.html — Coldflame damage spell correction uses 3-yard radius. Profile adds 1 yard; this is a configurable-in-source test assumption, not a measured server footprint.
 - User's PTR visual observation supplies the five-second trail lifetime assumption. No guarantee of Warmane behavior is inferred.
+
+## Relative-position guard (0.7.1)
+
+- Supplied 12340 disassembly: 0x71582C passes unit+0x788 as CMovement; 0x4F4230 and 0x4F42A0 inspect CMovement+8/+0xC (unit+0x790 64-bit transport GUID). The position at CMovement+0x10 (unit+0x798) and angle at unit+0x7A8 are relative when that GUID is nonzero. The patch refuses movement in this state; it does not call client functions or approximate a world transform.
+- User-provided ICC_Navigator_diagnostics(1).json: 0.7.0 startup refusal, player XYZ (0,0,4), one skipped NPC and no retained positioned NPCs. The capture lacks a transport GUID, so Bone Spike is a hypothesis rather than a confirmed diagnosis.

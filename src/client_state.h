@@ -12,7 +12,7 @@ struct ClientState {
   Position position{};
   float facing = 0;
   uint32_t health = 0, maxHealth = 0, level = 0;
-  uint64_t guid = 0;
+  uint64_t guid = 0, transportGuid = 0;
   std::string message = "Waiting for an in-world character.";
 };
 using MemoryRead = std::function<bool(uint32_t, void *, size_t)>;
@@ -64,7 +64,8 @@ inline ClientState readClientState(const MemoryRead &read, uint32_t imageBase,
     }
   }
   uint32_t fields = 0;
-  if (!get(object + 0x798, s.position) || !get(object + 0x7a8, s.facing) ||
+  if (!get(object + 0x790, s.transportGuid) ||
+      !get(object + 0x798, s.position) || !get(object + 0x7a8, s.facing) ||
       !get(object + 8, fields) || !pointerOK(fields) ||
       !get(fields + 0x60, s.health) || !get(fields + 0x80, s.maxHealth) ||
       !get(fields + 0xd8, s.level)) {
@@ -88,6 +89,22 @@ inline ClientState readClientState(const MemoryRead &read, uint32_t imageBase,
     cachedPlayer = 0;
     s.message =
         "Character values failed validation; no live start is available.";
+    return s;
+  }
+  uint64_t finalTransport = 0;
+  if (!get(object + 0x790, finalTransport) ||
+      finalTransport != s.transportGuid) {
+    cachedPlayer = 0;
+    s.message = "Transport changed during position read; waiting for stable "
+                "ground position.";
+    return s;
+  }
+  // 0x798 is relative to the transport when +0x790 is nonzero. Verified
+  // in 12340: unit CMovement base +0x788; 4F4230/4F42A0 test base+8/+C.
+  if (s.transportGuid) {
+    cachedPlayer = object;
+    s.message = "On a vehicle/transport (possibly Bone Spike). Free the "
+                "character or exit it, then retry.";
     return s;
   }
   s.valid = true;

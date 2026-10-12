@@ -1,6 +1,14 @@
-# Marrowgar DPS movement test — 0.7.0
+# Marrowgar DPS movement test — 0.7.1
 
-This is the first movement-only single-DPS controller. Use your existing two-account PTR setup: manually tank on the god-mode account and attach Navigator to the DPS account. It has not yet been live-tested. The working native W/mouse input bridge is unchanged; CTM is not used.
+This is the first movement-only single-DPS controller. Use your existing two-account PTR setup: manually tank on the god-mode account and attach Navigator to the DPS account. The 0.7.0 live startup attempt was rejected before input began; this patch still needs live verification. The working native W/mouse input bridge is unchanged; CTM is not used.
+
+## Startup rejection found in the first export
+
+The 0.7.0 export showed a healthy DPS character at (0,0,4), 113 nearby NPCs visited but all positioned NPCs filtered out, and one skipped NPC. Startup was rejected before the input bridge started. The coordinates are consistent with a relative position while attached to a Bone Spike/vehicle; the old export did not include a transport GUID, so that cause cannot be confirmed from that capture alone.
+
+0.7.1 checks the transport GUID before accepting world coordinates. Free the character or reset the fight and start on the floor. This patch does not make an impaled character able to walk. If the same refusal occurs on the floor, export again: transport state, scan origin, rejected NPC details and a retained boss observation now identify the actual failing check.
+
+Startup failures have a specific dialog. A known stable unrelated NPC with invalid positioning no longer invalidates boss/flame coverage. Unreadable or changing identities and failures reading Marrowgar or Coldflame still block control.
 
 ## Run
 
@@ -32,8 +40,8 @@ Bone Storm is detected from aura 69076 on Marrowgar. There is no cast-warning an
 - Invalid player, death, changed character, unexpected position jump, input failure, F8 or ten minutes of operation stops control.
 - No forward or turning progress after three seconds of commanded activity stops control. Replanning does not reset those watchdogs.
 - Boss death, identity change or observed combat exit stops control.
-- Missing boss state, scans older than 750 ms, incomplete NPC scans, excess range or another floor pauses movement. After recovery, five seconds of observation rebuilds history. Out-of-combat waits before the pull are expected.
-- Failed dynamic-object metadata can leave the overall scan PARTIAL while the NPC scan is complete. DPS requires complete NPC traversal; diagnostics record both flags.
+- Missing boss state, scans older than 750 ms, incomplete boss/flame scans, excess range or another floor pauses movement. After recovery, five seconds of observation rebuilds history. Out-of-combat waits before the pull are expected.
+- Failed dynamic-object metadata can leave the overall scan PARTIAL while the NPC scan is complete. DPS requires complete traversal and boss/flame coverage; diagnostics separately record overall, NPC and encounter completeness.
 - Bone Storm itself still does damage. Flame avoidance is not immunity and this profile does not react to health loss, Bone Spikes or rotation requirements.
 
 ## Validation available before your live test

@@ -93,8 +93,8 @@ inline std::string observationError(const NearbySnapshot *scan,
   if (!scan || !scan->valid || scan->playerGuid != p.guid ||
       now < scan->timeMs || now - scan->timeMs > 750)
     return "Waiting: fresh nearby observations unavailable.";
-  if (!scan->unitsComplete)
-    return "Waiting: incomplete NPC scan; movement paused.";
+  if (!scan->encounterComplete)
+    return "Waiting: incomplete boss/flame scan; movement paused.";
   auto b = boss(scan);
   if (!b || !b->bossStateValid)
     return "Waiting: Marrowgar position/aura/health read unavailable.";

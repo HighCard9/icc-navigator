@@ -41,6 +41,7 @@ struct Fixture {
     put(address + 0x3c, next);
     put(fields, guid);
     put(fields + 0xc, entry);
+    put(address + 0x790, uint64_t(0));
     put(address + 0x798, pos);
     put(address + 0x7a8, 1.0f);
   }
@@ -79,11 +80,12 @@ int main() {
          corrupt.objects.size() == 2);
   f.put(0x310798, Position{1000, 2000, 42});
   auto distant = f.scan();
-  assert(distant.complete && distant.objects.size() == 2);
+  assert(distant.complete &&
+         distant.objects.size() == 3); // retain boss for diagnostics
   f.put(0x320100, uint64_t(999));
   auto recycled = f.scan();
   assert(!recycled.complete && recycled.skipped == 1 &&
-         recycled.objects.size() == 1);
+         recycled.objects.size() == 2);
   // Dynamic-object metadata must not attempt to read unit position offsets.
   Fixture d;
   d.unit(0x300000, 22, 0, 0);
@@ -96,6 +98,21 @@ int main() {
   assert(dynamic.complete && dynamic.objects.size() == 1);
   assert(!dynamic.objects[0].positioned && !dynamic.objects[0].coldflame());
   assert(dynamic.objects[0].spell == 69145 && dynamic.objects[0].caster == 10);
+  // A malformed unrelated NPC is recorded but cannot hide a relevant hazard.
+  Fixture unrelated;
+  unrelated.unit(0x300000, 22, 68, 0);
+  unrelated.put(0x3007a8, std::numeric_limits<float>::quiet_NaN());
+  auto irrelevant = unrelated.scan();
+  assert(!irrelevant.complete && !irrelevant.unitsComplete &&
+         irrelevant.encounterComplete && !irrelevant.readIssues.empty());
+  unrelated.put(0x30010c, uint32_t(36672));
+  assert(!unrelated.scan().encounterComplete);
+  unrelated.put(0x30010c, uint32_t(36612));
+  assert(!unrelated.scan().encounterComplete);
+  unrelated.put(0x30010c, uint32_t(68));
+  unrelated.put(0x300100, uint64_t(999));
+  assert(!unrelated.scan()
+              .encounterComplete); // changed identity is always blocking
   bool switched = false;
   auto changed = readNearbyObjects(
       [&](uint32_t a, void *p, size_t n) {
