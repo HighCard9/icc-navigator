@@ -1,4 +1,4 @@
-ICC Navigator 0.5.0 -- background W + mouse test; CTM removed
+ICC Navigator 0.6.0 EXPERIMENTAL -- native background input bridge
 
 Icecrown Citadel: loaded 70 tiles, 195977 polygons
 1 Complete static ground route. Doors, encounter hazards and movement are not evaluated. points=5 length=70.9131 snap=0.330807,0.122467
@@ -26,24 +26,38 @@ PASS: 105 mouse-steering simulations (sensitivity, timestep, speed, corners, wra
 PASS: stop on stale/invalid readings, changed GUID, death, jump, route deviation, no forward/turn progress, explicit stop
 PASS: background message coordinates/key bits, acquisition failures, release retry, no repeat flood, bounds, bidirectional mouse probe, ignored/wrong/unsafe feedback
 
-WINDOWS BUILD AND LIVE-TEST LIMITS
-- Zig 0.13.0 cross-compilation succeeded for x86_64-windows-gnu.
-- PE confirmed AMD64 Windows GUI with ReadProcessMemory, PostMessageW, SendInput
-  and RegisterHotKey imports. No WriteProcessMemory, VirtualAllocEx or
-  CreateRemoteThread imports. CTM source files and tests removed.
-- Native tests include message encoding, failure of each acquisition/movement
-  send, retaining failed release ownership, attempting both releases, coordinate
-  bounds, no key-repeat flood, and accepting/rejecting probe feedback.
-- The existing 105 steering simulations and map/reader/stop tests passed again.
-- Tests use mock message delivery; the Windows worker itself has not run here.
-- The user reported that 0.4.0 CTM crashes WoW. No crash dump or root cause was
-  established; CTM is removed rather than offered as a fallback.
-- The new EXE has not run against a live WoW client. Acceptance of background
-  key/mouse messages, physical cursor isolation, actual stop handling, window
-  discovery and Windows watchdog behavior remain unverified.
-- Successful PostMessage does not prove a game consumed the command. The app
-  checks both turn directions before W; that is not proof of cursor isolation.
-- This release remains a one-client movement compatibility test, not verified
-  background control or simultaneous ten-client movement.
+PASS: native bridge queue capacity, mouse bounds/wraparound, consumed release gate, heartbeat wraparound
+PASS: supplied client SHA-256 embedded correctly; native queue and mouse signatures match
+PASS: substituted import slots and internal right-button ID verified against supplied PE
+PASS: x64 Navigator and x86 helper/DLL cross-compilation; expected hook export and imports
 
-EXE SHA256: 4869b91fe9fbd5b29ced8faa1602601e00b26be285ee6acf6cd35b66a0d62c09
+WINDOWS AND LIVE-TEST LIMITS
+- Zig 0.13.0 builds completed. New bridge sources compile with -Wall -Wextra.
+- The host uses SetWindowsHookExW. The DLL uses VirtualProtect to substitute
+  selected in-process API pointers and invokes the inspected input queue.
+  No WriteProcessMemory, VirtualAllocEx or CreateRemoteThread imports are used;
+  this is nevertheless an injected DLL and in-process memory modification.
+- The DLL imports no physical cursor setter or SendInput. This static check does
+  not prove that every game/driver/overlay cursor path has been isolated.
+- The supplied executable and the original WRobot binaries are not distributed.
+- 0.5.0 live diagnostics showed no turn response and no W start. 0.4.0 CTM was
+  reported to crash; its cause remains unknown. CTM is still absent.
+- No Windows runtime or live WoW execution was available here. Hook loading,
+  native dispatch, virtual cursor behavior, stopping and crash-free operation
+  of 0.6.0 remain UNVERIFIED. Existing movement tests are simulations; the new
+  portable tests cover guards, not native Windows execution.
+- Startup requires the exact inspected executable hash and selected in-memory
+  signatures. Runtime third-party modifications outside those signatures are
+  not exhaustively validated.
+- The bidirectional turn probe still gates W. This is only the first live gate;
+  verify F8/manual stop and independent desktop-cursor movement separately.
+- The module remains pinned until WoW exits. After successful release it restores
+  its substituted pointers and becomes dormant. Restart WoW before a DLL upgrade.
+- A frozen game thread cannot execute its timer or releases until it resumes.
+  Failed release/restoration remains pending; it is not reported as successful.
+- One-client experimental movement only. No simultaneous ten-client controller.
+
+BUILD OUTPUTS
+ICCNavigator.exe: 715264 bytes; SHA256 6a28a984f25cb9de8623199a15fa50091f9ad0257031c0939b8e02a7c1a0d703
+ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
+ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219

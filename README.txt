@@ -1,72 +1,65 @@
-ICC NAVIGATOR 0.5.0 -- BACKGROUND W + MOUSE COMPATIBILITY TEST
-Windows 10/11 x64; WoW 3.3.5a build 12340 (32-bit client)
+ICC NAVIGATOR 0.6.0 EXPERIMENTAL -- NATIVE BACKGROUND W + MOUSE
+Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
-CTM REMOVED
-The user reported that the 0.4.0 CTM mode crashes the game. Its controller,
-worker and memory-write code have been removed. This version reads character
-state and sends window messages or foreground input; it does not write WoW
-memory. Do not use the old CTM build. The crash cause has not been diagnosed.
+EXTRACT THE WHOLE ZIP
+Keep ICCNavigator.exe, ICCInputHost32.exe, ICCInput32.dll and data/ together.
+Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
+Restart WoW before upgrading this bridge after a previous bridge test.
+CTM is not included or used. Leave CTM disabled in WoW.
 
-UPGRADE
-Close older Navigator copies and replace ICCNavigator.exe in the working
-folder. Keep the existing data/ folder beside it. No extra runtime is needed.
+WHAT THIS BUILD DOES
+The previous posted-mouse-message test failed in the supplied diagnostics.
+This build loads a small helper DLL into the selected client. It sends W and
+relative mouse events through the client's input queue and substitutes virtual
+cursor/key state inside that client. It temporarily changes in-process API
+pointers; it does not modify wow.exe on disk. Normal stop restores those pointers.
+The DLL remains dormant in memory until WoW exits to keep callbacks valid.
+This is an experimental native adapter, not proven working background support.
 
-FIRST BACKGROUND TEST -- STORMWIND
-1. Keep WoW open in windowed mode and unminimized. Disable autorun, dismount,
-   close chat/dialogs, and check W is bound to Move Forward. Leave CTM disabled.
-2. Attach and select your character in Navigator. Check its position and health.
-3. Stand at a destination on a clear street. Under DESTINATION, click
-   Use selected client's position. Walk 10-20 yards away and stand still.
-4. Select Movement: background W + mouse (test). This is the new default.
-5. Click Start move (5s). Keep Navigator in front of WoW and release physical
-   keys/buttons. Leave the mouse still during the brief turn-response check.
-6. The app sends small right/left mouse movements while holding right mouse
-   through window messages. W stays off unless facing responds both ways.
-7. If that check passes, route following starts using W and mouse corrections.
-   If there is no forward progress, it stops and reports it.
-8. F8 stops at any time. Export diagnostics after failure or unexpected behavior.
+FIRST TEST IN STORMWIND
+1. Keep one WoW window visible and unminimized. Disable autorun, dismount,
+   close chat/dialogs, and check W is bound to Move Forward.
+2. Attach your character. Check that position and health update correctly.
+3. Stand at a destination on a clear street and capture it under DESTINATION.
+   Walk only 10-20 yards away, then stand still and release keys/buttons.
+4. Select Movement: background native W + mouse (test).
+5. Click Start move (5s), keeping Navigator in front. Keep the desktop mouse
+   still for the first brief turn-response check.
+6. The character should turn a little in both directions before W is allowed.
+   If the check fails, movement stops; export diagnostics and send the JSON.
+7. If walking starts, press F8 to verify stopping. On another short run, move
+   the desktop mouse over Navigator to test that it does not steer the character
+   and that WoW does not pull/capture the desktop cursor. Stop if it does.
 
-THIS IS A COMPATIBILITY TEST, NOT VERIFIED BACKGROUND SUPPORT
-Queued Windows messages are not real keyboard/mouse state. A game can ignore
-these messages or consult the physical cursor instead. No live Windows/WoW
-execution was available here. If the mouse check fails, sending more identical
-messages is not a proven fix: export the report so we can choose the next approach.
-Even passing the check does not prove physical cursor isolation. If the real
-cursor moves, becomes captured, or affects the character, stop with F8 and report
-that. The goal is independent background control; it is not established yet.
+ERRORS AND RECOVERY
+Error 1306: wow.exe differs from the exact inspected file. Do not bypass the check.
+Error 126: the DLL or one of its dependencies could not be loaded; extract the
+full package. Run WoW and Navigator at the same privilege level.
+A blocked hook/load is reported, not bypassed. Export diagnostics for any failure.
+If releases remain pending, stop the test and close that WoW client before retrying.
+Do not replace a DLL while its client is still running.
 
-The app does not call SetCursorPos or SendInput in background mode, steal focus,
-or switch to CTM. It sends only to the selected process's retained window.
-For this test, bringing WoW to the foreground or minimizing it stops control.
-If release messages fail, the app reports that and retries them. Successful
-queueing does not prove the game processed a stop; stop manually in WoW if needed.
+The native watchdog requests release after a 350 ms controller heartbeat gap,
+F8, controller exit, minimization, or WoW becoming foreground. Game-side release
+must be observed before pointer restoration is acknowledged. A stalled game thread
+cannot process its timer or release events while stalled. If input remains held,
+stop manually in WoW or close that client. Native calls and cursor isolation still
+need live Windows validation; compile checks cannot establish crash-free behavior.
 
 FOREGROUND MODE
-Movement: foreground mouse (faster turns) retains the working W/right-mouse
-method. After Start move, focus the selected WoW window before countdown ends.
-Leave the mouse alone. F8 or losing focus releases Navigator's held inputs.
-Large heading errors use larger mouse pulses, with finer small corrections.
+Select foreground mouse (faster turns), start the countdown, then focus WoW.
+This retains the previous SendInput W/right-mouse implementation.
+F8 or focus loss requests release. Leave your mouse alone during foreground control.
 
-LIMITS
-- One movement job at a time; up to ten clients can be attached for telemetry.
-- F8 must be available globally. Close other Navigator copies if registration fails.
-- Updates run every 50 ms; workers stop their input if updates stall for 250 ms.
-- Character changes, death, invalid readings, jumps, route deviation or no
-  progress stop the test. Each route is limited to 150 yards and 90 seconds.
-- The static mesh does not model doors or moving obstacles. There is no combat,
-  encounter automation, party following, swimming, jumping or transport support.
-- If Navigator is forcibly terminated, its worker cannot release input. If
-  movement remains held, press/release W and right mouse inside WoW manually.
+MAPS AND LIMITS
+Choose Stormwind area (map 0) or ICC (map 631) manually; live map ID is not read.
+30 Stormwind tiles and 70 ICC tiles are included. Sample route clears a captured
+live goal. Start move replans from your current position.
+One moving client at a time; ten telemetry clients. Ground routes at most 150 yards
+and 90 seconds. No combat, raid coordination, swimming, jumping, or moving obstacles.
 
-MAPS
-Select Stormwind area (map 0) or ICC (map 631) manually; live map ID is not read.
-The existing package has 30 Stormwind regional tiles and 70 ICC tiles. Keep those
-files unchanged. Cyan is the route, amber the goal, white the live position.
-Start move always replans from the current position. Sample route clears the
-captured goal: capture a real destination again before starting movement.
-
-DIAGNOSTICS AND VALIDATION
-Export diagnostics records positions, facing, mouse pulses, queued-message count,
-Windows errors, pending releases and stop reasons. It includes character names
-but no credentials. Source, build scripts and test details are in the GitHub
-repository. See VALIDATION.txt for completed tests and live-test limitations.
+DIAGNOSTICS
+The JSON includes client position/facing, bridge readiness/status, native event
+count, cumulative mouse input, control flags, mouse mode, Windows errors and
+pending release status. Character names are included; credentials are not.
+See VALIDATION.txt for the distinction between completed checks and live testing.

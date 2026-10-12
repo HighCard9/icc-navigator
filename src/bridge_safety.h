@@ -1,0 +1,26 @@
+#pragma once
+#include <cstdint>
+
+inline bool bridgeQueueHasRoom(uint32_t read, uint32_t write) {
+  return read < 16 && write < 16 && ((write + 1) & 15) != read;
+}
+inline bool bridgeMouseDelta(uint32_t total, uint32_t previous, int &dx) {
+  const uint32_t raw = total - previous;
+  if (raw <= 120) {
+    dx = int(raw);
+    return true;
+  }
+  if (raw >= UINT32_MAX - 119) {
+    dx = int(int64_t(raw) - (int64_t(1) << 32));
+    return true;
+  }
+  return false;
+}
+inline bool bridgeReleased(bool w, bool right, uint32_t control, uint32_t mode,
+                           uint32_t buttons, uint32_t read, uint32_t write) {
+  return !w && !right && !(control & 0x11) && mode == 0 && !(buttons & 4) &&
+         read < 16 && write < 16 && read == write;
+}
+inline bool bridgeExpired(uint32_t now, uint32_t heartbeat) {
+  return uint32_t(now - heartbeat) > 350;
+}

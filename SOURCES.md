@@ -90,7 +90,7 @@ Win32 input and hotkey documentation:
 https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput
 https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey
 
-## Background W and mouse messages (0.5.0)
+## Historical background W and mouse messages (0.5.0)
 
 CTM was removed after a user-reported game crash in 0.4.0. Its controller,
 worker, command tests and memory-write code are no longer in the current build.
@@ -115,3 +115,18 @@ https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keyup
 https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-rbuttondown
 https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousemove
 https://devblogs.microsoft.com/oldnewthing/20250319-00/?p=110979
+
+## Native background bridge (0.6.0 experimental)
+
+The 0.5.0 posted-message transport failed the user's turn probe. The new original
+bridge is based on static inspection of the supplied wow.exe, identified by SHA-256
+in docs/client-input-12340.md. That binary is not redistributed. The bridge uses a
+32-bit, window-thread-specific Windows hook, native input queue calls on that thread,
+and temporary substitutions of cursor/capture/key API pointers in the running client.
+Unlike the historical transport above, this mode loads a DLL and changes in-process
+pointers. It does not modify the file on disk or use CTM. Windows execution and
+cursor isolation remain unverified. See the investigation and validation documents.
+
+https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw
+https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer
+https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandleexw

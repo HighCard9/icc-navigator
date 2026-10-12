@@ -1,0 +1,28 @@
+#pragma once
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <cstdint>
+#include <cwchar>
+
+// All IPC fields are 32-bit on both sides. One writer per command/status field.
+struct BridgeShared {
+  uint32_t magic, version, bytes, owner, target, window, nonce;
+  volatile LONG heartbeat, run, forward, mouseTotal;
+  volatile LONG status, fault, winError, queued, appliedMouse;
+  volatile LONG controlBits, mouseMode, releases, hookReady;
+};
+static_assert(sizeof(BridgeShared) == 80, "IPC layout");
+constexpr uint32_t BridgeMagic = 0x49434342;
+constexpr const wchar_t *BridgeMessage = L"ICCNavigator.InputBridge.1";
+inline LONG bridgeRead(volatile LONG &v) {
+  return InterlockedCompareExchange(&v, 0, 0);
+}
+inline void bridgeName(wchar_t *out, size_t n, DWORD owner, DWORD target) {
+  swprintf(out, n, L"Local\\ICCNavigator.Input.%lu.%lu", owner, target);
+}
+inline bool bridgeValid(const BridgeShared &s, DWORD owner, DWORD target,
+                        DWORD nonce) {
+  return s.magic == BridgeMagic && s.version == 1 && s.bytes == sizeof(s) &&
+         s.owner == owner && s.target == target && s.nonce == nonce;
+}

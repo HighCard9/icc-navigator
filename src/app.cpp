@@ -4,7 +4,8 @@
 #include "map_profiles.h"
 #include "movement.h"
 #include "windows_input.h"
-#include "windows_background_input.h"
+#include "windows_bridge_input.h"
+#include "background_messages.h"
 #include <algorithm>
 #include <cmath>
 #include <commdlg.h>
@@ -54,7 +55,7 @@ bool movementWorkerReady() {
   return backgroundMouse ? backgroundInputReady : inputReady;
 }
 const char *movementModeName() {
-  return backgroundMouse ? "background W + mouse messages (test)"
+  return backgroundMouse ? "background native W + mouse (experimental)"
                          : "foreground mouse";
 }
 RouteFollower follower;
@@ -170,8 +171,8 @@ void stopMovement(const std::wstring &reason) {
   armed = moving = false;
   movementStatus = reason;
   if (!backgroundStopped)
-    movementStatus = L"Background release messages failed. Stop in WoW "
-                     L"manually, then export diagnostics.";
+    movementStatus = L"Native input release is still pending. Stop manually "
+                     L"or close that WoW client; export diagnostics.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
   movementControls();
@@ -313,7 +314,8 @@ void startMovement() {
   movementControls();
   movementStatus =
       backgroundMouse
-          ? L"Background W + mouse test starts in 5 seconds. Leave Navigator "
+          ? L"Background native W + mouse test starts in 5 seconds. Leave "
+            L"Navigator "
             L"in front; keep mouse still during the turn check. F8 stops."
           : L"Starting in 5 seconds. Switch to the selected WoW window. "
             L"Close chat; release keys. F8 cancels.";
@@ -375,7 +377,7 @@ void movementTick() {
     lastGroundCheck = now;
     armed = false;
     moving = true;
-    log((backgroundMouse ? L"Background W + mouse test started for PID "
+    log((backgroundMouse ? L"Background native W + mouse test started for PID "
                          : L"Mouse movement started for PID ") +
         std::to_wstring(movementPid));
   }
@@ -387,7 +389,7 @@ void movementTick() {
           L"Background WoW window closed, minimized, or unresponsive.",
           L"Background input watchdog timed out.",
           L"Stopped with F8.",
-          L"Background message delivery failed. Check privilege levels and "
+          L"Background input bridge failed. Check privilege levels and "
           L"export diagnostics.",
           L"Background test stopped because WoW became foreground. Leave "
           L"Navigator in front."};
@@ -415,10 +417,12 @@ void movementTick() {
   if (backgroundMouse && !followerStarted) {
     auto probe = backgroundProbe.step(client->state, now);
     backgroundInput.command(false, probe.dx);
-    if (probe.dx || !probe.error.empty() || probe.passed)
+    if (probe.dx || !probe.error.empty() || probe.passed) {
       log(L"Mouse probe dx=" + std::to_wstring(probe.dx) + L" facing=" +
           std::to_wstring(client->state.facing) + L" passed=" +
           std::to_wstring(probe.passed));
+      log(backgroundInput.diagnostics());
+    }
     if (!probe.error.empty()) {
       stopMovement(widen(probe.error));
       return;
@@ -480,11 +484,11 @@ void movementTick() {
     log(trace.str());
     lastMotionLog = now;
   }
-  movementStatus = L"Moving: waypoint " +
-                   std::to_wstring(decision.waypoint + 1) + L" / " +
-                   std::to_wstring(route.points.size()) +
-                   (backgroundMouse ? L". Background W + mouse test; F8 stops."
-                                    : L". F8 stops. Keep WoW focused.");
+  movementStatus =
+      L"Moving: waypoint " + std::to_wstring(decision.waypoint + 1) + L" / " +
+      std::to_wstring(route.points.size()) +
+      (backgroundMouse ? L". Background native W + mouse test; F8 stops."
+                       : L". F8 stops. Keep WoW focused.");
   SetWindowTextW(movementLabel, movementStatus.c_str());
 }
 void attach() {
@@ -569,7 +573,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.5.0\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.6.0\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -809,9 +813,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(
         movementCombo, CB_ADDSTRING, 0,
         reinterpret_cast<LPARAM>(L"Movement: foreground mouse (faster turns)"));
-    SendMessageW(
-        movementCombo, CB_ADDSTRING, 0,
-        reinterpret_cast<LPARAM>(L"Movement: background W + mouse (test)"));
+    SendMessageW(movementCombo, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(
+                     L"Movement: background native W + mouse (test)"));
     SendMessageW(movementCombo, CB_SETCURSEL, 1, 0);
     child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
     child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
@@ -974,7 +978,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.5.0  /  WoW 3.3.5a 12340  /  Background W + mouse test", MUTED);
+           L"0.6.0  /  WoW 3.3.5a 12340  /  Background native W + mouse test",
+           MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
     textAt(dc, 24, 435, L"DESTINATION  /  World X, Y, Z", ORANGE);
@@ -1037,7 +1042,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.5.0 - Movement test",
+      0, L"ICCNavigator", L"ICC Navigator 0.6.0 - Movement test",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)
