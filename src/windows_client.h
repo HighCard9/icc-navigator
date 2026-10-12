@@ -4,6 +4,8 @@
 #include <windows.h>
 
 #include "client_state.h"
+#include "nearby_objects.h"
+#include <future>
 #include <memory>
 #include <string>
 #include <tlhelp32.h>
@@ -36,7 +38,10 @@ public:
   uint32_t base = 0, cached = 0;
   std::wstring name = L"Character";
   ClientState state;
+  std::future<NearbySnapshot> nearbyJob;
   ~WowClient() {
+    if (nearbyJob.valid())
+      nearbyJob.wait();
     if (process)
       CloseHandle(process);
   }
@@ -111,6 +116,24 @@ public:
                reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(address)),
                output, count, &got) &&
            got == count;
+  }
+  void requestNearby() {
+    if (nearbyJob.valid() || !state.valid)
+      return;
+    auto player = state;
+    auto now = GetTickCount64();
+    nearbyJob = std::async(std::launch::async, [this, player, now] {
+      return readNearbyObjects([&](uint32_t a, void *out,
+                                   size_t size) { return read(a, out, size); },
+                               base, player, now);
+    });
+  }
+  bool collectNearby(NearbySnapshot &result) {
+    if (!nearbyJob.valid() || nearbyJob.wait_for(std::chrono::milliseconds(
+                                  0)) != std::future_status::ready)
+      return false;
+    result = nearbyJob.get();
+    return true;
   }
   void poll() {
     DWORD code = 0;

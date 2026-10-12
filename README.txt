@@ -1,4 +1,4 @@
-ICC NAVIGATOR 0.6.1 EXPERIMENTAL -- NATIVE BACKGROUND W + MOUSE
+ICC NAVIGATOR 0.6.2 EXPERIMENTAL -- COLDFLAME DETECTION PREVIEW
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
@@ -6,6 +6,15 @@ Keep ICCNavigator.exe, ICCInputHost32.exe, ICCInput32.dll and data/ together.
 Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
 Restart WoW before upgrading this bridge after a previous bridge test.
 CTM is not included or used. Leave CTM disabled in WoW.
+
+COLDFLAME PREVIEW
+Select your attached character, choose its map, then click Centre on player.
+Tick Show nearby NPC IDs to test the scanner beside Stormwind guards.
+In ICC, Coldflame trigger NPCs (36672) are blue and Marrowgar is purple.
+The short blue line shows trigger facing, NOT the full burning trail or radius.
+No automatic flame avoidance is enabled. Zero markers does not prove safety.
+Export diagnostics during/just after flames to save up to 20 seconds of readings.
+Read docs/coldflame-testing.md for details and test-server options.
 
 STEERING AND CLEARANCE UPDATE
 0.6.0 background movement was confirmed working by the user. This update targets
@@ -26,8 +35,9 @@ relative mouse events through the client's input queue and substitutes virtual
 cursor/key state inside that client. It temporarily changes in-process API
 pointers; it does not modify wow.exe on disk. Normal stop restores those pointers.
 The DLL remains dormant in memory until WoW exits to keep callbacks valid.
-The user has confirmed basic background movement; the new steering and clearance
-changes still need live testing. Ten-client control is not implemented.
+The user has confirmed basic background movement. This release leaves movement
+logic and the native bridge unchanged. Coldflame detection needs live ICC testing.
+Ten-client control is not implemented.
 
 FIRST TEST IN STORMWIND
 1. Keep one WoW window visible and unminimized. Disable autorun, dismount,

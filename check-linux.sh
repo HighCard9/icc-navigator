@@ -7,6 +7,8 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/nav_test.cpp 
 .checks/nav_test data/mmaps 0
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/client_state_test.cpp -o .checks/client_state_test
 .checks/client_state_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/nearby_objects_test.cpp -o .checks/nearby_objects_test
+.checks/nearby_objects_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/movement_test.cpp vendor/Detour/Source/*.cpp -o .checks/movement_test
 .checks/movement_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/background_input_test.cpp -o .checks/background_input_test

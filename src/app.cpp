@@ -22,7 +22,8 @@ constexpr int REFRESH = 101, ATTACH = 102, DETACH = 103, PROCESSES = 104,
               ROSTER = 105;
 constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               EXPORT = 124, ZOOM_IN = 125, ZOOM_OUT = 126, MAP_SELECT = 127,
-              MOVE = 128, STOP = 129, STOP_HOTKEY = 130, MOVE_MODE = 131;
+              MOVE = 128, STOP = 129, STOP_HOTKEY = 130, MOVE_MODE = 131,
+              CENTER_LIVE = 132, SHOW_NPCS = 133;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -32,6 +33,9 @@ HFONT font, titleFont, smallFont;
 HBRUSH bgBrush, panelBrush;
 std::vector<ProcessChoice> choices;
 std::vector<std::unique_ptr<WowClient>> clients;
+NearbyHistory nearbyHistory;
+DWORD nearbyPid = 0;
+bool showNpcs = false;
 Navigation nav;
 RouteResult route;
 int selectedMap = 0;
@@ -118,6 +122,28 @@ void place(int id, int x, int y, int w, int h) {
 }
 int selectedClient() {
   return static_cast<int>(SendMessageW(roster, LB_GETCURSEL, 0, 0));
+}
+void nearbyTick() {
+  int selected = selectedClient();
+  DWORD pid = selected >= 0 && selected < static_cast<int>(clients.size())
+                  ? clients[selected]->pid
+                  : 0;
+  if (pid != nearbyPid) {
+    nearbyHistory.clear();
+    nearbyPid = pid;
+  }
+  for (auto &c : clients) {
+    NearbySnapshot snapshot;
+    if (c->collectNearby(snapshot) && c->pid == pid && c->state.valid &&
+        snapshot.playerGuid == c->state.guid)
+      nearbyHistory.add(snapshot);
+    if (c->pid == pid) {
+      if (!c->state.valid)
+        nearbyHistory.clear();
+      c->requestNearby();
+    }
+  }
+  InvalidateRect(canvas, nullptr, FALSE);
 }
 void fillCoordinates() {
   fillingCoordinates = true;
@@ -584,7 +610,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.6.1\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.6.2\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -627,7 +653,17 @@ void exportReport() {
       f << ',';
     f << '"' << escape(narrow(logLines[i])) << '"';
   }
-  f << "]\n}\n";
+  f << "],\n  \"nearby_capture\": {\"source_pid\":" << nearbyPid
+    << ",\"capture_end_ms\":" << GetTickCount64()
+    << ",\"note\":\"Observed NPC triggers only; no damage footprint or "
+       "automatic avoidance. Dynamic objects have metadata "
+       "only.\",\"frames\":[";
+  for (size_t i = 0; i < nearbyHistory.frames.size(); ++i) {
+    if (i)
+      f << ',';
+    writeNearbyJson(f, nearbyHistory.frames[i]);
+  }
+  f << "]}\n}\n";
   f.close();
   if (!f) {
     MessageBoxW(mainWindow, L"The report could not be fully written.",
@@ -636,7 +672,7 @@ void exportReport() {
   }
   MessageBoxW(mainWindow,
               L"Diagnostic report saved. It includes character names, "
-              L"positions and route results.",
+              L"positions, route results and the recent nearby-object capture.",
               L"Export", MB_OK);
 }
 void textAt(HDC dc, int x, int y, const std::wstring &s, COLORREF c,
@@ -744,6 +780,53 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   for (auto &c : clients)
     if (c->state.valid && std::abs(c->state.position.z - floorZ) < 8)
       dot(c->state.position, RGB(232, 235, 255), 3);
+  int selected = selectedClient();
+  const NearbySnapshot *observations = nullptr;
+  if (selected >= 0 && selected < static_cast<int>(clients.size()) &&
+      clients[selected]->pid == nearbyPid)
+    observations =
+        nearbyHistory.live(GetTickCount64(), clients[selected]->state);
+  size_t flames = 0, visibleFlames = 0, npcs = 0;
+  if (observations) {
+    for (const auto &o : observations->objects) {
+      if (!o.positioned)
+        continue;
+      if (o.coldflame())
+        ++flames;
+      else
+        ++npcs;
+      if (std::abs(o.position.z - floorZ) >= 8)
+        continue;
+      auto p = point(o.position);
+      if (p.x < 0 || p.y < 0 || p.x > rc.right || p.y > rc.bottom)
+        continue;
+      if (o.coldflame()) {
+        ++visibleFlames;
+        const COLORREF blue = RGB(90, 184, 255);
+        dot(o.position, blue, 6);
+        // Facing indicator only. Length is visual, not a predicted flame
+        // extent.
+        auto tip = point({o.position.x + 4 * std::cos(o.facing),
+                          o.position.y + 4 * std::sin(o.facing), o.position.z});
+        auto pen = CreatePen(PS_SOLID, D(2), blue);
+        auto previous = SelectObject(dc, pen);
+        MoveToEx(dc, p.x, p.y, nullptr);
+        LineTo(dc, tip.x, tip.y);
+        SelectObject(dc, previous);
+        DeleteObject(pen);
+        textAt(dc, static_cast<int>(p.x / scale) + 8,
+               static_cast<int>(p.y / scale) - 8, L"Coldflame", blue,
+               smallFont);
+      } else if (o.entry == 36612 || showNpcs) {
+        COLORREF color = o.entry == 36612 ? RGB(218, 151, 255) : MUTED;
+        dot(o.position, color, o.entry == 36612 ? 6 : 3);
+        textAt(dc, static_cast<int>(p.x / scale) + 6,
+               static_cast<int>(p.y / scale) - 6,
+               o.entry == 36612 ? L"Marrowgar" : std::to_wstring(o.entry),
+               color, smallFont);
+      }
+    }
+  }
   std::wostringstream info;
   info << widen(mapProfiles[selectedMap].name) << L" ground mesh  |  floor Z "
        << std::fixed << std::setprecision(1) << floorZ << L"  |  "
@@ -751,6 +834,23 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   textAt(dc, 12, 12, info.str(), TEXT, smallFont);
   textAt(dc, 12, 34,
          L"Cyan: start / route     Amber: destination     White: live clients",
+         MUTED, smallFont);
+  std::wstring objectStatus =
+      L"Select an attached character for Coldflame scans.";
+  if (nearbyPid) {
+    if (observations)
+      objectStatus =
+          L"Coldflame triggers: " + std::to_wstring(flames) + L" (visible " +
+          std::to_wstring(visibleFlames) + L")  |  NPCs: " +
+          std::to_wstring(npcs) +
+          (observations->complete ? L"  |  Scan OK" : L"  |  PARTIAL scan");
+    else
+      objectStatus = L"No fresh scan. Check character / loading state.";
+  }
+  textAt(dc, 12, 55, objectStatus, RGB(90, 184, 255), smallFont);
+  textAt(dc, 12, 76,
+         L"Blue: observed trigger + facing; not the full fire area. Detection "
+         L"only.",
          MUTED, smallFont);
   BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
   SelectObject(dc, oldBmp);
@@ -785,9 +885,11 @@ void layout() {
   place(ZOOM_IN, 350, 304, 90, 27);
   place(ZOOM_OUT, 448, 304, 90, 27);
   place(MOVE_MODE, 550, 304, w - 574, 160);
+  place(CENTER_LIVE, 350, 341, 120, 27);
+  place(SHOW_NPCS, 480, 341, 230, 27);
   place(202, 350, h - 43, w - 374, 25);
-  MoveWindow(canvas, D(350), D(341), D(std::max(100, w - 374)),
-             D(std::max(150, h - 398)), TRUE);
+  MoveWindow(canvas, D(350), D(376), D(std::max(100, w - 374)),
+             D(std::max(150, h - 433)), TRUE);
   InvalidateRect(mainWindow, nullptr, TRUE);
 }
 LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -834,6 +936,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     movementLabel = child(L"STATIC", movementStatus.c_str(), 204);
     meshLabel = child(L"STATIC", L"Loading navigation data...", 202);
     canvas = child(L"ICCMapCanvas", L"", 203);
+    child(L"BUTTON", L"Centre on player", CENTER_LIVE, WS_TABSTOP);
+    child(L"BUTTON", L"Show nearby NPC IDs", SHOW_NPCS,
+          BS_AUTOCHECKBOX | WS_TABSTOP);
     fillCoordinates();
     refresh();
     hotkeyReady = RegisterHotKey(h, STOP_HOTKEY, MOD_NOREPEAT, VK_F8);
@@ -848,6 +953,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     updateRoster();
     SetTimer(h, 1, 500, nullptr);
     SetTimer(h, 2, 50, nullptr);
+    SetTimer(h, 3, 200, nullptr);
     PostMessageW(h, WM_APP, 0, 0);
     return 0;
   }
@@ -864,6 +970,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_TIMER:
+    if (wp == 3) {
+      nearbyTick();
+      return 0;
+    }
     if (wp == 2) {
       movementTick();
       return 0;
@@ -884,6 +994,24 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     break;
   case WM_COMMAND:
     switch (LOWORD(wp)) {
+    case CENTER_LIVE: {
+      int i = selectedClient();
+      if (i >= 0 && i < static_cast<int>(clients.size()) &&
+          clients[i]->state.valid) {
+        const auto p = clients[i]->state.position;
+        centerX = p.x;
+        centerY = p.y;
+        floorZ = p.z;
+        viewSpan = 100;
+        InvalidateRect(canvas, nullptr, FALSE);
+      }
+      break;
+    }
+    case SHOW_NPCS:
+      showNpcs = SendMessageW(GetDlgItem(h, SHOW_NPCS), BM_GETCHECK, 0, 0) ==
+                 BST_CHECKED;
+      InvalidateRect(canvas, nullptr, FALSE);
+      break;
     case MOVE_MODE:
       if (HIWORD(wp) == CBN_SELCHANGE && !armed && !moving) {
         auto mode = SendMessageW(movementCombo, CB_GETCURSEL, 0, 0);
@@ -989,7 +1117,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.6.1  /  WoW 3.3.5a 12340  /  Background native W + mouse test",
+           L"0.6.2  /  WoW 3.3.5a 12340  /  Coldflame detection preview",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
@@ -1053,7 +1181,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.6.1 - Movement test",
+      0, L"ICCNavigator", L"ICC Navigator 0.6.2 - Coldflame detection",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

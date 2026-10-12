@@ -1,7 +1,19 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.6.1 experimental** adds a native background input bridge for the exact inspected client executable. The user confirmed that background movement works in 0.6.0. The new steering and clearance changes in 0.6.1 need a live test.
+Version **0.6.2 experimental** adds read-only nearby-object scans and a Coldflame map preview. Basic background movement was confirmed by the user; live Coldflame detection still needs validation in ICC.
+
+## Coldflame map preview in 0.6.2
+
+- Select an attached character; **Centre on player** frames its position without changing the route.
+- **Show nearby NPC IDs** allows a basic scanner check in Stormwind before ICC access.
+- Blue markers show Coldflame trigger NPC 36672 and its facing; purple marks Marrowgar.
+- Background scans do not block the movement timer. Stale markers expire after one second.
+- **Export diagnostics** includes up to 20 seconds of object observations for the selected client.
+- This is detection only: no flame avoidance, ground-damage footprint, or four-ray prediction.
+- Dynamic-object spell metadata is recorded, but its coordinates are not yet decoded.
+
+See [Coldflame testing and test-server options](docs/coldflame-testing.md).
 
 ## Steering and wall clearance in 0.6.1
 

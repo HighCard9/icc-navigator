@@ -1,22 +1,18 @@
-ICC Navigator 0.6.1 -- wall clearance and delayed-feedback steering
+ICC Navigator 0.6.2 -- Coldflame detection preview
 
-USER LIVE RESULT
-The user confirmed 0.6.0 background movement works. They reported jittery turns
-and collision with walls while turning. This release addresses those reports;
-its new movement behavior has not yet been tested in the live client here.
-The native 32-bit helper and DLL are byte-for-byte identical to 0.6.0.
+IMPLEMENTED
+Read-only selected-client NPC scans (150-yard range), Coldflame entry 36672
+markers with facing lines, Marrowgar marker, nearby NPC IDs and Centre on player.
+Asynchronous bounded scanning, fresh-data gate and up to 20 seconds of capture.
+Dynamic-object spell/caster/radius metadata is diagnostic only; no coordinates.
+No fire footprint prediction or automatic avoidance. Input bridge and movement
+logic are unchanged. Warmane detection has not been live-tested here.
 
-CHANGES
-- 1.25-yard target clearance from mesh boundaries with endpoint taper.
-- Dense offsets, convex-corner refinement, and sampled full-segment checks.
-- No fallback to a wall-hugging path when the clearance route cannot fit.
-- Startup probe sensitivity seeds steering; one unobserved pulse at a time.
-- Smaller pulses, 40 ms minimum pulse spacing, W start/stop hysteresis.
-- W release and 180 ms settling before sharper turns.
-- Forward movement stops when the current heading crosses a mesh boundary
-  within 1.1 yards. This does not detect obstacles missing from the mesh.
+VERIFICATION
+Windows x64 GUI cross-compiled with Zig 0.13. No Windows/WoW runtime is available
+here, so map rendering and process reads need a live check. Synthetic memory
+fixtures verify normal and failure paths; they do not establish Warmane visibility.
 
-CHECKS
 Icecrown Citadel: loaded 70 tiles, 195977 polygons
 1 Ground route with 1.25-yard target wall clearance (tapered at endpoints). Doors and moving obstacles are not evaluated. points=6 length=70.9076 snap=0.330807,0.122467
 -350,2211,42.3308
@@ -38,21 +34,14 @@ PASS: 20 distinct-tile boundary route checks
 PASS: route, reverse, same-point, unreachable, wrong-height and non-finite checks
 PASS: map switching, wrong-map coordinates, unsupported map and reload
 PASS: object traversal, cache, cyclic list, GUID mismatch, invalid health, disconnected client
+PASS: Coldflame/NPC detection, dynamic metadata, range filter, invalid positions, cyclic/recycled objects, session changes, caps, duplicate GUIDs, freshness and history
 PASS: 111 mouse-steering simulations (sensitivity, timestep, speed, corners, wraparound, both meshes)
 PASS: stop on stale/invalid readings, changed GUID, death, jump, route deviation, no forward/turn progress, explicit stop
 PASS: background message coordinates/key bits, acquisition failures, release retry, no repeat flood, bounds, bidirectional mouse probe, ignored/wrong/unsafe feedback
 PASS: native bridge queue capacity, mouse bounds/wraparound, consumed release gate, heartbeat wraparound
-PASS: solid-building detour, full-segment clearance (minimum 1.17475 yd), delayed corner driving (0/50/100/150 ms), reverse route, endpoint taper, narrow-passage rejection
-
-The synthetic building test densely samples the route at 0.025-yard intervals.
-Minimum observed clearance: 1.17475 yards, against a 1.25-yard target with
-sampling/numeric tolerance. Four simulated driving cases stayed on the mesh
-while rounding the building. This is not a universal exact-clearance guarantee.
-The actual 95-yard Stormwind route from the earlier diagnostics also plans.
-Native input-bridge code is unchanged; live mouse lag, frame rate, collision
-geometry differences, and corners outside these tests remain live-test limits.
+PASS: solid-building detour, full-segment clearance (minimum 1.17475 yd), delayed corner driving, reverse route, endpoint taper, narrow-passage rejection
 
 BUILD OUTPUTS
-ICCNavigator.exe: 735232 bytes; SHA256 1ab786bfbc99f2032e7601092a62ac8bc77a7245ea9cff4ef265c0b7c90e5038
+ICCNavigator.exe: 772096 bytes; SHA256 0ba5f92a5a24c7973ed29f056838e87ede27e68905754af15a42068f6086d9fa
 ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
 ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219
