@@ -1,7 +1,15 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.8.1 experimental** adds a click-through world overlay for the selected client. It retains the 0.7.2 movement and emergency-escape behavior.
+Version **0.8.2 experimental** adds faster calibrated mouse turns to the existing movement and world overlay.
+
+## Faster turning in 0.8.2
+
+- Calibrated turns over about 20 degrees request 90% of the remaining angle, capped at 1.2 radians and the existing bridge limit of 120 mouse pixels per pulse. Large turns therefore use a few larger corrections instead of many small ones.
+- Small-angle corrections remain conservative. Background mode uses its existing bidirectional startup calibration; foreground mode starts small and learns sensitivity from responses.
+- Only one pulse may await facing feedback. A changing response must settle before gain is updated or another pulse is issued; W remains blocked while a significant turn is unconfirmed, even if the target changes.
+- Existing pre-turn braking, path/obstacle checks and F8 stop remain. Input helper/DLL are unchanged.
+- In synthetic tests at 0.006 radians/pixel with 50 ms updates, stationary 90/180-degree turns settled in 350/650 ms, excluding startup and pre-turn braking. Live performance depends on sensitivity, input latency and frame rate.
 
 ## Window lookup fix in 0.8.1
 

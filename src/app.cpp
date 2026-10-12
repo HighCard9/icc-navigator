@@ -607,6 +607,8 @@ void dpsTick(WowClient &client, uint64_t now) {
   }
   int dx = mouseSteering.step(state.facing, decision.headingError,
                               decision.turn != 0, now);
+  if (mouseSteering.blocksForward())
+    decision.forward = false;
   if (backgroundMouse)
     backgroundInput.command(decision.forward, dx);
   else
@@ -754,7 +756,8 @@ void movementTick() {
     else
       follower.begin(route.points, client->state, now);
     mouseSteering.reset(client->state.facing,
-                        backgroundMouse ? backgroundProbe.gain() : 0.006f);
+                        backgroundMouse ? backgroundProbe.gain() : 0.006f,
+                        backgroundMouse);
     followerStarted = true;
   }
   if (now - lastGroundCheck >= 250) {
@@ -784,6 +787,8 @@ void movementTick() {
   }
   int mousePixels = mouseSteering.step(
       client->state.facing, decision.headingError, decision.turn != 0, now);
+  if (mouseSteering.blocksForward())
+    decision.forward = false;
   if (decision.forward) {
     const auto p = client->state.position;
     Position ahead{p.x + 1.1f * std::cos(client->state.facing),
@@ -898,7 +903,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.8.1\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.8.2\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -1516,7 +1521,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.8.1  /  WoW 3.3.5a 12340  /  Marrowgar movement + world overlay",
+           L"0.8.2  /  WoW 3.3.5a 12340  /  Marrowgar movement + world overlay",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
@@ -1584,7 +1589,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.8.1 - World overlay",
+      0, L"ICCNavigator", L"ICC Navigator 0.8.2 - World overlay",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

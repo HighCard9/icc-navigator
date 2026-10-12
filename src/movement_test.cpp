@@ -39,10 +39,10 @@ void simulate(const std::vector<Position> &path, float initialFacing,
       return;
     }
     int pixels = mouse.step(s.facing, d.headingError, d.turn != 0, now);
-    assert(std::abs(pixels) <= 60);
-    if (std::abs(d.headingError) <= 0.5f)
+    assert(std::abs(pixels) <= 120);
+    if (std::abs(d.headingError) <= 0.35f)
       assert(std::abs(pixels) <= 20);
-    bool forward = d.forward;
+    bool forward = d.forward && !mouse.blocksForward();
     if (delayFrames) {
       inputQueue.push_back({pixels, forward});
       if (inputQueue.size() > delayFrames) {
@@ -141,7 +141,45 @@ int main() {
   assert(delayed.step(0, 1, true, 100) == 0);
   assert(delayed.step(0, 1, true, 150) == 0);
   assert(delayed.step(0, 1, true, 200) == 0);
-  assert(delayed.step(-pulse * 0.006f, 0.7f, true, 250) < 0);
+  assert(delayed.step(-pulse * 0.006f, 0.7f, true, 250) == 0);
+  assert(delayed.step(-pulse * 0.006f, 0.7f, true, 300) < 0);
+  // Calibrated turns are larger, bounded to the unchanged bridge limit,
+  // never repeated on stale/partial feedback, and keep W blocked until settled.
+  MouseSteering fast;
+  fast.reset(0, .006f, true);
+  int big = fast.step(0, 1.5707963f, true, 50);
+  assert(big == -120 && fast.blocksForward());
+  assert(fast.step(0, 0, false, 100) == 0 && fast.blocksForward());
+  assert(fast.step(.36f, 1.2f, true, 150) == 0 && fast.blocksForward());
+  assert(fast.step(.72f, .85f, true, 200) == 0 && fast.blocksForward());
+  assert(fast.step(.72f, .85f, true, 250) < 0);
+  // 90/180-degree turns, both directions, wraparound and modest calibration
+  // error.
+  for (float gain : {.001f, .006f, .012f, .04f})
+    for (float target : {-3.1415926f, -1.5707963f, 1.5707963f, 3.1415926f})
+      for (float ratio : {.8f, 1.f, 1.2f}) {
+        fast.reset(3.1f, gain * ratio, true);
+        float facing = 3.1f;
+        const float goal = RouteFollower::angle(facing + target);
+        bool done = false;
+        for (uint64_t t = 50; t <= 5000; t += 50) {
+          float error = RouteFollower::angle(goal - facing);
+          int dx = fast.step(facing, error, std::abs(error) > .04f, t);
+          assert(std::abs(dx) <= 120);
+          facing = RouteFollower::angle(facing - dx * gain);
+          if (std::abs(RouteFollower::angle(goal - facing)) < .065f &&
+              !fast.blocksForward()) {
+            if (gain == .006f && ratio == 1.f) {
+              assert(t <= 1000);
+              std::cout << "Calibrated turn " << target << " rad settled in "
+                        << t << " ms\n";
+            }
+            done = true;
+            break;
+          }
+        }
+        assert(done);
+      }
   // W remains stable across small heading noise, but releases before a sharp
   // turn.
   begin();

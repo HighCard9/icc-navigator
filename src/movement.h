@@ -149,15 +149,24 @@ public:
 class MouseSteering {
   float radiansPerPixel_ = 0.006f, previousFacing_ = 0;
   int previousPixels_ = 0;
-  uint64_t issued_ = 0, clock_ = 0;
+  uint64_t issued_ = 0, clock_ = 0, changedAt_ = 0;
+  float lastObservedFacing_ = 0;
+  bool responseSeen_ = false, calibrated_ = false, blocksForward_ = false;
+  unsigned cleanResponses_ = 0;
 
 public:
-  void reset(float facing, float calibratedGain = 0.006f) {
+  void reset(float facing, float calibratedGain = 0.006f,
+             bool calibrated = false) {
     radiansPerPixel_ = std::clamp(calibratedGain, 0.0005f, 0.06f);
     previousFacing_ = facing;
     previousPixels_ = 0;
-    issued_ = clock_ = 0;
+    issued_ = clock_ = changedAt_ = 0;
+    lastObservedFacing_ = facing;
+    responseSeen_ = blocksForward_ = false;
+    calibrated_ = calibrated;
+    cleanResponses_ = 0;
   }
+  bool blocksForward() const { return blocksForward_; }
   int step(float facing, float headingError, bool turn, uint64_t now = 0) {
     if (!now)
       now = clock_ + 50;
@@ -168,25 +177,53 @@ public:
       // stale facing was causing overshoot when the background client lagged.
       if (changed * previousPixels_ >= -0.00001f)
         return 0;
+      // A large pulse can be reflected over several game frames. Wait for a
+      // stable facing sample before learning gain or issuing another pulse.
+      if (!responseSeen_ || std::abs(RouteFollower::angle(
+                                facing - lastObservedFacing_)) > .001f) {
+        responseSeen_ = true;
+        lastObservedFacing_ = facing;
+        changedAt_ = now;
+        return 0;
+      }
+      if (now - changedAt_ < 40)
+        return 0;
       float observed = std::abs(changed / previousPixels_);
-      if (observed > 0.0002f && observed < 0.08f)
-        radiansPerPixel_ = observed;
+      if (observed > 0.0002f && observed < 0.08f) {
+        const float ratio = observed / radiansPerPixel_;
+        if (ratio < .5f || ratio > 2.f) {
+          calibrated_ = false;
+          cleanResponses_ = 0;
+        } else if (++cleanResponses_ >= 2)
+          calibrated_ = true;
+        radiansPerPixel_ = std::clamp(observed, .0005f, .06f);
+      }
+      blocksForward_ = false;
       previousPixels_ = 0;
     }
     if (now - issued_ < 40)
       return 0;
     int pixels = 0;
     if (turn) {
+      const bool large = calibrated_ && std::abs(headingError) > .35f;
+      const float radians = large
+                                ? std::min(std::abs(headingError) * .90f, 1.2f)
+                                : std::min(std::abs(headingError) * .45f, .16f);
+      // Retain the working native bridge's 120-pixel limit. Uncalibrated
+      // foreground input starts with small pulses until gain is observed.
       float magnitude = std::clamp(
-          std::min(std::abs(headingError) * 0.45f, 0.16f) / radiansPerPixel_,
-          1.0f, std::abs(headingError) > 0.5f ? 40.0f : 16.0f);
+          radians / radiansPerPixel_, 1.f,
+          large ? 120.f : (std::abs(headingError) > .5f ? 40.f : 16.f));
       pixels =
           static_cast<int>(std::round(magnitude)) * (headingError > 0 ? -1 : 1);
     }
     previousFacing_ = facing;
     previousPixels_ = pixels;
-    if (pixels)
+    if (pixels) {
       issued_ = now;
+      responseSeen_ = false;
+      blocksForward_ = std::abs(headingError) > .18f;
+    }
     return pixels;
   }
 };

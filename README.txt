@@ -1,4 +1,15 @@
-ICC NAVIGATOR 0.8.1 EXPERIMENTAL -- WINDOW LOOKUP FIX IN 0.8.1
+ICC NAVIGATOR 0.8.2 EXPERIMENTAL -- FASTER TURNING IN 0.8.2
+Large calibrated turns use bigger mouse pulses, then small final corrections.
+W stays released while a significant pulse awaits settled facing feedback.
+Background startup still calibrates both directions. No setting change needed.
+The working input helper/DLL, pre-turn brake, obstacle checks and F8 stop remain.
+Test a short route with a 90-degree corner first, then Marrowgar.
+If it overshoots, stalls or resumes W too early, press F8 and export diagnostics.
+Synthetic stationary turns took about 350 ms for 90 degrees and 650 ms for
+180 degrees at 0.006 rad/pixel and 50 ms updates (braking/startup excluded).
+This is not a guaranteed live timing or a single-frame snap.
+
+WINDOW LOOKUP FIX IN 0.8.1
 Recognizes D3d/D3d9Ex/OpenGl renderer window names and falls back to one
 visible main window for the selected PID. Missing, hidden and minimized
 windows now have distinct messages; exports include window lookup details.
