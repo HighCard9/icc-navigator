@@ -1,5 +1,6 @@
 #pragma once
 #include "client_state.h"
+#include "unit_auras.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -15,10 +16,14 @@ struct NearbyObject {
   Position position{};
   float facing = 0, radius = 0;
   bool positioned = false;
+  bool bossStateValid = false, boneStorm = false;
+  uint32_t health = 0, unitFlags = 0;
+  float combatReach = 0;
+  std::vector<uint32_t> auras;
   bool coldflame() const { return type == 3 && entry == 36672; }
 };
 struct NearbySnapshot {
-  bool valid = false, complete = false;
+  bool valid = false, complete = false, unitsComplete = false;
   uint64_t playerGuid = 0, timeMs = 0;
   Position origin{};
   uint32_t visited = 0, skipped = 0, omitted = 0;
@@ -65,6 +70,7 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
   auto deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
   s.complete = true;
+  bool unitsOK = true;
   std::string reason;
   while (current && !(current & 1)) {
     if (!pointerOK(current) || !addresses.insert(current).second) {
@@ -91,6 +97,8 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
       continue;
     if (!o.guid || !get(address + 8, fields) || !pointerOK(fields)) {
       ++s.skipped;
+      if (o.type == 3)
+        unitsOK = false;
       continue;
     }
     uint64_t descriptorGuid = 0;
@@ -101,6 +109,18 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
            get(address + 0x7a8, o.facing) && validWorldPosition(o.position) &&
            std::isfinite(o.facing) && o.facing >= 0 && o.facing <= 6.284f;
       o.positioned = ok;
+      if (ok && o.entry == 36612) {
+        auto auras = readUnitAuras(read, uint32_t(address));
+        o.bossStateValid = auras.valid &&
+                           get(uint64_t(fields) + 0x60, o.health) &&
+                           get(uint64_t(fields) + 0xec, o.unitFlags) &&
+                           get(uint64_t(fields) + 0x108, o.combatReach) &&
+                           std::isfinite(o.combatReach) && o.combatReach > 0 &&
+                           o.combatReach < 50;
+        o.auras = std::move(auras.spells);
+        o.boneStorm =
+            std::find(o.auras.begin(), o.auras.end(), 69076) != o.auras.end();
+      }
     } else {
       // 12340 update fields: OBJECT_END=6; caster=6, spell=9, radius=10.
       // Dynamic-object coordinates are intentionally NOT guessed from unit
@@ -117,6 +137,8 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
          get(address + 8, finalFields) && finalFields == fields;
     if (!ok) {
       ++s.skipped;
+      if (o.type == 3)
+        unitsOK = false;
       continue;
     }
     if (o.positioned &&
@@ -129,10 +151,13 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
       s.objects.push_back(o);
     else {
       ++s.omitted;
-      if (o.coldflame()) {
+      if (o.type == 3)
+        unitsOK = false;
+      if (o.coldflame() || o.entry == 36612) {
         auto ordinary =
-            std::find_if(s.objects.begin(), s.objects.end(),
-                         [](const auto &v) { return !v.coldflame(); });
+            std::find_if(s.objects.begin(), s.objects.end(), [](const auto &v) {
+              return !v.coldflame() && v.entry != 36612;
+            });
         if (ordinary != s.objects.end())
           *ordinary = o;
       }
@@ -151,6 +176,7 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
     return s;
   }
   s.valid = true;
+  s.unitsComplete = reason.empty() && unitsOK;
   s.complete = reason.empty() && !s.skipped && !s.omitted;
   s.message = s.complete
                   ? "Object scan complete."
@@ -197,6 +223,7 @@ inline void writeNearbyJson(std::ostream &f, const NearbySnapshot &s) {
   f << "{\"time_ms\":" << s.timeMs
     << ",\"valid\":" << (s.valid ? "true" : "false")
     << ",\"complete\":" << (s.complete ? "true" : "false")
+    << ",\"units_complete\":" << (s.unitsComplete ? "true" : "false")
     << ",\"player_guid\":\"" << s.playerGuid << "\",\"visited\":" << s.visited
     << ",\"skipped\":" << s.skipped << ",\"omitted\":" << s.omitted
     << ",\"status\":" << std::quoted(s.message) << ",\"type_counts\":[";
@@ -219,6 +246,18 @@ inline void writeNearbyJson(std::ostream &f, const NearbySnapshot &s) {
     else
       f << ",\"position\":null,\"spell_id\":" << o.spell
         << ",\"caster_guid\":\"" << o.caster << "\",\"radius\":" << o.radius;
+    if (o.entry == 36612) {
+      f << ",\"boss_state_valid\":" << (o.bossStateValid ? "true" : "false")
+        << ",\"bone_storm\":" << (o.boneStorm ? "true" : "false")
+        << ",\"health\":" << o.health << ",\"unit_flags\":" << o.unitFlags
+        << ",\"combat_reach\":" << o.combatReach << ",\"auras\":[";
+      for (size_t j = 0; j < o.auras.size(); ++j) {
+        if (j)
+          f << ',';
+        f << o.auras[j];
+      }
+      f << ']';
+    }
     f << '}';
   }
   f << "]}";

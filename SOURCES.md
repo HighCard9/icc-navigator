@@ -130,3 +130,11 @@ cursor isolation remain unverified. See the investigation and validation documen
 https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw
 https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer
 https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandleexw
+
+## Marrowgar movement profile (0.7.0)
+
+- Supplied exact 12340 executable: disassembly at 0x4F8850 (aura count), 0x4F8870 (spell ID) and 0x556E10 (aura entry) establishes inline table +0xC50, count +0xDD0, alternate count +0xC54/pointer +0xC58, 24-byte records and spell ID +8. The implementation only reads memory.
+- https://www.azerothcore.org/doxygen/d4/dac/boss__lord__marrowgar_8cpp.html — boss aura SPELL_BONE_STORM 69076.
+- https://335.trinitycore.net/df/d21/updatefields_8h_source — 12340 public unit health, flags and combat-reach descriptor fields.
+- https://www.azerothcore.org/doxygen/da/d90/classSpellMgr.html — Coldflame damage spell correction uses 3-yard radius. Profile adds 1 yard; this is a configurable-in-source test assumption, not a measured server footprint.
+- User's PTR visual observation supplies the five-second trail lifetime assumption. No guarantee of Warmane behavior is inferred.

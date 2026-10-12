@@ -58,6 +58,17 @@ int main() {
   auto good = f.scan();
   assert(good.valid && good.complete && good.objects.size() == 3);
   assert(good.objects[0].coldflame() && !good.objects[1].coldflame());
+  // Boss metadata is optional for display but mandatory for encounter control.
+  assert(!good.objects[1].bossStateValid && good.unitsComplete);
+  f.put(0x310dd0, uint32_t(1));
+  f.put(0x310c58, uint32_t(69076));
+  f.put(0x310160, uint32_t(500000));
+  f.put(0x3101ec, uint32_t(0x80000));
+  f.put(0x310208, 8.f);
+  auto bossScan = f.scan();
+  assert(bossScan.objects[1].bossStateValid && bossScan.objects[1].boneStorm);
+  f.put(0x310c58, uint32_t(0));
+  assert(!f.scan().objects[1].boneStorm);
   f.put(0x32003c, uint32_t(0x300000));
   auto cycle = f.scan();
   assert(cycle.valid && !cycle.complete && cycle.visited == 3);

@@ -1,7 +1,20 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.6.4 experimental** defaults to five seconds of Coldflame trail history, based on the user's visual test on ChromieCraft PTR. The user reports trail dissipation works well. Warmane timing and the damage footprint still need validation.
+Version **0.7.0 experimental** adds a single-character Marrowgar DPS movement test.
+
+## Marrowgar DPS movement in 0.7.0
+
+Attach the DPS client, select ICC, stand within 40 yards of Marrowgar and click **Start Marrowgar DPS (5s)**. Keep the DPS window unminimized and in the background; manually control your tank in the other client after the initial turn check. **F8 stops both DPS mode and ordinary route movement.**
+
+- Normal phase: find a close position behind Marrowgar, hold and face him.
+- Bone Storm: detect his live aura 69076, choose reachable positions between estimated trails near his combat reach, and face him while holding.
+- Local paths check flames along the route, navmesh boundaries and a forward movement lookahead. Normal-phase planning excludes the frontal area.
+- Avoidance uses at least five seconds of inferred trail history (or your longer selected history), an estimated 4-yard exclusion radius, and a short prediction from observed emitter motion. Displaying less history does not disable avoidance.
+- Missing/stale/incomplete NPC data releases W. Recovery waits five seconds to rebuild history. Boss death/combat exit, F8, input faults or stalled movement stop the test.
+- Target Marrowgar and handle abilities yourself or with your existing rotation. This build does not select targets, cast spells, free spikes, coordinate tanks, or move multiple clients.
+
+Read [the two-account test instructions](docs/marrowgar-dps-testing.md). The new controller has compiled and passed synthetic/ICC mesh checks, but still needs live Windows and server testing. The existing input bridge is unchanged.
 
 ## Coldflame trail history in 0.6.3
 
@@ -10,7 +23,7 @@ Version **0.6.4 experimental** defaults to five seconds of Coldflame trail histo
 - Individual sections age out independently. A stationary emitter does not keep renewing its old trail.
 - Different emitters are never joined. Long observation gaps, large jumps and floor changes break the line.
 - Capture export includes the selected history setting and estimated segments.
-- This remains a map preview: no in-game overlay or automatic fire avoidance.
+- In 0.6.3 this was a map preview; 0.7.0 adds estimated avoidance in the opt-in DPS profile. No in-game overlay.
 
 ## Coldflame map preview in 0.6.2
 

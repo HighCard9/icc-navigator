@@ -7,6 +7,7 @@
 #include "windows_bridge_input.h"
 #include "background_messages.h"
 #include "flame_trails.h"
+#include "marrowgar.h"
 #include <algorithm>
 #include <cmath>
 #include <commdlg.h>
@@ -24,7 +25,8 @@ constexpr int REFRESH = 101, ATTACH = 102, DETACH = 103, PROCESSES = 104,
 constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               EXPORT = 124, ZOOM_IN = 125, ZOOM_OUT = 126, MAP_SELECT = 127,
               MOVE = 128, STOP = 129, STOP_HOTKEY = 130, MOVE_MODE = 131,
-              CENTER_LIVE = 132, SHOW_NPCS = 133, TRAIL_HISTORY = 134;
+              CENTER_LIVE = 132, SHOW_NPCS = 133, TRAIL_HISTORY = 134,
+              DPS = 135;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -47,7 +49,12 @@ bool capturedStart = false, capturedEnd = false;
 bool fillingCoordinates = false, hotkeyReady = false, inputReady = false;
 bool backgroundInputReady = false, backgroundMouse = true;
 bool armed = false, moving = false;
-bool followerStarted = false;
+bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
+marrowgar::Driver dpsDriver;
+marrowgar::Plan dpsPlan;
+uint64_t dpsPlanTime = 0, dpsObserveUntil = 0, dpsBossGuid = 0;
+bool dpsStorm = false;
+size_t dpsWaypoint = 1;
 DWORD movementPid = 0;
 ULONGLONG countdownUntil = 0, lastGroundCheck = 0;
 ULONGLONG mouseWarmupUntil = 0;
@@ -204,7 +211,7 @@ void stopMovement(const std::wstring &reason) {
   if (backgroundMouse)
     log(backgroundInput.diagnostics());
   follower.stop();
-  armed = moving = false;
+  armed = moving = dpsMode = false;
   movementStatus = reason;
   if (!backgroundStopped)
     movementStatus = L"Native input release is still pending. Stop manually "
@@ -307,14 +314,18 @@ void movementControls() {
   int i = selectedClient();
   bool ready = i >= 0 && i < static_cast<int>(clients.size()) &&
                clients[i]->state.valid && clients[i]->state.health > 0;
-  for (int id : {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH,
-                 EXPORT, ROSTER, PLAN, SAMPLE, 300, 301, 302, 303, 304, 305})
+  for (int id :
+       {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH, EXPORT,
+        ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
   EnableWindow(GetDlgItem(mainWindow, MOVE), ready && !active && capturedEnd &&
                                                  hotkeyReady &&
                                                  movementWorkerReady());
+  EnableWindow(GetDlgItem(mainWindow, DPS),
+               ready && !active && hotkeyReady && movementWorkerReady() &&
+                   mapProfiles[selectedMap].id == 631);
   EnableWindow(GetDlgItem(mainWindow, STOP), active);
 }
 WowClient *movementClient() {
@@ -358,6 +369,158 @@ void startMovement() {
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
 }
+void startDps() {
+  int i = selectedClient();
+  if (armed || moving || !hotkeyReady || !movementWorkerReady() ||
+      mapProfiles[selectedMap].id != 631 || i < 0 || i >= int(clients.size()))
+    return;
+  auto &client = *clients[i];
+  client.poll();
+  auto scan = nearbyHistory.live(GetTickCount64(), client.state);
+  auto boss = marrowgar::boss(scan);
+  if (!client.state.valid || !client.state.health || !scan ||
+      !scan->unitsComplete || !boss || !boss->bossStateValid || !boss->health ||
+      marrowgar::distance(client.state.position, boss->position) > 40 ||
+      std::abs(client.state.position.z - boss->position.z) > 3) {
+    stopMovement(
+        L"DPS needs fresh complete NPC readings and a live Marrowgar within 40 "
+        L"yd on this floor. Export diagnostics if unavailable.");
+    return;
+  }
+  dpsMode = true;
+  dpsSawCombat = false;
+  dpsBossGuid = boss->guid;
+  dpsPlan = {};
+  dpsPlanTime = 0;
+  movementPid = client.pid;
+  movementGuid = client.state.guid;
+  countdownUntil = GetTickCount64() + 5000;
+  dpsObserveUntil = countdownUntil;
+  armed = true;
+  movementControls();
+  movementStatus = L"DPS starts in 5s. Stand still for turn check. Select "
+                   L"Marrowgar/use your rotation manually. F8 stops.";
+  SetWindowTextW(movementLabel, movementStatus.c_str());
+  log(movementStatus);
+}
+void dpsTick(WowClient &client, uint64_t now) {
+  auto &state = client.state;
+  auto scan = nearbyHistory.live(now, state);
+  auto boss = marrowgar::boss(scan);
+  auto error = marrowgar::observationError(scan, state, now);
+  if (boss && boss->guid != dpsBossGuid) {
+    stopMovement(L"Marrowgar identity changed; stopped.");
+    return;
+  }
+  if (boss && boss->bossStateValid && !boss->health) {
+    stopMovement(L"Marrowgar defeated; DPS movement stopped.");
+    return;
+  }
+  bool combat = boss && boss->bossStateValid && (boss->unitFlags & 0x80000);
+  if (dpsSawCombat && boss && boss->bossStateValid && !combat) {
+    stopMovement(L"Marrowgar left combat; DPS movement stopped.");
+    return;
+  }
+  if (combat)
+    dpsSawCombat = true;
+  auto hazards = marrowgar::Hazards(
+      flameTrails.visible(now, std::max(uint64_t(5000), trailHistoryMs)), now);
+  bool paused = !error.empty();
+  if (paused) {
+    dpsObserveUntil = now + 5000;
+    dpsPlanTime = 0;
+    dpsPlan = {};
+  }
+  if (!paused && now < dpsObserveUntil) {
+    paused = true;
+    error = "Observing flame history before moving (5s).";
+  }
+  if (!paused && (!dpsPlanTime || now - dpsPlanTime >= 400 ||
+                  dpsStorm != boss->boneStorm ||
+                  (dpsPlan.holding && !hazards.pointClear(state.position)))) {
+    // Release W while doing a bounded path search; mouse calibration is
+    // retained.
+    if (backgroundMouse)
+      backgroundInput.command(false, 0);
+    else
+      keyboard.command(false, 0);
+    dpsPlan = marrowgar::plan(
+        state.position, *boss, hazards, [&](Position a, Position b) {
+          return nav.walkableSegment(a, b, Navigation::wallMargin);
+        });
+    dpsPlanTime = now;
+    dpsWaypoint = 1;
+    dpsStorm = boss->boneStorm;
+    route = {};
+    route.points = dpsPlan.points;
+    route.complete = !route.points.empty();
+    if (!route.points.empty()) {
+      start = state.position;
+      goal = route.points.back();
+    }
+    InvalidateRect(canvas, nullptr, FALSE);
+  }
+  Position target = boss ? boss->position
+                         : Position{state.position.x + std::cos(state.facing),
+                                    state.position.y + std::sin(state.facing),
+                                    state.position.z};
+  bool hold = paused || dpsPlan.holding || dpsPlan.points.size() < 2;
+  if (!hold) {
+    auto &next = dpsWaypoint;
+    while (next < dpsPlan.points.size() &&
+           marrowgar::distance(state.position, dpsPlan.points[next]) < .7f)
+      ++next;
+    if (next == dpsPlan.points.size()) {
+      hold = true;
+      dpsPlanTime = 0;
+    } else {
+      target = dpsPlan.points[next];
+      if (!hazards.segmentClear(state.position, target, true) ||
+          !nav.walkableSegment(state.position, target,
+                               Navigation::wallMargin)) {
+        hold = true;
+        dpsPlanTime = 0;
+        error = "Path changed; releasing W and replanning.";
+      }
+    }
+  }
+  // Paused means absolutely no steering, including when observations are stale.
+  if (paused)
+    target = {state.position.x + std::cos(state.facing),
+              state.position.y + std::sin(state.facing), state.position.z};
+  auto decision = dpsDriver.step(state, now, target, hold);
+  if (!decision.stopReason.empty()) {
+    stopMovement(widen(decision.stopReason));
+    return;
+  }
+  if (decision.forward) {
+    Position ahead{state.position.x + 1.2f * std::cos(state.facing),
+                   state.position.y + 1.2f * std::sin(state.facing),
+                   state.position.z};
+    if (!hazards.segmentClear(state.position, ahead, true) ||
+        !nav.walkableSegment(state.position, ahead, Navigation::wallMargin)) {
+      decision.forward = false;
+      dpsPlanTime = 0;
+    }
+  }
+  int dx = mouseSteering.step(state.facing, decision.headingError,
+                              decision.turn != 0, now);
+  if (backgroundMouse)
+    backgroundInput.command(decision.forward, dx);
+  else
+    keyboard.command(decision.forward, dx);
+  movementStatus =
+      widen(error.empty() ? dpsPlan.status : error) + L" F8 stops.";
+  SetWindowTextW(movementLabel, movementStatus.c_str());
+  if (now - lastMotionLog >= 500) {
+    log(L"DPS " + movementStatus + L" W=" + std::to_wstring(decision.forward) +
+        L" dx=" + std::to_wstring(dx) + L" phase=" +
+        (dpsStorm ? L"storm" : L"normal") + L" XYZ=" +
+        std::to_wstring(state.position.x) + L"," +
+        std::to_wstring(state.position.y));
+    lastMotionLog = now;
+  }
+}
 void movementTick() {
   if (!armed && !moving)
     return;
@@ -386,9 +549,11 @@ void movementTick() {
   }
   if (armed) {
     start = client->state.position;
-    fillCoordinates();
-    plan();
-    if (!route.complete || route.distance > 150) {
+    if (!dpsMode) {
+      fillCoordinates();
+      plan();
+    }
+    if (!dpsMode && (!route.complete || route.distance > 150)) {
       stopMovement(L"Stopped: no complete route within 150 yards from the "
                    L"current position.");
       return;
@@ -480,7 +645,10 @@ void movementTick() {
                    L"stand still, then retry.");
       return;
     }
-    follower.begin(route.points, client->state, now);
+    if (dpsMode)
+      dpsDriver.begin(client->state, now);
+    else
+      follower.begin(route.points, client->state, now);
     mouseSteering.reset(client->state.facing,
                         backgroundMouse ? backgroundProbe.gain() : 0.006f);
     followerStarted = true;
@@ -493,6 +661,10 @@ void movementTick() {
       return;
     }
     lastGroundCheck = now;
+  }
+  if (dpsMode) {
+    dpsTick(*client, now);
+    return;
   }
   auto decision = follower.step(client->state, now);
   if (!decision.stopReason.empty()) {
@@ -620,7 +792,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.6.4\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.7.0\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -667,7 +839,7 @@ void exportReport() {
     << ",\"capture_end_ms\":" << GetTickCount64()
     << ",\"trail_history_ms\":" << trailHistoryMs
     << ",\"note\":\"NPC emitters are observed. Trails are inferred history, "
-       "not confirmed damage areas or lifetimes. No automatic avoidance. "
+       "not confirmed damage areas or lifetimes. DPS avoidance uses estimates. "
        "Dynamic objects have metadata only.\",\"frames\":[";
   for (size_t i = 0; i < nearbyHistory.frames.size(); ++i) {
     if (i)
@@ -925,8 +1097,9 @@ void layout() {
   place(SAMPLE, 180, 541, 148, 35);
   place(MOVE, 24, 589, 148, 33);
   place(STOP, 180, 589, 148, 33);
-  place(204, 24, 632, 304, 73);
-  place(201, 24, 710, 304, std::max(63, h - 754));
+  place(DPS, 24, 630, 304, 33);
+  place(204, 24, 673, 304, 83);
+  place(201, 24, 762, 304, std::max(40, h - 806));
   place(ZOOM_IN, 350, 304, 90, 27);
   place(ZOOM_OUT, 448, 304, 90, 27);
   place(MOVE_MODE, 550, 304, w - 574, 160);
@@ -967,6 +1140,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Sample route", SAMPLE, WS_TABSTOP);
     child(L"BUTTON", L"Start move (5s)", MOVE, WS_TABSTOP);
     child(L"BUTTON", L"Stop / F8", STOP, WS_TABSTOP);
+    child(L"BUTTON", L"Start Marrowgar DPS (5s)", DPS, WS_TABSTOP);
     movementCombo =
         child(L"COMBOBOX", L"", MOVE_MODE, CBS_DROPDOWNLIST | WS_TABSTOP);
     SendMessageW(
@@ -1092,6 +1266,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         movementControls();
       }
       break;
+    case DPS:
+      startDps();
+      break;
     case MOVE:
       startMovement();
       break;
@@ -1185,12 +1362,14 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.6.4  /  WoW 3.3.5a 12340  /  Coldflame trail preview", MUTED);
+           L"0.7.0  /  WoW 3.3.5a 12340  /  Marrowgar DPS movement test",
+           MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
     textAt(dc, 24, 435, L"DESTINATION  /  World X, Y, Z", ORANGE);
     textAt(dc, 24, static_cast<int>(r.bottom / scale) - 32,
-           L"F8 stops  /  One movement job  /  No combat", MUTED, smallFont);
+           L"F8 stops  /  One movement job  /  Movement only", MUTED,
+           smallFont);
     EndPaint(h, &ps);
     return 0;
   }
@@ -1248,7 +1427,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.6.4 - Coldflame trails",
+      0, L"ICCNavigator", L"ICC Navigator 0.7.0 - Marrowgar DPS test",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

@@ -1,4 +1,4 @@
-ICC NAVIGATOR 0.6.4 EXPERIMENTAL -- COLDFLAME TRAIL PREVIEW
+ICC NAVIGATOR 0.7.0 EXPERIMENTAL -- MARROWGAR DPS MOVEMENT
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
@@ -6,6 +6,24 @@ Keep ICCNavigator.exe, ICCInputHost32.exe, ICCInput32.dll and data/ together.
 Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
 Restart WoW before upgrading this bridge after a previous bridge test.
 CTM is not included or used. Leave CTM disabled in WoW.
+
+MARROWGAR DPS TEST
+1. Attach/select the DPS account and select Icecrown Citadel in the map dropdown.
+2. Stand still behind/near Marrowgar, within 40 yards, on the same floor.
+3. Target him manually. Your rotation handles attacks; this profile moves only.
+4. Choose background native W + mouse and click Start Marrowgar DPS (5s).
+5. Keep the desktop mouse still through the initial bidirectional turn check.
+   Keep the DPS window unminimized and in the background. Then use the other
+   account to tank. Do not bring the controlled DPS client to the foreground.
+6. The controller waits for combat and five seconds of flame observation.
+   Normal: stack close behind and face the boss. Storm: seek clear nearby spots.
+7. Press F8 to stop. Export diagnostics after a problem or phase-transition test.
+
+No destination capture is needed for DPS mode. One account moves at a time.
+Avoidance uses estimated trails, at least 5 seconds of history and a 4-yard
+exclusion radius. It may pause or sacrifice attack range when no clear path fits.
+It does not prevent Bone Storm damage itself or handle Bone Spikes/rotations.
+Read docs/marrowgar-dps-testing.md. This controller still needs in-game testing.
 
 COLDFLAME TRAIL PREVIEW
 Moving emitters now leave fading lines on the map, retained after they disappear.
@@ -17,7 +35,7 @@ Tick Show nearby NPC IDs to test the scanner beside Stormwind guards.
 In ICC, Coldflame trigger NPCs (36672) are blue and Marrowgar is purple.
 Bright blue points show emitters and facing; darker lines show estimated history.
 No fire damage radius is measured. Compare the history with visible flames in game.
-No automatic flame avoidance is enabled. Zero markers does not prove safety.
+DPS mode avoids estimated trails. Zero markers does not prove safety.
 Export diagnostics during/just after flames to save up to 20 seconds of readings.
 Read docs/coldflame-testing.md for details and test-server options.
 
@@ -40,8 +58,7 @@ relative mouse events through the client's input queue and substitutes virtual
 cursor/key state inside that client. It temporarily changes in-process API
 pointers; it does not modify wow.exe on disk. Normal stop restores those pointers.
 The DLL remains dormant in memory until WoW exits to keep callbacks valid.
-The user has confirmed basic background movement. This release leaves movement
-logic and the native bridge unchanged. The user confirmed moving-emitter detection
+The user has confirmed basic background movement. This release adds the DPS movement controller; the native bridge is unchanged. The user confirmed moving-emitter detection
 on the test server; the new trail display still needs comparison in game.
 Ten-client control is not implemented.
 

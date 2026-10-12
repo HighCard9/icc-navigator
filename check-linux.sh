@@ -19,3 +19,5 @@ g++ -std=c++17 -O2 src/bridge_safety_test.cpp -o .checks/bridge_safety_test
 .checks/bridge_safety_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/clearance_test.cpp vendor/Detour/Source/*.cpp -o .checks/clearance_test
 .checks/clearance_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/marrowgar_test.cpp vendor/Detour/Source/*.cpp -o .checks/marrowgar_test
+.checks/marrowgar_test

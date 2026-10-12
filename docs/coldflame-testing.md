@@ -22,7 +22,7 @@ are invented. The display retains at most 20 seconds, 128 emitter records and
 4,096 segments. Invalid snapshots, client/map changes and detected large player
 teleports clear the estimate. Fresh scanning is required to display it.
 
-No automatic fire avoidance or in-game overlay has been added.
+Version 0.7.0 adds opt-in estimated avoidance through the Marrowgar DPS profile. See marrowgar-dps-testing.md. No in-game overlay has been added.
 
 ## Quick check in Stormwind
 
