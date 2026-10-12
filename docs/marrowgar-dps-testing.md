@@ -1,6 +1,18 @@
-# Marrowgar DPS movement test — 0.7.1
+# Marrowgar DPS movement test — 0.7.2
 
-This is the first movement-only single-DPS controller. Use your existing two-account PTR setup: manually tank on the god-mode account and attach Navigator to the DPS account. The 0.7.0 live startup attempt was rejected before input began; this patch still needs live verification. The working native W/mouse input bridge is unchanged; CTM is not used.
+This is the first movement-only single-DPS controller. Use your existing two-account PTR setup: manually tank on the god-mode account and attach Navigator to the DPS account. The user reports 0.7.1 mostly works, with problems when the boss overlaps the DPS during Bone Storm and slow flame reactions. This patch targets those cases and still needs live verification. The working native W/mouse input bridge is unchanged; CTM is not used.
+
+## 0.7.2 reaction changes
+
+The emergency controller runs before attack-position planning, using the freshest completed scan. A predicted/observed trail within 4.25 yards or a storm boss within 4.5 yards triggers it. It searches short exits with at least 4.75 yards of trail clearance and, during storm, at least 7 yards from the boss. It favours estimated travel plus turning time and keeps the selected goal while its path remains usable. It can give up attack range. A 250 ms clear-state hold prevents immediate oscillation back into routine positioning.
+
+Inside 2 yards of the boss centre, tiny server position changes must not flip the escape bearing. The character commits to its validated exit; it also does not continually face the boss while almost coincident with him. Outside that centre region, paths avoid cutting closer through the storm boss.
+
+Trail sections belonging to the same emitter now form one hazard. Previously, movement out of one section could look like entry into a different section of the same continuous flame, blocking an otherwise valid exit. An emergency escape can leave overlapping flames that already contain the character. It cannot enter a new emitter's flame or re-enter one after leaving it. Endpoint and route still require ground-mesh checks.
+
+Scans are requested at 50 ms intervals while DPS is active; routine planning uses 200 ms and emergency decisions use each movement tick. These are requested scheduling intervals, not guaranteed end-to-end reaction times. Reads and background mouse response add latency. Map repaint stays at 200 ms. The five-second initial/lost-history observation window remains; a short partial scan now pauses only until trustworthy observations return. Diagnostic history holds up to 400 frames and 20 seconds, including scan-age and emergency status in the movement log.
+
+For testing, let Marrowgar move onto the DPS once and observe whether ESCAPE produces a stable outward movement. Then watch one flame reach a holding DPS: ESCAPE should take priority without waiting for a new attack position. If either case fails, stop and export diagnostics immediately so the short event remains in the capture.
 
 ## Startup rejection found in the first export
 
@@ -29,7 +41,7 @@ Normal positions are 1.5–4.5 yards behind the boss's centre, with a 5-yard hol
 
 Storm positions begin 4.5 yards from his centre, with an outer search radius derived from his reported combat reach plus 2 yards, capped at 12. The score prefers about 8 yards when reach permits. These are positioning estimates, not verified spell/melee range checks. Safety takes priority over remaining in attack range. Holding faces the boss; movement faces its next waypoint. Boss movement can take him out of range temporarily.
 
-The planner searches a bounded 64-yard local grid and re-evaluates about every 400 ms. Each edge must pass the navmesh and estimated flame checks. A burning character can take a monotonic escape path; the controller never intentionally crosses a clear-to-burning path to reach a clear destination. If no suitable path exists, W stays released.
+The planner searches a bounded 64-yard local grid and re-evaluates about every 200 ms. Each edge must pass the navmesh and estimated flame checks. The emergency controller can leave flames already containing the character; the controller never intentionally crosses a clear-to-burning path to reach a clear destination. If no suitable path exists, W stays released.
 
 Estimated Coldflame exclusion is 4 yards from observed trail segments (3-yard footprint assumption plus 1-yard buffer). The 3-yard baseline matches AzerothCore's spell correction; it is not a measurement of this server or Warmane. At least five seconds of history is retained for avoidance, even if the display is off or set to three seconds. Longer display history also lengthens avoidance. Recently moving emitters add a 0.6-second extrapolation, capped at 6 yards, using movement rather than facing. Unobserved/teleported emissions cannot be reconstructed; visual agreement is still required.
 
@@ -40,7 +52,7 @@ Bone Storm is detected from aura 69076 on Marrowgar. There is no cast-warning an
 - Invalid player, death, changed character, unexpected position jump, input failure, F8 or ten minutes of operation stops control.
 - No forward or turning progress after three seconds of commanded activity stops control. Replanning does not reset those watchdogs.
 - Boss death, identity change or observed combat exit stops control.
-- Missing boss state, scans older than 750 ms, incomplete boss/flame scans, excess range or another floor pauses movement. After recovery, five seconds of observation rebuilds history. Out-of-combat waits before the pull are expected.
+- Missing boss state, scans older than 750 ms, incomplete boss/flame scans, excess range or another floor pauses movement. After lost history or a long gap, five seconds of observation rebuilds history; brief partial scans preserve it. Out-of-combat waits before the pull are expected.
 - Failed dynamic-object metadata can leave the overall scan PARTIAL while the NPC scan is complete. DPS requires complete traversal and boss/flame coverage; diagnostics separately record overall, NPC and encounter completeness.
 - Bone Storm itself still does damage. Flame avoidance is not immunity and this profile does not react to health loss, Bone Spikes or rotation requirements.
 

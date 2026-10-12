@@ -9,8 +9,8 @@ struct FlameTrailSegment {
 };
 class FlameTrails {
   struct Head {
-    Position position{};
-    uint64_t seenMs = 0;
+    Position position{}, observed{};
+    uint64_t seenMs = 0, positionMs = 0;
   };
   std::unordered_map<uint64_t, Head> heads_;
   std::deque<FlameTrailSegment> segments_;
@@ -60,21 +60,26 @@ public:
       if (i == heads_.end()) {
         if (heads_.size() >= maxHeads)
           continue;
-        heads_[o.guid] = {o.position, s.timeMs};
+        heads_[o.guid] = {o.position, o.position, s.timeMs, s.timeMs};
         segments_.push_back(
             {o.guid, s.timeMs, s.timeMs, o.position, o.position});
       } else {
         auto &head = i->second;
         float distance = objectDistanceSquared(head.position, o.position);
         uint64_t gap = s.timeMs - head.seenMs;
+        if (objectDistanceSquared(head.observed, o.position) < 0.0001f)
+          head.positionMs =
+              s.timeMs; // exclude stationary time from later motion
+        head.observed = o.position;
         if (distance >= 0.25f) {
           // No links across missing data, floors or implausible jumps.
           bool connect = gap <= 1200 && distance <= 12 * 12 &&
                          std::abs(head.position.z - o.position.z) <= 3;
-          segments_.push_back({o.guid, connect ? head.seenMs : s.timeMs,
+          segments_.push_back({o.guid, connect ? head.positionMs : s.timeMs,
                                s.timeMs, connect ? head.position : o.position,
                                o.position});
           head.position = o.position;
+          head.positionMs = s.timeMs;
         }
         // Stationary heads can outlive emission: never refresh old trail age.
         head.seenMs = s.timeMs;

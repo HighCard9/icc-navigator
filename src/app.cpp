@@ -51,8 +51,11 @@ bool backgroundInputReady = false, backgroundMouse = true;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
 marrowgar::Driver dpsDriver;
+marrowgar::EscapeController dpsEscape;
+marrowgar::HistoryGate dpsHistoryGate;
 marrowgar::Plan dpsPlan;
-uint64_t dpsPlanTime = 0, dpsObserveUntil = 0, dpsBossGuid = 0;
+uint64_t dpsPlanTime = 0, dpsBossGuid = 0;
+uint64_t nearbyRequestAt = 0, nearbyPaintAt = 0;
 bool dpsStorm = false;
 size_t dpsWaypoint = 1;
 DWORD movementPid = 0;
@@ -143,6 +146,7 @@ void nearbyTick() {
     nearbyHistory.clear();
     flameTrails.clear();
     nearbyPid = pid;
+    nearbyRequestAt = 0;
   }
   for (auto &c : clients) {
     NearbySnapshot snapshot;
@@ -150,17 +154,25 @@ void nearbyTick() {
         snapshot.playerGuid == c->state.guid) {
       nearbyHistory.add(snapshot);
       flameTrails.add(snapshot);
+      if (dpsMode && !snapshot.valid)
+        dpsHistoryGate.reset(GetTickCount64());
     }
     if (c->pid == pid) {
       if (!c->state.valid) {
         nearbyHistory.clear();
         flameTrails.clear();
       }
-      c->requestNearby();
+      if (GetTickCount64() >= nearbyRequestAt) {
+        c->requestNearby();
+        nearbyRequestAt = GetTickCount64() + (dpsMode ? 50 : 200);
+      }
     }
   }
   flameTrails.prune(GetTickCount64());
-  InvalidateRect(canvas, nullptr, FALSE);
+  if (GetTickCount64() >= nearbyPaintAt) {
+    InvalidateRect(canvas, nullptr, FALSE);
+    nearbyPaintAt = GetTickCount64() + 200;
+  }
 }
 void fillCoordinates() {
   fillingCoordinates = true;
@@ -422,7 +434,8 @@ void startDps() {
   movementPid = client.pid;
   movementGuid = client.state.guid;
   countdownUntil = GetTickCount64() + 5000;
-  dpsObserveUntil = countdownUntil;
+  dpsHistoryGate.reset(GetTickCount64());
+  dpsEscape.reset();
   armed = true;
   movementControls();
   movementStatus = L"DPS starts in 5s. Stand still for turn check. Select "
@@ -453,30 +466,42 @@ void dpsTick(WowClient &client, uint64_t now) {
   auto hazards = marrowgar::Hazards(
       flameTrails.visible(now, std::max(uint64_t(5000), trailHistoryMs)), now);
   bool paused = !error.empty();
+  // A brief partial scan keeps the existing flame history. Only loss of that
+  // history or a long gap restarts the five-second observation window.
+  bool historyReady = dpsHistoryGate.ready(now, scan != nullptr);
   if (paused) {
-    dpsObserveUntil = now + 5000;
     dpsPlanTime = 0;
     dpsPlan = {};
   }
-  if (!paused && now < dpsObserveUntil) {
+  if (!paused && !historyReady) {
     paused = true;
-    error = "Observing flame history before moving (5s).";
+    error = "Rebuilding flame history after lost observations.";
   }
-  if (!paused && (!dpsPlanTime || now - dpsPlanTime >= 400 ||
-                  dpsStorm != boss->boneStorm ||
-                  (dpsPlan.holding && !hazards.pointClear(state.position)))) {
-    // Release W while doing a bounded path search; mouse calibration is
-    // retained.
-    if (backgroundMouse)
-      backgroundInput.command(false, 0);
-    else
-      keyboard.command(false, 0);
-    dpsPlan = marrowgar::plan(
-        state.position, *boss, hazards, [&](Position a, Position b) {
-          return nav.walkableSegment(a, b, Navigation::wallMargin);
-        });
-    dpsPlanTime = now;
-    dpsWaypoint = 1;
+  auto walk = [&](Position a, Position b) {
+    return nav.walkableSegment(a, b, Navigation::wallMargin);
+  };
+  bool wasEmergency = dpsEscape.active();
+  if (!paused) {
+    auto escape = dpsEscape.step(state, *boss, hazards, walk, now);
+    if (escape.emergency) {
+      dpsPlan = std::move(escape);
+      dpsPlanTime = 0;
+      dpsWaypoint = 1;
+    } else {
+      if (wasEmergency)
+        dpsPlanTime = 0;
+      bool danger = !hazards.pointClear(state.position, 4.25f);
+      if (!dpsPlanTime || now - dpsPlanTime >= 200 ||
+          dpsStorm != boss->boneStorm || danger) {
+        if (backgroundMouse)
+          backgroundInput.command(false, 0);
+        else
+          keyboard.command(false, 0);
+        dpsPlan = marrowgar::plan(state.position, *boss, hazards, walk);
+        dpsPlanTime = now;
+        dpsWaypoint = 1;
+      }
+    }
     dpsStorm = boss->boneStorm;
     route = {};
     route.points = dpsPlan.points;
@@ -485,12 +510,15 @@ void dpsTick(WowClient &client, uint64_t now) {
       start = state.position;
       goal = route.points.back();
     }
-    InvalidateRect(canvas, nullptr, FALSE);
   }
-  Position target = boss ? boss->position
-                         : Position{state.position.x + std::cos(state.facing),
-                                    state.position.y + std::sin(state.facing),
-                                    state.position.z};
+  Position facingAhead{state.position.x + std::cos(state.facing),
+                       state.position.y + std::sin(state.facing),
+                       state.position.z};
+  // Never chase an undefined bearing when the boss is almost on our centre.
+  Position target =
+      boss && marrowgar::distance(state.position, boss->position) > 2.f
+          ? boss->position
+          : facingAhead;
   bool hold = paused || dpsPlan.holding || dpsPlan.points.size() < 2;
   if (!hold) {
     auto &next = dpsWaypoint;
@@ -502,20 +530,21 @@ void dpsTick(WowClient &client, uint64_t now) {
       dpsPlanTime = 0;
     } else {
       target = dpsPlan.points[next];
-      if (!hazards.segmentClear(state.position, target, true) ||
-          !nav.walkableSegment(state.position, target,
-                               Navigation::wallMargin)) {
+      bool safe = dpsPlan.emergency
+                      ? hazards.escapeSegment(state.position, target)
+                      : hazards.segmentClear(state.position, target, true);
+      if (!safe || !walk(state.position, target) ||
+          !marrowgar::stormSegment(state.position, target, *boss)) {
         hold = true;
         dpsPlanTime = 0;
+        target = facingAhead;
         error = "Path changed; releasing W and replanning.";
       }
     }
   }
-  // Paused means absolutely no steering, including when observations are stale.
-  if (paused)
-    target = {state.position.x + std::cos(state.facing),
-              state.position.y + std::sin(state.facing), state.position.z};
-  auto decision = dpsDriver.step(state, now, target, hold);
+  if (paused || (hold && dpsPlan.emergency))
+    target = facingAhead;
+  auto decision = dpsDriver.step(state, now, target, hold, dpsPlan.emergency);
   if (!decision.stopReason.empty()) {
     stopMovement(widen(decision.stopReason));
     return;
@@ -524,8 +553,11 @@ void dpsTick(WowClient &client, uint64_t now) {
     Position ahead{state.position.x + 1.2f * std::cos(state.facing),
                    state.position.y + 1.2f * std::sin(state.facing),
                    state.position.z};
-    if (!hazards.segmentClear(state.position, ahead, true) ||
-        !nav.walkableSegment(state.position, ahead, Navigation::wallMargin)) {
+    bool safe = dpsPlan.emergency
+                    ? hazards.escapeSegment(state.position, ahead)
+                    : hazards.segmentClear(state.position, ahead, true);
+    if (!safe || !walk(state.position, ahead) ||
+        !marrowgar::stormSegment(state.position, ahead, *boss)) {
       decision.forward = false;
       dpsPlanTime = 0;
     }
@@ -540,9 +572,11 @@ void dpsTick(WowClient &client, uint64_t now) {
       widen(error.empty() ? dpsPlan.status : error) + L" F8 stops.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   if (now - lastMotionLog >= 500) {
-    log(L"DPS " + movementStatus + L" W=" + std::to_wstring(decision.forward) +
-        L" dx=" + std::to_wstring(dx) + L" phase=" +
-        (dpsStorm ? L"storm" : L"normal") + L" XYZ=" +
+    log(L"DPS " + movementStatus + L" scan_age_ms=" +
+        std::to_wstring(scan ? now - scan->timeMs : 9999) + L" emergency=" +
+        std::to_wstring(dpsPlan.emergency) + L" W=" +
+        std::to_wstring(decision.forward) + L" dx=" + std::to_wstring(dx) +
+        L" phase=" + (dpsStorm ? L"storm" : L"normal") + L" XYZ=" +
         std::to_wstring(state.position.x) + L"," +
         std::to_wstring(state.position.y));
     lastMotionLog = now;
@@ -690,6 +724,8 @@ void movementTick() {
     lastGroundCheck = now;
   }
   if (dpsMode) {
+    nearbyTick(); // Collect a completed scan before making this tick's
+                  // decision.
     dpsTick(*client, now);
     return;
   }
@@ -819,7 +855,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.7.1\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.7.2\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -1212,7 +1248,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     updateRoster();
     SetTimer(h, 1, 500, nullptr);
     SetTimer(h, 2, 50, nullptr);
-    SetTimer(h, 3, 200, nullptr);
+    SetTimer(h, 3, 50, nullptr);
     PostMessageW(h, WM_APP, 0, 0);
     return 0;
   }
@@ -1390,7 +1426,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.7.1  /  WoW 3.3.5a 12340  /  Marrowgar DPS movement test",
+           L"0.7.2  /  WoW 3.3.5a 12340  /  Marrowgar DPS movement test",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
@@ -1455,7 +1491,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.7.1 - Marrowgar DPS test",
+      0, L"ICCNavigator", L"ICC Navigator 0.7.2 - Marrowgar DPS test",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

@@ -1,31 +1,36 @@
-ICC Navigator 0.7.1 -- startup diagnostics and relative-position guard
+ICC Navigator 0.7.2 -- emergency escape and reaction update
 
-REPORTED FAILURE
-0.7.0 export: player XYZ (0,0,4), no positioned NPCs retained, one skipped NPC,
-startup rejected before input bridge initialization. Bone Spike/vehicle-relative
-coordinates are suspected; transport GUID was absent in the old capture.
+USER REPORT
+0.7.1 mostly works, but boss overlap during Bone Storm causes unstable behavior
+and the DPS reacts too slowly to flames. No new diagnostic capture was supplied.
 
 CHANGES
-Check transport GUID before accepting raw unit position as world coordinates.
-Show the specific startup blocker in a dialog and status/log.
-Ignore positioning failures only for stable, identified unrelated NPCs.
-Keep blocking unknown/recycled objects and missing boss/Coldflame observations.
-Retain distant boss for diagnostics; export transport GUID, scan origin,
-filtered counts and bounded per-object failure reasons.
+Emergency escape is evaluated before attack-position planning each movement tick.
+Stable exit goal; leave attack range if necessary; avoid undefined close-boss bearing.
+Group same-emitter trail sections into one hazard. Permit escape from flames
+already containing the player, while rejecting new-flame entry and re-entry.
+50 ms requested active scan interval, 200 ms routine planning and map repaint.
+Brief partial scans no longer restart a five-second observation window.
+80 ms emergency turn settling; normal setting remains 180 ms.
+Preserve accumulated movement timestamps for high-frequency flame sampling.
+Keep 400 history frames / 20 seconds and log scan age plus emergency state.
 
 VERIFICATION
-Windows x64 GUI cross-compiles with Zig 0.13.
-Full check-linux.sh suite passes, including new relative (0,0,4), transport
-transition race, unrelated-NPC failure and required-hazard failure fixtures.
-Existing ICC/Stormwind routing, steering, input and Marrowgar tests also pass.
-No Windows/WoW runtime here; user live test is still required.
+Windows x64 GUI cross-compiles successfully with Zig 0.13.
+Updated nearby-object, flame-trail and Marrowgar regression tests pass.
+New tests: exact boss overlap, boss-position jitter, committed escape, departure
+from attack range, overlapping flames, blocked exits, clear-state hysteresis,
+history recovery, simulated driving and escape on the actual ICC mesh.
+The ICC mesh test reproduced a false-blocked exit with segment-wise hazards;
+it passes with the new per-emitter grouping.
+No live Windows/WoW validation is available in this environment.
 
-LIMITATION
-This patch does not free a Bone Spike or move a vehicle passenger.
-Free/reset the DPS character and start on the ground near Marrowgar.
-The working native helper and DLL are unchanged.
+LIMITS
+50 ms is a requested scan interval, not guaranteed total reaction latency.
+Flames remain estimated from observations and configured history.
+Bridge binaries are unchanged; no CTM. Targeting/attacks remain external.
 
 BUILD OUTPUTS
-ICCNavigator.exe: 838144 bytes; SHA256 2793159937c7df42eff8cca754825115558dc8663cae9ffcec234f4c34c753a3
+ICCNavigator.exe: 856064 bytes; SHA256 68fd054f7760baf90e0e34b6f34de2029c2dd95c3d4d7cb193505b51d23349fe
 ICCInputHost32.exe: 202752 bytes; SHA256 3c2a4ba0af275e5be4770247e3d0fa01a61083c11499f49bc211cbc6c60d5005
 ICCInput32.dll: 372736 bytes; SHA256 0ed4d5e3004cdfb434da19068786416a3811ffddb3a685096fe295fe47827219

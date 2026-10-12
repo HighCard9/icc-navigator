@@ -152,12 +152,12 @@ int main() {
   failed.timeMs = 1300;
   h.add(failed);
   assert(!h.live(1400, f.player));
-  for (int i = 0; i < 150; ++i) {
+  for (int i = 0; i < 500; ++i) {
     auto s = good;
-    s.timeMs = 2000 + i * 200;
+    s.timeMs = 2000 + i * 50;
     h.add(s);
   }
-  assert(h.frames.size() == 100);
+  assert(h.frames.size() == 400);
   auto changedPlayer = good;
   changedPlayer.playerGuid = 456;
   changedPlayer.timeMs = 40000;

@@ -22,6 +22,16 @@ NearbyObject flame(uint64_t guid, float x, float y = 0, float z = 42) {
   return o;
 }
 int main() {
+  // Faster sampling must not inflate inferred emitter speed when samples are
+  // accumulated until the half-yard trail threshold is reached.
+  FlameTrails fast;
+  fast.add(snapshot(1000, {flame(1, 0)}));
+  fast.add(snapshot(1050, {flame(1, .2f)}));
+  fast.add(snapshot(1100, {flame(1, .4f)}));
+  fast.add(snapshot(1150, {flame(1, .6f)}));
+  auto fastLines = fast.visible(1200, 5000);
+  assert(fastLines.size() == 2 && fastLines.back().fromMs == 1000 &&
+         fastLines.back().toMs == 1150);
   FlameTrails t;
   t.add(snapshot(1000, {flame(1, 0)}));
   t.add(snapshot(1500, {flame(1, 5)}));

@@ -1,4 +1,4 @@
-ICC NAVIGATOR 0.7.1 EXPERIMENTAL -- MARROWGAR DPS MOVEMENT
+ICC NAVIGATOR 0.7.2 EXPERIMENTAL -- MARROWGAR DPS MOVEMENT
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
@@ -6,6 +6,16 @@ Keep ICCNavigator.exe, ICCInputHost32.exe, ICCInput32.dll and data/ together.
 Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
 Restart WoW before upgrading this bridge after a previous bridge test.
 CTM is not included or used. Leave CTM disabled in WoW.
+
+REACTION FIXES IN 0.7.2
+Emergency escape takes priority over attack range. Expect ESCAPE in the status
+when a flame reaches you or Marrowgar gets too close during Bone Storm.
+The controller keeps its exit while usable, instead of repeatedly changing turns.
+Active scans are requested every 50 ms; actual delay includes scan completion
+and mouse-turn response. Routine repositioning checks every 200 ms.
+Brief partial scans no longer restart the five-second observation window.
+Same-emitter flame sections are grouped, fixing false barriers at crossing trails.
+The input helper/DLL are unchanged. F8 still stops. New behavior needs a live test.
 
 STARTUP FIXES IN 0.7.1
 A failed DPS start now shows the specific reason in a dialog and the status log.

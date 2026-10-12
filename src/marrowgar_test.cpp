@@ -82,6 +82,100 @@ int main() {
   d.begin(p, 10000);
   p.position.x += 10;
   assert(!d.step(p, 10050, p.position, true).stopReason.empty());
+  // Immediate emergency selection when the storm boss lands exactly on us.
+  ClientState runner;
+  runner.valid = true;
+  runner.health = 100;
+  runner.guid = 3;
+  runner.position = {0, 0, 42};
+  runner.facing = .4f;
+  EscapeController urgent;
+  auto exit = urgent.step(runner, b, empty, walk, 20000);
+  assert(exit.emergency && !exit.holding && exit.points.size() == 2);
+  assert(distance(exit.points.back(), b.position) >= 7);
+  assert(std::abs(RouteFollower::angle(
+             std::atan2(exit.points.back().y, exit.points.back().x) -
+             runner.facing)) < .01f);
+  auto committed = exit.points.back();
+  for (int i = 1; i <= 5; ++i) {
+    b.position.x = (i % 2 ? .3f : -.3f);
+    b.position.y = (i % 2 ? -.3f : .3f);
+    auto stable = urgent.step(runner, b, empty, walk, 20000 + i * 50);
+    assert(stable.emergency &&
+           distance(stable.points.back(), committed) < .01f);
+  }
+  b.position = {0, 0, 42};
+  assert(!stormSegment({-10, 0, 42}, {10, 0, 42}, b));
+  assert(stormSegment({0, 0, 42}, {8, 0, 42}, b));
+  assert(!stormSegment({2, 0, 42}, {-8, 0, 42}, b));
+  // Flame escape does not require the endpoint to stay in attack range.
+  b.position = {10, 0, 42};
+  runner.position = {0, 0, 42};
+  runner.facing = 3.14159265f;
+  Hazards overlapping({{1, 10000, 10000, {0, -20, 42}, {0, 20, 42}},
+                       {2, 10000, 10000, {2, -20, 42}, {2, 20, 42}}},
+                      20000);
+  urgent.reset();
+  exit = urgent.step(runner, b, overlapping, walk, 20000);
+  assert(exit.emergency && !exit.holding && exit.points.back().x < -4.75f);
+  assert(distance(exit.points.back(), b.position) > b.combatReach + 2);
+  assert(overlapping.escapeSegment(runner.position, exit.points.back()));
+  assert(!overlapping.escapeSegment({-10, 0, 42}, {10, 0, 42}));
+  // The first clear frame is held briefly; recovery does not immediately flip.
+  runner.position = exit.points.back();
+  assert(urgent.step(runner, b, overlapping, walk, 20100).holding);
+  assert(!urgent.step(runner, b, overlapping, walk, 20400).emergency);
+  urgent.reset();
+  runner.position = {0, 0, 42};
+  assert(urgent
+             .step(
+                 runner, b, overlapping,
+                 [](Position, Position) { return false; }, 21000)
+             .holding);
+  HistoryGate gate;
+  gate.reset(1000);
+  assert(!gate.ready(5999, true));
+  assert(gate.ready(6000, true));
+  // An intact history survives a transient partial frame (movement itself is
+  // paused).
+  assert(gate.ready(6050, true));
+  assert(gate.ready(6100, true));
+  assert(!gate.ready(6150, false));
+  assert(!gate.ready(11000, true));
+  assert(gate.ready(11150, true));
+  // Drive a stable escape while boss position jitters around the starting
+  // point.
+  runner.position = {0, 0, 42};
+  runner.facing = .4f;
+  b.position = {0, 0, 42};
+  urgent.reset();
+  Driver escapeDriver;
+  escapeDriver.begin(runner, 30000);
+  MouseSteering steering;
+  steering.reset(runner.facing, .006f);
+  bool gotForward = false, recovered = false;
+  for (uint64_t t = 30050; t <= 33500; t += 50) {
+    auto e = urgent.step(runner, b, empty, walk, t);
+    if (!e.emergency) {
+      recovered = true;
+      break;
+    }
+    Position aim =
+        e.holding ? Position{runner.position.x + std::cos(runner.facing),
+                             runner.position.y + std::sin(runner.facing), 42}
+                  : e.points.back();
+    auto move = escapeDriver.step(runner, t, aim, e.holding, true);
+    assert(move.stopReason.empty());
+    int dx = steering.step(runner.facing, move.headingError, move.turn != 0, t);
+    runner.facing =
+        std::fmod(runner.facing + dx * .006f + 6.2831853f, 6.2831853f);
+    if (move.forward) {
+      gotForward = true;
+      runner.position.x += .35f * std::cos(runner.facing);
+      runner.position.y += .35f * std::sin(runner.facing);
+    }
+  }
+  assert(gotForward && recovered);
   // Exercise the real ICC mesh, not just an open-plane predicate.
   Navigation nav;
   std::string navError;
@@ -122,6 +216,18 @@ int main() {
   for (size_t i = 1; i < realStorm.points.size(); ++i)
     assert(realFlames.segmentClear(realStorm.points[i - 1], realStorm.points[i],
                                    true));
+  // Emergency exit from boss overlap on the actual ICC floor.
+  runner.position = b.position;
+  runner.facing = .4f;
+  urgent.reset();
+  auto floorExit = urgent.step(
+      runner, b, realFlames,
+      [&](Position a, Position z) {
+        return nav.walkableSegment(a, z, Navigation::wallMargin);
+      },
+      40000);
+  assert(floorExit.emergency && !floorExit.holding);
+  assert(realFlames.escapeSegment(runner.position, floorExit.points.back()));
   // Exact binary aura layout, both storage modes, corrupt count and races.
   std::map<uint32_t, unsigned char> mem;
   auto put = [&](uint32_t address, uint32_t v) {

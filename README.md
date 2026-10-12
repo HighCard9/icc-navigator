@@ -1,7 +1,17 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.7.1 experimental** fixes startup diagnostics and handling of vehicle/transport-relative positions in the single-character Marrowgar DPS movement test.
+Version **0.7.2 experimental** prioritises emergency escapes from Coldflame and Marrowgar overlap during Bone Storm. The user reports the previous controller mostly works; this update targets slow reactions and unstable close-boss steering.
+
+## Emergency reactions in 0.7.2
+
+- Emergency exit selection runs before attack-position planning on every movement tick. It may move out of attack range to get clear.
+- When Bone Storm brings Marrowgar within 4.5 yards, it picks and keeps a usable exit; directly under his centre it avoids chasing an unstable facing angle. Normal storm routes avoid cutting through his centre.
+- A single emitter's trail sections are treated as one hazard. Overlapping flames already containing the character can be exited without permitting entry into a new flame or re-entry into a trail after leaving it.
+- Active DPS requests scans every 50 ms (previously 200 ms); actual availability depends on scan completion. Routine planning runs about every 200 ms. Map repainting stays at 200 ms.
+- Brief partial scans pause movement without restarting five seconds of observation. Initial startup and genuinely lost history still require the observation window.
+- Escape goals have clearance hysteresis and favour less turning. Emergency turn settling is 80 ms; normal turning remains 180 ms.
+- Faster sampling preserves the actual elapsed time between recorded flame positions, preventing inflated velocity predictions. Diagnostic history now holds up to 400 frames / 20 seconds.
 
 ## Startup fixes in 0.7.1
 
@@ -19,7 +29,7 @@ Attach the DPS client, select ICC, stand within 40 yards of Marrowgar and click 
 - Bone Storm: detect his live aura 69076, choose reachable positions between estimated trails near his combat reach, and face him while holding.
 - Local paths check flames along the route, navmesh boundaries and a forward movement lookahead. Normal-phase planning excludes the frontal area.
 - Avoidance uses at least five seconds of inferred trail history (or your longer selected history), an estimated 4-yard exclusion radius, and a short prediction from observed emitter motion. Displaying less history does not disable avoidance.
-- Missing/stale/incomplete boss or Coldflame data releases W. Recovery waits five seconds to rebuild history. Boss death/combat exit, F8, input faults or stalled movement stop the test.
+- Missing/stale/incomplete boss or Coldflame data releases W. Recovery waits five seconds only when history has been lost. Boss death/combat exit, F8, input faults or stalled movement stop the test.
 - Target Marrowgar and handle abilities yourself or with your existing rotation. This build does not select targets, cast spells, free spikes, coordinate tanks, or move multiple clients.
 
 Read [the two-account test instructions](docs/marrowgar-dps-testing.md). The new controller has compiled and passed synthetic/ICC mesh checks, but still needs live Windows and server testing. The existing input bridge is unchanged.

@@ -18,6 +18,7 @@ inline float pointSegment(Position p, Position a, Position b) {
 }
 struct Hazards {
   std::vector<FlameTrailSegment> lines;
+  std::vector<std::vector<size_t>> groups;
   explicit Hazards(std::vector<FlameTrailSegment> trails, uint64_t now)
       : lines(std::move(trails)) {
     // Short prediction only from recently observed motion, never NPC facing.
@@ -37,32 +38,60 @@ struct Hazards {
                    s.to.y + (s.to.y - s.from.y) * extra / len, s.to.z};
       lines.push_back({s.emitter, now, now, s.to, end});
     }
+    // Continuous sections from one emitter form one hazard, not separate walls.
+    std::unordered_map<uint64_t, size_t> groupIndex;
+    for (size_t i = 0; i < lines.size(); ++i) {
+      auto [it, inserted] = groupIndex.emplace(lines[i].emitter, groups.size());
+      if (inserted)
+        groups.emplace_back();
+      groups[it->second].push_back(i);
+    }
   }
-  bool pointClear(Position p) const {
+  bool pointClear(Position p, float margin = flameMargin) const {
     for (auto &s : lines)
       if (std::abs(p.z - s.from.z) < 3 &&
-          pointSegment(p, s.from, s.to) < flameMargin)
+          pointSegment(p, s.from, s.to) < margin)
         return false;
     return true;
   }
-  bool segmentClear(Position a, Position b, bool escape = false) const {
-    // 0.25 yd sampling with extra half-sample padding bounds missed crossings.
+  float groupDistance(Position p, const std::vector<size_t> &group) const {
+    float best = 1e9f;
+    for (auto i : group) {
+      auto &s = lines[i];
+      if (std::abs(p.z - s.from.z) < 3)
+        best = std::min(best, pointSegment(p, s.from, s.to));
+    }
+    return best;
+  }
+  // An emergency may leave overlapping flames that already contain the player.
+  // It may not enter a new emitter's trail, or re-enter a trail after leaving
+  // it.
+  bool escapeSegment(Position a, Position b) const {
     int count = std::max(1, int(std::ceil(distance(a, b) / .25f)));
-    for (auto &s : lines) {
-      if (std::abs(a.z - s.from.z) >= 3)
-        continue;
-      if (std::max(a.x, b.x) + 4.2f < std::min(s.from.x, s.to.x) ||
-          std::min(a.x, b.x) - 4.2f > std::max(s.from.x, s.to.x) ||
-          std::max(a.y, b.y) + 4.2f < std::min(s.from.y, s.to.y) ||
-          std::min(a.y, b.y) - 4.2f > std::max(s.from.y, s.to.y))
-        continue;
-      float previous = pointSegment(a, s.from, s.to);
+    for (auto &g : groups) {
+      bool inside = groupDistance(a, g) < 4.125f;
+      for (int i = 1; i <= count; ++i) {
+        float t = float(i) / count;
+        Position p{a.x + t * (b.x - a.x), a.y + t * (b.y - a.y),
+                   a.z + t * (b.z - a.z)};
+        bool next = groupDistance(p, g) < 4.125f;
+        if (next && !inside)
+          return false;
+        inside = next;
+      }
+    }
+    return true;
+  }
+  bool segmentClear(Position a, Position b, bool escape = false) const {
+    int count = std::max(1, int(std::ceil(distance(a, b) / .25f)));
+    for (auto &g : groups) {
+      float previous = groupDistance(a, g), initial = previous;
       bool leaving = escape && previous < 4.125f;
       for (int i = 1; i <= count; ++i) {
         float t = float(i) / count;
         Position p{a.x + t * (b.x - a.x), a.y + t * (b.y - a.y),
                    a.z + t * (b.z - a.z)};
-        float d = pointSegment(p, s.from, s.to);
+        float d = groupDistance(p, g);
         if (leaving) {
           if (d + .01f < previous)
             return false;
@@ -70,7 +99,7 @@ struct Hazards {
           return false;
         previous = d;
       }
-      if (leaving && previous <= pointSegment(a, s.from, s.to) + .05f)
+      if (leaving && previous <= initial + .05f)
         return false;
     }
     return true;
@@ -110,8 +139,110 @@ inline std::string observationError(const NearbySnapshot *scan,
 using Walkable = std::function<bool(Position, Position)>;
 struct Plan {
   std::vector<Position> points;
-  bool holding = false;
+  bool holding = false, emergency = false;
   std::string status;
+};
+// Storm movement cannot cut through the boss centre. If he lands on the
+// player, an outward segment is permitted even though it starts inside.
+inline bool stormSegment(Position a, Position z, const NearbyObject &b) {
+  if (!b.boneStorm)
+    return true;
+  // Directly under him, an "away" bearing flips with tiny server updates.
+  // Commit to the validated exit direction until we are clear of his centre.
+  if (distance(a, b.position) < 2.f)
+    return true;
+  return pointSegment(b.position, a, z) + .05f >=
+         std::min(4.5f, distance(a, b.position));
+}
+class HistoryGate {
+  uint64_t until = 0;
+
+public:
+  void reset(uint64_t now) { until = now + 5000; }
+  bool ready(uint64_t now, bool historyIntact) {
+    if (!historyIntact)
+      reset(now);
+    return now >= until;
+  }
+};
+class EscapeController {
+  bool active_ = false, goalValid_ = false;
+  uint64_t clearSince_ = 0;
+  Position goal_{};
+
+public:
+  void reset() {
+    active_ = goalValid_ = false;
+    clearSince_ = 0;
+  }
+  bool active() const { return active_; }
+  Plan step(const ClientState &p, const NearbyObject &b, const Hazards &h,
+            const Walkable &walk, uint64_t now) {
+    Plan result;
+    bool flame = !h.pointClear(p.position, 4.25f);
+    bool close = b.boneStorm && distance(p.position, b.position) < 4.5f;
+    if (!active_ && !flame && !close)
+      return result;
+    active_ = true;
+    result.emergency = true;
+    bool clear = h.pointClear(p.position, 4.75f) &&
+                 (!b.boneStorm || distance(p.position, b.position) >= 7.f);
+    if (clear) {
+      if (!clearSince_)
+        clearSince_ = now;
+      if (now - clearSince_ >= 250) {
+        reset();
+        return {};
+      }
+      result.holding = true;
+      result.points = {p.position};
+      result.status = "Escape clear: holding briefly to avoid oscillation.";
+      return result;
+    }
+    clearSince_ = 0;
+    auto usable = [&](Position q) {
+      return h.pointClear(q, 4.75f) &&
+             (!b.boneStorm || distance(q, b.position) >= 7.f) &&
+             stormSegment(p.position, q, b) && h.escapeSegment(p.position, q) &&
+             walk(p.position, q);
+    };
+    // Keep a chosen exit while it stays usable; tiny boss/scan changes must not
+    // flip the desired turn direction every frame.
+    if (!goalValid_ || distance(p.position, goal_) < .7f || !usable(goal_)) {
+      goalValid_ = false;
+      float best = 1e9f;
+      auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+      for (float radius : {2.f, 4.f, 6.f, 8.f, 10.f, 12.f, 16.f}) {
+        for (int i = 0; i < 32; ++i) {
+          float angle = p.facing + i * (6.28318530718f / 32);
+          Position q{p.position.x + radius * std::cos(angle),
+                     p.position.y + radius * std::sin(angle), p.position.z};
+          float turn = std::abs(RouteFollower::angle(angle - p.facing));
+          // Approximate time to clear: avoid choosing a slightly shorter exit
+          // that first needs a 180-degree mouse turn.
+          float score = radius / 7.f + turn * .7f;
+          if (score < best && usable(q)) {
+            best = score;
+            goal_ = q;
+            goalValid_ = true;
+          }
+        }
+        if (std::chrono::steady_clock::now() > deadline)
+          break;
+      }
+    }
+    if (goalValid_) {
+      result.points = {p.position, goal_};
+      result.status = flame
+                          ? "ESCAPE: leaving estimated Coldflame."
+                          : "ESCAPE: Marrowgar is too close during Bone Storm.";
+    } else {
+      result.holding = true;
+      result.status = "ESCAPE blocked: no clear exit through the mesh/flames.";
+    }
+    return result;
+  }
 };
 inline bool goodPosition(Position p, const NearbyObject &b,
                          bool holding = false) {
@@ -189,7 +320,7 @@ inline Plan plan(Position player, const NearbyObject &b, const Hazards &hazards,
         auto q = pos(j);
         float next = cost + distance(p, q);
         if (next >= costs[j] || !hazards.pointClear(q) ||
-            !hazards.segmentClear(p, q, i == root))
+            !hazards.segmentClear(p, q, i == root) || !stormSegment(p, q, b))
           continue;
         // Do not route through the normal-phase frontal cleave area.
         if (!b.boneStorm) {
@@ -232,7 +363,8 @@ inline Plan plan(Position player, const NearbyObject &b, const Hazards &hazards,
     size_t next = i + 1;
     for (size_t j = i + 2; j < result.points.size(); ++j) {
       if (!hazards.segmentClear(result.points[i], result.points[j], i == 0) ||
-          !walk(result.points[i], result.points[j]))
+          !walk(result.points[i], result.points[j]) ||
+          !stormSegment(result.points[i], result.points[j], b))
         break;
       // Keep normal-phase grid edges to preserve the frontal exclusion.
       if (!b.boneStorm)
@@ -263,7 +395,7 @@ public:
     forward = false;
   }
   MotionDecision step(const ClientState &s, uint64_t now, Position target,
-                      bool hold) {
+                      bool hold, bool emergency = false) {
     MotionDecision d;
     auto fail = [&](const char *r) {
       d.stopReason = r;
@@ -293,7 +425,7 @@ public:
     float error = std::abs(d.headingError);
     if (forward && (hold || error > .18f)) {
       forward = false;
-      settleUntil = now + 180;
+      settleUntil = now + (emergency ? 80 : 180);
     }
     if (!hold && !forward && now >= settleUntil && error < .065f)
       forward = true;

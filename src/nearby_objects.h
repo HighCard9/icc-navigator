@@ -221,7 +221,7 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
   return s;
 }
 
-// One selected client only, at most 20 seconds / 100 frames. No stale live
+// One selected client only, at most 20 seconds / 400 frames. No stale live
 // marks.
 struct NearbyHistory {
   std::deque<NearbySnapshot> frames;
@@ -238,7 +238,7 @@ struct NearbyHistory {
       clear();
     guid = s.playerGuid;
     frames.push_back(s);
-    while (frames.size() > 100 ||
+    while (frames.size() > 400 ||
            (!frames.empty() && s.timeMs - frames.front().timeMs > 20000))
       frames.pop_front();
   }
