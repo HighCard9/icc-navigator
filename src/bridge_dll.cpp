@@ -3,6 +3,7 @@
 #include "bridge_protocol.h"
 #include "bridge_safety.h"
 #include "harvest_bridge.h"
+#include "client_hash.h"
 #include <cstring>
 #include <atomic>
 #include <cmath>
@@ -149,9 +150,35 @@ bool pointerOk(uint32_t p) {
   return p >= 0x10000 && p < 0xffff0000 && (p & 3) == 0;
 }
 // Object-manager walk uses the same 12340 offsets Navigator already reads.
-// The interact call itself stays disabled until its prologue is re-read from
-// the inspected wow.exe. This environment did not contain that binary.
-bool interactCallVerified() { return false; }
+// The interact call runs only when the live prologues match the bytes read
+// from the owner's Wow.exe.
+bool interactCallVerified() {
+  uint8_t rightClick[sizeof(kOnRightClickPrologue)];
+  uint8_t objectPtr[sizeof(kObjectPtrPrologue)];
+  return readable(0x711140, rightClick, sizeof(rightClick)) &&
+         readable(0x4d4db0, objectPtr, sizeof(objectPtr)) &&
+         prologueMatches(rightClick, kOnRightClickPrologue,
+                         sizeof(kOnRightClickPrologue)) &&
+         prologueMatches(objectPtr, kObjectPtrPrologue, sizeof(kObjectPtrPrologue));
+}
+bool callGameObjectRightClick(uint64_t guid) {
+  if (GetCurrentThreadId() != inputThread)
+    return false;
+  using ObjectPtr = void *(__cdecl *)(uint64_t, int);
+  using OnRightClick = void(__thiscall *)(void *);
+  // 0x20 is TYPEMASK_GAMEOBJECT. The 12340 lookup is cdecl(guid, typemask).
+  void *object = reinterpret_cast<ObjectPtr>(0x4d4db0)(guid, 0x20);
+  if (!object)
+    return false;
+  uint32_t type = 0;
+  uint64_t objectGuid = 0;
+  if (!readable(reinterpret_cast<uintptr_t>(object) + 0x14, &type, 4) ||
+      !readable(reinterpret_cast<uintptr_t>(object) + 0x30, &objectGuid, 8) ||
+      type != 5 || objectGuid != guid)
+    return false;
+  reinterpret_cast<OnRightClick>(0x711140)(object);
+  return true;
+}
 int harvestObject(uint64_t guid) {
   uint32_t connection = 0, manager = 0, current = 0;
   if (!readable(0xc79ce0, &connection, 4) || !pointerOk(connection) ||
@@ -204,8 +231,8 @@ int harvestObject(uint64_t guid) {
       if (checked != HarvestOk)
         return checked;
       if (!interactCallVerified())
-        return HarvestUnverified;
-      return HarvestFailed;
+        return HarvestPrologueMismatch;
+      return callGameObjectRightClick(guid) ? HarvestOk : HarvestFailed;
     }
     current = next;
   }

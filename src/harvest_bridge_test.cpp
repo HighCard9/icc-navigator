@@ -1,5 +1,7 @@
 #include "harvest_bridge.h"
+#include "client_hash.h"
 #include <cassert>
+#include <cstring>
 #include <iostream>
 
 int main() {
@@ -38,6 +40,22 @@ int main() {
 
   auto failed = chooseHarvestMethod(true, true, HarvestFailed, false, false);
   assert(failed.usedRightClick && failed.fallback);
+
+  auto mismatch =
+      chooseHarvestMethod(true, true, HarvestPrologueMismatch, false, false);
+  assert(mismatch.usedRightClick && mismatch.fallback);
+  assert(mismatch.result.find("prologue") != std::string::npos);
+
+  assert(clientHashAllowed(kAllowedClientHashes[0]));
+  assert(clientHashAllowed(kAllowedClientHashes[1]));
+  uint8_t other[32]{};
+  assert(!clientHashAllowed(other));
+  assert(prologueMatches(kOnRightClickPrologue, kOnRightClickPrologue,
+                         sizeof(kOnRightClickPrologue)));
+  uint8_t bad[sizeof(kObjectPtrPrologue)];
+  std::memcpy(bad, kObjectPtrPrologue, sizeof(bad));
+  bad[0] ^= 0xff;
+  assert(!prologueMatches(bad, kObjectPtrPrologue, sizeof(bad)));
 
   std::cout << "PASS: harvest GUID validation, DLL command results, and "
                "right-click fallback\n";

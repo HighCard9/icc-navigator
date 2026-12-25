@@ -11,7 +11,8 @@ enum HarvestDllResult {
   HarvestWrongType = 3,
   HarvestOutOfRange = 4,
   HarvestUnverified = 5,
-  HarvestFailed = 6
+  HarvestFailed = 6,
+  HarvestPrologueMismatch = 7
 };
 
 inline const char *harvestDllResultName(int result) {
@@ -28,6 +29,8 @@ inline const char *harvestDllResultName(int result) {
     return "interact call not verified on this client";
   case HarvestFailed:
     return "interact call failed";
+  case HarvestPrologueMismatch:
+    return "live prologue did not match";
   default:
     return "idle";
   }

@@ -1,4 +1,5 @@
 #include "bridge_protocol.h"
+#include "client_hash.h"
 #include <wincrypt.h>
 #include <string>
 
@@ -27,13 +28,9 @@ bool verifyClient(HANDLE process) {
       break;
     ok = CryptHashData(hash, buffer, count, 0) != FALSE;
   }
-  const BYTE expected[] = {0x60, 0x72, 0x54, 0x84, 0x51, 0xb2, 0x47, 0x36,
-                           0x88, 0xe6, 0x6a, 0x3c, 0x55, 0x3b, 0xd7, 0xce,
-                           0x80, 0xf3, 0xf3, 0x1f, 0xa9, 0x51, 0x79, 0x4a,
-                           0x63, 0x37, 0x12, 0xd8, 0xf0, 0x54, 0xe6, 0xb1};
   DWORD bytes = sizeof(digest);
   ok = ok && CryptGetHashParam(hash, HP_HASHVAL, digest, &bytes, 0) &&
-       bytes == sizeof(digest) && !memcmp(digest, expected, sizeof(digest));
+       bytes == sizeof(digest) && clientHashAllowed(digest);
   if (hash)
     CryptDestroyHash(hash);
   if (provider)

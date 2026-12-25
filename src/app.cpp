@@ -279,7 +279,10 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     dllHarvestAt = now;
     moveDiag.event(now, "harvest",
                    std::string("method dll guid ") + std::to_string(guid) +
-                       " result " + harvestDllResultName(dllHarvestResult));
+                       " result " + harvestDllResultName(dllHarvestResult) +
+                       (dllHarvestResult == HarvestOk
+                            ? " path dll"
+                            : " path right_click fallback"));
     if (dllHarvestResult == HarvestOk)
       return;
   }
@@ -311,12 +314,18 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
                       clicked ? L"right_click" : L"right_click_failed");
     moveDiag.event(now, "harvest",
                    std::string("method right_click guid ") +
-                       std::to_string(guid) + " result " + choice.result);
+                       std::to_string(guid) + " path right_click reason " +
+                       choice.result);
     return;
   }
   recordGatherClick(now, camera, false, sx, sy, cmd.interactAttempt,
                     camera.valid ? L"projection_failed"
                                  : L"camera_failed_interact_fallback");
+  moveDiag.event(now, "harvest",
+                 std::string("method right_click guid ") + std::to_string(guid) +
+                     " path right_click reason " + choice.result +
+                     (camera.valid ? " projection failed"
+                                   : " camera failed"));
   if (!camera.valid)
     pulseInteract();
 }
