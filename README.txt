@@ -22,7 +22,8 @@ onto walkable ground after loading destination and corridor tiles. F8 stops.
 ICC NAVIGATOR 0.10.0 EXPERIMENTAL -- OUTDOOR GATHERING
 Load the Hillsbrad loop or draw a closed patrol on maps 0/1/530/571.
 Start gathering to scan herb/ore GameObjects, walk with W + right-mouse,
-and interact with the configured keybind. No Click-to-Move. F8 stops.
+project the node through the live camera, and right-click it. The interact
+key is only a fallback if the camera read fails. No Click-to-Move. F8 stops.
 
 ICC NAVIGATOR 0.9.0 EXPERIMENTAL -- OUTDOOR CONTINENT NAVIGATION
 Select maps 0, 1, 530, 571 or 631. Click the map to place a destination and

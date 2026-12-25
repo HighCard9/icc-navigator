@@ -1,3 +1,24 @@
+ICC Navigator 0.12.1 -- camera-projected harvest right-click
+
+CHANGES
+Outdoor gathering reads the live 12340 CGCamera, projects the herb/ore node
+into client pixels, and right-clicks that point. The interact key is used only
+when the camera read fails. Diagnostics export the last camera pose, FOV, and
+projected click.
+
+VERIFICATION
+Linux `bash check-linux.sh` passed, including worldToScreen centre/left/right/
+up/down signs, behind-camera and out-of-bounds rejection, harvest spiral
+offsets, and CGCamera memory validation.
+Windows x64 GUI, extractor, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW test is available here.
+
+BUILD OUTPUTS (gather click)
+ICCNavigator.exe: 1110016 bytes; SHA256 0d4694adf677c7257aac8ab4ae06f3d84e72888bdf3df4b858fc3d0a9ea0c2f6
+ICCInputHost32.exe: 202752 bytes; SHA256 a34da82d829345e21f0a20f389605af2265ef5e9433baaec7b7fd2ef505cbca2
+ICCInput32.dll: 373760 bytes; SHA256 8fedb6ab330f0befde8f424dbae464c5cd2800d0e0c6316773a250283f57023d
+ExtractWowMaps.exe: 752128 bytes; SHA256 6abac44a278f3947a580e6db84c4c8b2d5781c1db034a054e6e56b4ab5e765ef
+
 ICC Navigator 0.12.1 -- outdoor WASD reliability, unstick, multi-instance F8
 
 CHANGES

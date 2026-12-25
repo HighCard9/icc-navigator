@@ -56,6 +56,7 @@ struct GatherCommand {
   bool moving = false, faceNode = false, interact = false, arrivedHold = false;
   Position goal{};
   Position face{};
+  int interactAttempt = 0;
   std::string status;
   std::string stopReason;
 };
@@ -367,7 +368,8 @@ public:
           cmd.interact = true;
           interactAt_ = now;
           ++interactTries_;
-          cmd.status = "Retrying interact keybind.";
+          cmd.interactAttempt = interactTries_ - 1;
+          cmd.status = "Retrying harvest click.";
         } else {
           skipped_.insert(targetGuid_);
           targetGuid_ = 0;
@@ -384,7 +386,8 @@ public:
           cmd.interact = true;
           interactAt_ = now;
           ++interactTries_;
-          cmd.status = "Pressing the interact keybind.";
+          cmd.interactAttempt = interactTries_ - 1;
+          cmd.status = "Right-clicking the projected node.";
         } else {
           cmd.status = "Facing the node.";
         }
@@ -398,6 +401,7 @@ public:
         if (vein && present && taps_ < 4) {
           cmd.interact = true;
           interactAt_ = now;
+          cmd.interactAttempt = interactTries_;
           cmd.status = "Mining vein still present; tapping again.";
         } else {
           skipped_.insert(targetGuid_);

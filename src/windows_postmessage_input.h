@@ -1,6 +1,7 @@
 #pragma once
 #include "postmessage_keys.h"
 #include "windows_client.h"
+#include "windows_right_click.h"
 #include <string>
 
 // Unfocused keyboard driver. Posts WM_KEYDOWN/WM_KEYUP to the selected WoW
@@ -218,6 +219,24 @@ public:
     ReleaseSRWLockExclusive(&lock_);
     if (wake_)
       SetEvent(wake_);
+  }
+  bool pulseRightClick(int clientX, int clientY) {
+    HWND window = nullptr;
+    AcquireSRWLockExclusive(&lock_);
+    if (enabled_ && sameTarget()) {
+      window = window_;
+      heartbeat_ = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&lock_);
+    if (!window)
+      return false;
+    return postBackgroundRightClick(window, clientX, clientY);
+  }
+  HWND window() {
+    AcquireSRWLockShared(&lock_);
+    HWND h = window_;
+    ReleaseSRWLockShared(&lock_);
+    return h;
   }
   void pulseJump() {
     AcquireSRWLockExclusive(&lock_);

@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <initializer_list>
+#include "windows_right_click.h"
 
 // Only foreground W + right-mouse input. A worker releases owned inputs if the
 // UI stops supplying commands, the selected window loses focus, or F8 is
@@ -10,10 +11,12 @@ class ForegroundInput {
   HANDLE wake_ = nullptr, thread_ = nullptr;
   bool shuttingDown_ = false, enabled_ = false;
   DWORD pid_ = 0;
+  HWND window_ = nullptr;
   ULONGLONG heartbeat_ = 0;
   unsigned desired_ = 0, held_ = 0;
   int pendingMouse_ = 0;
   int interactVk_ = 'G', interactPhase_ = 0, jumpPhase_ = 0;
+  int clickPhase_ = 0, clickX_ = 0, clickY_ = 0;
   int fault_ = 0;
   static DWORD WINAPI workerEntry(void *p) {
     static_cast<ForegroundInput *>(p)->worker();
@@ -95,6 +98,23 @@ class ForegroundInput {
         }
       }
       pendingMouse_ = 0;
+      if (enabled_ && clickPhase_ == 1) {
+        const bool resumeRight = (desired_ & 2) != 0;
+        if (held_ & 2) {
+          if (key(2, false))
+            held_ &= ~2;
+        }
+        HWND window = window_;
+        int x = clickX_, y = clickY_;
+        ReleaseSRWLockExclusive(&lock_);
+        sendForegroundRightClick(window, x, y);
+        AcquireSRWLockExclusive(&lock_);
+        if (enabled_ && resumeRight && !(held_ & 2)) {
+          if (key(2, true))
+            held_ |= 2;
+        }
+        clickPhase_ = 0;
+      }
       if (enabled_ && interactPhase_ == 1) {
         INPUT input{};
         input.type = INPUT_KEYBOARD;
@@ -172,10 +192,11 @@ public:
     bool ready = held_ == 0;
     if (ready) {
       pid_ = pid;
+      window_ = window;
       fault_ = 0;
       desired_ = 2; // Hold right mouse before enabling forward movement.
       pendingMouse_ = 0;
-      interactPhase_ = jumpPhase_ = 0;
+      interactPhase_ = jumpPhase_ = clickPhase_ = 0;
       heartbeat_ = GetTickCount64();
       enabled_ = true;
     }
@@ -204,6 +225,27 @@ public:
     if (wake_)
       SetEvent(wake_);
   }
+  bool pulseRightClick(int clientX, int clientY) {
+    AcquireSRWLockExclusive(&lock_);
+    bool queued = false;
+    if (enabled_ && clickPhase_ == 0 && window_) {
+      clickX_ = clientX;
+      clickY_ = clientY;
+      clickPhase_ = 1;
+      queued = true;
+    }
+    heartbeat_ = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock_);
+    if (wake_)
+      SetEvent(wake_);
+    return queued;
+  }
+  HWND window() {
+    AcquireSRWLockShared(&lock_);
+    HWND h = window_;
+    ReleaseSRWLockShared(&lock_);
+    return h;
+  }
   void pulseJump() {
     AcquireSRWLockExclusive(&lock_);
     if (enabled_ && jumpPhase_ == 0)
@@ -224,6 +266,7 @@ public:
     enabled_ = false;
     desired_ = 0;
     pendingMouse_ = 0;
+    clickPhase_ = 0;
     if (interactPhase_) {
       INPUT input{};
       input.type = INPUT_KEYBOARD;
