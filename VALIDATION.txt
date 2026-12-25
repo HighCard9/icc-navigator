@@ -15,6 +15,12 @@ F8 fallback, jump-then-detour, lookahead and off-mesh grace tests, plus the
 Windows x64 GUI, extractor, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
 No live Windows/WoW test is available here.
 
+BUILD OUTPUTS (0.12.1)
+ICCNavigator.exe: 1100288 bytes; SHA256 0a0296c5f088a4d717f9c969f362f8ec62a202adb195d98d8a754d2d2dedfd02
+ICCInputHost32.exe: 202752 bytes; SHA256 e90a98987bfd0856446ad450b7c37e4535cabee5f839084bde9b0e14852a5a5d
+ICCInput32.dll: 373760 bytes; SHA256 af51c780730539698be549f899c2dfca88de26e5088de8a62226ad56b390966e
+ExtractWowMaps.exe: 752128 bytes; SHA256 1cf2342123ac4e99799b12ff6b9a80bec449aeab54e4ee5d984c2bd09a3eedd8
+
 ICC Navigator 0.12.0 -- WoW world and zone map artwork
 
 CHANGES
