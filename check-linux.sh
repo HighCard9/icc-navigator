@@ -41,3 +41,5 @@ fi
 
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/camera_test.cpp -o .checks/camera_test
 .checks/camera_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/gather_test.cpp -o .checks/gather_test
+.checks/gather_test

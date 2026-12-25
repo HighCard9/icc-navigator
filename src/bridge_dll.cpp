@@ -11,7 +11,9 @@ HANDLE mapping, ownerProcess;
 HWND targetWindow;
 UINT_PTR timer;
 DWORD inputThread, stopAt;
-std::atomic<bool> downW, downRight;
+std::atomic<bool> downW, downRight, downInteract;
+int interactVk = 'G';
+LONG lastInteractPulse = 0;
 bool releasing;
 LONG lastMouse;
 POINT cursor, center;
@@ -42,8 +44,10 @@ HWND WINAPI virtualCapture(HWND) { return targetWindow; }
 BOOL WINAPI virtualRelease() { return TRUE; }
 HCURSOR WINAPI virtualSetShape(HCURSOR) { return nullptr; }
 SHORT WINAPI virtualKey(int vk) {
-  return (vk == 'W' && downW) || (vk == VK_RBUTTON && downRight) ? SHORT(0x8000)
-                                                                 : 0;
+  return (vk == 'W' && downW) || (vk == VK_RBUTTON && downRight) ||
+                 (vk == interactVk && downInteract)
+             ? SHORT(0x8000)
+             : 0;
 }
 Replacement slots[] = {
     {0x9df5d8, reinterpret_cast<void *>(virtualGetCursor)},
@@ -178,11 +182,14 @@ void pulse() {
   if (releasing) {
     if (downW && enqueue(8, 'W', 1, 0))
       downW = false;
+    if (downInteract && enqueue(8, interactVk, 1, 0))
+      downInteract = false;
     if (downRight && enqueue(13, 4, center.x, center.y))
       downRight = false;
     InterlockedExchange(
         &ipc->releases,
-        !bridgeReleased(downW, downRight, bridgeRead(ipc->controlBits),
+        !bridgeReleased(downW || downInteract, downRight,
+                        bridgeRead(ipc->controlBits),
                         bridgeRead(ipc->mouseMode), value(0xb41834),
                         value(0xd41400), value(0xd41404)));
     // Wait for game-side consumption, not merely for queue insertion.
@@ -223,6 +230,25 @@ void pulse() {
       return;
     }
     downW = forward;
+  }
+  const LONG pulse = bridgeRead(ipc->interactPulse);
+  const int vk = int(bridgeRead(ipc->interactVk));
+  if (vk > 0 && vk < 256)
+    interactVk = vk;
+  if (downInteract) {
+    if (!enqueue(8, interactVk, 1, 0)) {
+      requestStop(4);
+      return;
+    }
+    downInteract = false;
+    InterlockedExchange(&ipc->interactApplied, pulse);
+  } else if (pulse != lastInteractPulse) {
+    if (!enqueue(7, interactVk, 1, 0)) {
+      requestStop(4);
+      return;
+    }
+    downInteract = true;
+    lastInteractPulse = pulse;
   }
   InterlockedExchange(&ipc->status, 2);
 }
@@ -273,8 +299,9 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   center = {rect.right / 2, rect.bottom / 2};
   cursor = center;
   ClientToScreen(window, &cursor);
-  downW = downRight = releasing = false;
-  lastMouse = 0;
+  downW = downRight = downInteract = releasing = false;
+  lastMouse = lastInteractPulse = 0;
+  interactVk = 'G';
   for (auto &slot : slots)
     if (!exchange(slot, true)) {
       InterlockedExchange(&ipc->fault, 4);

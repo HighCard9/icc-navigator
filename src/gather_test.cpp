@@ -1,0 +1,302 @@
+#include "client_state.h"
+#include "gather.h"
+#include "gather_nodes.h"
+#include "nearby_objects.h"
+#include "patrol_loop.h"
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <string>
+
+static Position at(float x, float y, float z = 10) { return {x, y, z}; }
+
+static NearbyObject herb(uint64_t guid, uint32_t entry, Position p) {
+  NearbyObject o;
+  o.guid = guid;
+  o.type = 5;
+  o.entry = entry;
+  o.position = p;
+  o.positioned = true;
+  o.goType = 3;
+  o.goState = 1;
+  return o;
+}
+
+int main() {
+  assert(isHerbEntry(1618) && isHerbEntry(190176) && isHerbEntry(190171) &&
+         isHerbEntry(190172));
+  assert(isVeinEntry(1731) && isVeinEntry(191133) && isVeinEntry(189980));
+  assert(!isHerbEntry(1731) && !isVeinEntry(1618) && !isHerbEntry(1));
+  assert(professionAllows(GatherProfession::Herbalism, NodeKind::Herb));
+  assert(!professionAllows(GatherProfession::Herbalism, NodeKind::Vein));
+  assert(professionAllows(GatherProfession::Mining, NodeKind::Vein));
+  assert(!professionAllows(GatherProfession::Mining, NodeKind::Herb));
+  assert(professionAllows(GatherProfession::Both, NodeKind::Herb));
+  assert(professionAllows(GatherProfession::Both, NodeKind::Vein));
+  assert(std::string(lookupGatherNode(1618).name) == "Peacebloom");
+  assert(std::string(lookupGatherNode(191133).name) == "Titanium Vein");
+  assert(isHarvestSpell(2366) && isHarvestSpell(50310) && !isHarvestSpell(133));
+
+  GameObjectView node;
+  node.type = 5;
+  node.guid = 9;
+  node.entry = 1618;
+  node.goType = 3;
+  node.state = 1;
+  node.positioned = true;
+  node.position = at(0, 0);
+  assert(gameObjectHarvestable(node, GatherProfession::Herbalism));
+  assert(!gameObjectHarvestable(node, GatherProfession::Mining));
+  node.goType = 5;
+  assert(!gameObjectHarvestable(node, GatherProfession::Both));
+  node.goType = 3;
+  node.state = 0;
+  assert(!gameObjectHarvestable(node, GatherProfession::Both));
+  node.state = 1;
+  node.flags = goFlagNotSelectable;
+  assert(!gameObjectHarvestable(node, GatherProfession::Both));
+  node.flags = 0;
+  node.transportGuid = 7;
+  assert(!gameObjectHarvestable(node, GatherProfession::Both));
+
+  NearbySnapshot scan;
+  scan.valid = true;
+  scan.objects = {herb(1, 1618, at(4, 0)), herb(2, 1731, at(6, 0)),
+                  herb(3, 68, at(2, 0))};
+  scan.objects[2].goType = 3;
+  auto herbs = collectHarvestNodes(scan, GatherProfession::Herbalism);
+  auto veins = collectHarvestNodes(scan, GatherProfession::Mining);
+  auto both = collectHarvestNodes(scan, GatherProfession::Both);
+  assert(herbs.size() == 1 && herbs[0].entry == 1618);
+  assert(veins.size() == 1 && veins[0].entry == 1731);
+  assert(both.size() == 2);
+
+  PatrolLoop loop;
+  loop.setPoints({at(0, 0), at(40, 0), at(40, 40), at(0, 40)});
+  assert(loop.closed());
+  assert(std::abs(loop.length() - 160.f) < 0.01f);
+  auto onLoop = loop.project(at(20, 0));
+  assert(onLoop.valid && onLoop.dPerp < 0.01f && std::abs(onLoop.s - 20.f) < 0.2f);
+  auto off = loop.project(at(20, -10));
+  assert(off.valid && std::abs(off.dPerp - 10.f) < 0.2f);
+  auto always = [](Position, Position) { return true; };
+  auto rejoin = planForwardRejoin(loop, at(20, -10), 20.f, always);
+  assert(rejoin.valid);
+  assert(loop.forwardDelta(rejoin.sNow, rejoin.sRejoin) >= rejoinMin - 0.1f);
+  assert(loop.forwardDelta(20.f, rejoin.sRejoin) + 0.1f >=
+         loop.forwardDelta(20.f, rejoin.sNow));
+  // Wrap-around: player near the closing corner should rejoin onto the first
+  // edge rather than walking backward.
+  auto wrap = planForwardRejoin(loop, at(2, 38), 150.f, always);
+  assert(wrap.valid);
+  assert(loop.forwardDelta(150.f, wrap.sRejoin) < 80.f);
+  int calls = 0;
+  auto sometimes = [&](Position, Position goal) {
+    ++calls;
+    return goal.y > 5.f;
+  };
+  auto stepped = planForwardRejoin(loop, at(10, -12), 10.f, sometimes);
+  assert(stepped.valid && stepped.steps >= 1);
+  auto never = [](Position, Position) { return false; };
+  auto failed = planForwardRejoin(loop, at(10, -12), 10.f, never);
+  assert(!failed.valid);
+
+  Position approach;
+  auto pick = [](Position guess, Position &hit) {
+    hit = guess;
+    return true;
+  };
+  assert(planApproachPoint(at(0, 0), at(10, 0), pick, approach));
+  float d = gatherHorizontal(approach, at(10, 0));
+  assert(d >= 3.4f && d <= 4.6f);
+
+  GatherController gather;
+  gather.setLoop(loop);
+  gather.setProfession(GatherProfession::Both);
+  ClientState player;
+  player.valid = true;
+  player.health = 100;
+  player.guid = 1;
+  player.position = at(0, 0);
+  player.facing = 0;
+  player.gatherValid = true;
+  player.lootReadable = true;
+  GatherObservation obs{player, scan};
+  auto route = [](Position a, Position b) {
+    RouteResult r;
+    r.complete = true;
+    r.distance = gatherHorizontal(a, b);
+    r.points = {a, b};
+    return r;
+  };
+  assert(gather.start(0, player.position));
+  auto tick = gather.step(obs, 50, route, pick);
+  assert(tick.phase == GatherPhase::GoToNode ||
+         tick.phase == GatherPhase::Harvest ||
+         tick.phase == GatherPhase::Patrol);
+  if (gather.phase() == GatherPhase::GoToNode) {
+    player.position = approach;
+    obs.player = player;
+    tick = gather.step(obs, 150, route, pick);
+  }
+  assert(gather.phase() == GatherPhase::Harvest);
+  player.facing = std::atan2(0.f - player.position.y, 4.f - player.position.x);
+  obs.player = player;
+  tick = gather.step(obs, 250, route, pick);
+  assert(tick.faceNode);
+  player.castingSpellId = 2366;
+  obs.player = player;
+  tick = gather.step(obs, 300, route, pick);
+  assert(!tick.interact);
+  player.castingSpellId = 0;
+  player.lootOpen = true;
+  obs.player = player;
+  tick = gather.step(obs, 350, route, pick);
+  player.lootOpen = false;
+  obs.player = player;
+  scan.objects.clear();
+  obs.scan = scan;
+  tick = gather.step(obs, 400, route, pick);
+  assert(gather.phase() == GatherPhase::Rejoin ||
+         gather.phase() == GatherPhase::Patrol);
+
+  // Multi-tap mining: vein remains usable after each harvest, up to 4 taps.
+  GatherController mine;
+  mine.setLoop(loop);
+  mine.setProfession(GatherProfession::Mining);
+  NearbySnapshot veinscan;
+  veinscan.valid = true;
+  veinscan.objects = {herb(11, 1731, at(8, 0))};
+  player.position = at(0, 0);
+  player.facing = 0;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, veinscan};
+  assert(mine.start(0, player.position));
+  mine.step(obs, 10, route, pick);
+  Position mineApproach;
+  assert(planApproachPoint(player.position, at(8, 0), pick, mineApproach));
+  if (mine.phase() != GatherPhase::Harvest) {
+    player.position = mineApproach;
+    obs.player = player;
+    mine.step(obs, 20, route, pick);
+  }
+  assert(mine.phase() == GatherPhase::Harvest);
+  int seenTaps = 0;
+  uint64_t t = 30;
+  for (int n = 0; n < 4; ++n) {
+    player.facing =
+        std::atan2(0.f - player.position.y, 8.f - player.position.x);
+    player.castingSpellId = 0;
+    player.lootOpen = false;
+    obs.player = player;
+    auto press = mine.step(obs, t, route, pick);
+    t += 50;
+    if (press.interact)
+      ++seenTaps;
+    player.castingSpellId = 2575;
+    obs.player = player;
+    mine.step(obs, t, route, pick);
+    t += 50;
+    player.castingSpellId = 0;
+    player.lootOpen = true;
+    obs.player = player;
+    mine.step(obs, t, route, pick);
+    t += 50;
+    player.lootOpen = false;
+    obs.player = player;
+    mine.step(obs, t, route, pick);
+    t += 50;
+  }
+  assert(mine.taps() == 4);
+  assert(mine.phase() == GatherPhase::Rejoin ||
+         mine.phase() == GatherPhase::Patrol);
+
+  // Combat interrupt.
+  GatherController combat;
+  combat.setLoop(loop);
+  player.position = at(0, 0);
+  player.inCombat = false;
+  obs = {player, {}};
+  obs.scan.valid = true;
+  combat.start(0, player.position);
+  combat.step(obs, 10, route, pick);
+  player.inCombat = true;
+  obs.player = player;
+  auto paused = combat.step(obs, 20, route, pick);
+  assert(paused.phase == GatherPhase::Combat && !paused.moving);
+  player.inCombat = false;
+  obs.player = player;
+  auto resumed = combat.step(obs, 30, route, pick);
+  assert(resumed.phase == GatherPhase::Rejoin ||
+         resumed.phase == GatherPhase::Patrol);
+
+  // GameObject memory fixture.
+  std::map<uint32_t, unsigned char> memory;
+  auto put = [&](uint32_t a, auto v) {
+    auto *p = reinterpret_cast<unsigned char *>(&v);
+    for (size_t i = 0; i < sizeof(v); ++i)
+      memory[a + i] = p[i];
+  };
+  MemoryRead read = [&](uint32_t a, void *out, size_t size) {
+    auto *p = static_cast<unsigned char *>(out);
+    for (size_t i = 0; i < size; ++i) {
+      auto it = memory.find(a + i);
+      if (it == memory.end())
+        return false;
+      p[i] = it->second;
+    }
+    return true;
+  };
+  ClientState fixturePlayer;
+  fixturePlayer.valid = true;
+  fixturePlayer.guid = 123;
+  fixturePlayer.position = at(-400, 2211, 42);
+  put(0xc79ce0, uint32_t(0x100000));
+  put(0x102ed0, uint32_t(0x200000));
+  put(0x2000c0, fixturePlayer.guid);
+  put(0x2000ac, uint32_t(0x300000));
+  put(0x300008, uint32_t(0x300100));
+  put(0x300014, uint32_t(5));
+  put(0x300030, uint64_t(77));
+  put(0x30003c, uint32_t(0));
+  put(0x3000e0, uint64_t(0));
+  put(0x3000e8, Position{-398, 2212, 42});
+  put(0x300100, uint64_t(77));
+  put(0x30010c, uint32_t(1618));
+  put(0x300120, uint32_t(301));
+  put(0x300124, uint32_t(0));
+  put(0x300138, uint32_t(1));
+  put(0x300144, uint32_t(1 | (3 << 8)));
+  auto objects = readNearbyObjects(read, 0x400000, fixturePlayer, 1000);
+  assert(objects.valid && objects.types[5] == 1 && objects.objects.size() == 1);
+  assert(objects.objects[0].entry == 1618 && objects.objects[0].goType == 3 &&
+         objects.objects[0].goState == 1 && objects.objects[0].positioned);
+
+  // Optional gather fields on the player object.
+  put(0x2000cc, uint32_t(0));
+  put(0x400030, uint64_t(123));
+  put(0x400014, uint32_t(4));
+  put(0x40003c, uint32_t(0));
+  put(0x400790, uint64_t(0));
+  put(0x400798, Position{-400, 2211, 42});
+  put(0x4007a8, 1.0f);
+  put(0x400008, uint32_t(0x500000));
+  put(0x400a6c, uint32_t(2366));
+  put(0x400a80, uint32_t(0));
+  put(0x500060, uint32_t(17000));
+  put(0x500080, uint32_t(21000));
+  put(0x5000d8, uint32_t(80));
+  put(0x5000ec, uint32_t(0x80000));
+  put(0x500114, uint32_t(0));
+  put(0x2000ac, uint32_t(0x400000));
+  uint32_t cached = 0;
+  auto live = readClientState(read, 0x400000, cached);
+  assert(live.valid && live.gatherValid && live.castingSpellId == 2366 &&
+         live.inCombat && live.mapIdValid && live.mapId == 0);
+
+  std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
+               "projection, diagonal rejoin wrap/unpathable fallback, "
+               "harvest/multi-tap/combat transitions\n";
+}

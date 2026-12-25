@@ -11,7 +11,7 @@
 
 // Read-only 12340 observations. A trigger marker is not a damage footprint.
 struct NearbyObject {
-  uint64_t guid = 0, caster = 0;
+  uint64_t guid = 0, caster = 0, transportGuid = 0;
   uint32_t type = 0, entry = 0, spell = 0;
   Position position{};
   float facing = 0, radius = 0;
@@ -19,8 +19,11 @@ struct NearbyObject {
   bool bossStateValid = false, boneStorm = false;
   uint32_t health = 0, unitFlags = 0;
   float combatReach = 0;
+  uint32_t displayId = 0, flags = 0, dynamicFlags = 0;
+  uint8_t goState = 0, goType = 0;
   std::vector<uint32_t> auras;
   bool coldflame() const { return type == 3 && entry == 36672; }
+  bool gameObject() const { return type == 5; }
 };
 struct NearbySnapshot {
   bool valid = false, complete = false, unitsComplete = false,
@@ -100,7 +103,7 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
     current = next;
     if (o.type < s.types.size())
       ++s.types[o.type];
-    if (o.type != 3 && o.type != 6)
+    if (o.type != 3 && o.type != 5 && o.type != 6)
       continue;
     if (!o.guid || !get(address + 8, fields) || !pointerOK(fields)) {
       ++s.skipped;
@@ -146,6 +149,22 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
         o.boneStorm =
             std::find(o.auras.begin(), o.auras.end(), 69076) != o.auras.end();
       }
+    } else if (o.type == 5) {
+      failed = "gameobject position/descriptor unavailable or invalid";
+      // 12340 GameObject: transport GUID +0xE0, world XYZ +0xE8 inside
+      // m_passenger at +0xD8. Descriptor bytes match the 12340 dump.
+      uint32_t packed = 0;
+      ok = ok && o.entry && get(address + 0xe0, o.transportGuid) &&
+           get(address + 0xe8, o.position) && validWorldPosition(o.position) &&
+           get(uint64_t(fields) + 0x20, o.displayId) &&
+           get(uint64_t(fields) + 0x24, o.flags) &&
+           get(uint64_t(fields) + 0x38, o.dynamicFlags) &&
+           get(uint64_t(fields) + 0x44, packed);
+      o.goState = uint8_t(packed & 0xff);
+      o.goType = uint8_t((packed >> 8) & 0xff);
+      o.positioned = ok && !o.transportGuid;
+      if (o.transportGuid)
+        failed = "transport-relative gameobject position";
     } else {
       failed = "dynamic-object metadata unavailable/invalid";
       // 12340 update fields: OBJECT_END=6; caster=6, spell=9, radius=10.
@@ -179,8 +198,9 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
       issue(o, failed);
       continue;
     }
+    const float range = o.type == 5 ? 180.f : 150.f;
     if (o.positioned && o.entry != 36612 &&
-        objectDistanceSquared(o.position, player.position) > 150 * 150) {
+        objectDistanceSquared(o.position, player.position) > range * range) {
       ++s.outOfRange;
       continue;
     }
@@ -298,6 +318,11 @@ inline void writeNearbyJson(std::ostream &f, const NearbySnapshot &s) {
     else
       f << ",\"position\":null,\"spell_id\":" << o.spell
         << ",\"caster_guid\":\"" << o.caster << "\",\"radius\":" << o.radius;
+    if (o.type == 5)
+      f << ",\"display_id\":" << o.displayId << ",\"flags\":" << o.flags
+        << ",\"dynamic_flags\":" << o.dynamicFlags
+        << ",\"go_state\":" << int(o.goState) << ",\"go_type\":" << int(o.goType)
+        << ",\"transport_guid\":\"" << o.transportGuid << "\"";
     if (o.entry == 36612) {
       f << ",\"boss_state_valid\":" << (o.bossStateValid ? "true" : "false")
         << ",\"bone_storm\":" << (o.boneStorm ? "true" : "false")

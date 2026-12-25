@@ -13,6 +13,7 @@ class ForegroundInput {
   ULONGLONG heartbeat_ = 0;
   unsigned desired_ = 0, held_ = 0;
   int pendingMouse_ = 0;
+  int interactVk_ = 'G', interactPhase_ = 0;
   int fault_ = 0;
   static DWORD WINAPI workerEntry(void *p) {
     static_cast<ForegroundInput *>(p)->worker();
@@ -94,6 +95,27 @@ class ForegroundInput {
         }
       }
       pendingMouse_ = 0;
+      if (enabled_ && interactPhase_ == 1) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wVk = static_cast<WORD>(interactVk_);
+        input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(interactVk_, MAPVK_VK_TO_VSC));
+        input.ki.dwFlags = KEYEVENTF_SCANCODE;
+        if (SendInput(1, &input, sizeof(input)) != 1) {
+          fault_ = 4;
+          enabled_ = false;
+          apply(0);
+        } else
+          interactPhase_ = 2;
+      } else if (interactPhase_ == 2) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wVk = static_cast<WORD>(interactVk_);
+        input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(interactVk_, MAPVK_VK_TO_VSC));
+        input.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+        SendInput(1, &input, sizeof(input));
+        interactPhase_ = 0;
+      }
       ReleaseSRWLockExclusive(&lock_);
     }
   }
@@ -132,6 +154,7 @@ public:
       fault_ = 0;
       desired_ = 2; // Hold right mouse before enabling forward movement.
       pendingMouse_ = 0;
+      interactPhase_ = 0;
       heartbeat_ = GetTickCount64();
       enabled_ = true;
     }
@@ -146,6 +169,20 @@ public:
     ReleaseSRWLockExclusive(&lock_);
     SetEvent(wake_);
   }
+  void setInteractVk(int vk) {
+    AcquireSRWLockExclusive(&lock_);
+    interactVk_ = vk > 0 ? vk : 'G';
+    ReleaseSRWLockExclusive(&lock_);
+  }
+  void pulseInteract() {
+    AcquireSRWLockExclusive(&lock_);
+    if (enabled_ && interactPhase_ == 0)
+      interactPhase_ = 1;
+    heartbeat_ = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock_);
+    if (wake_)
+      SetEvent(wake_);
+  }
   int fault() {
     AcquireSRWLockShared(&lock_);
     int result = fault_;
@@ -157,6 +194,16 @@ public:
     enabled_ = false;
     desired_ = 0;
     pendingMouse_ = 0;
+    if (interactPhase_) {
+      INPUT input{};
+      input.type = INPUT_KEYBOARD;
+      input.ki.wVk = static_cast<WORD>(interactVk_);
+      input.ki.wScan =
+          static_cast<WORD>(MapVirtualKeyW(interactVk_, MAPVK_VK_TO_VSC));
+      input.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+      SendInput(1, &input, sizeof(input));
+      interactPhase_ = 0;
+    }
     apply(0);
     ReleaseSRWLockExclusive(&lock_);
     if (wake_)

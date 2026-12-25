@@ -83,12 +83,13 @@ public:
     QueryPerformanceCounter(&counter);
     DWORD nonce = DWORD(counter.QuadPart) ^ owner ^ GetTickCount();
     *shared_ = {BridgeMagic,
-                1,
+                2,
                 sizeof(BridgeShared),
                 owner,
                 client.pid,
                 DWORD(reinterpret_cast<uintptr_t>(search.window)),
                 nonce};
+    InterlockedExchange(&shared_->interactVk, 'G');
     InterlockedExchange(&shared_->heartbeat, GetTickCount());
     InterlockedExchange(&shared_->run, 1);
     wchar_t path[32768];
@@ -143,6 +144,17 @@ public:
     InterlockedExchange(&shared_->forward, forward);
     if (dx)
       InterlockedExchangeAdd(&shared_->mouseTotal, dx);
+    InterlockedExchange(&shared_->heartbeat, GetTickCount());
+  }
+  void setInteractVk(int vk) {
+    if (!shared_)
+      return;
+    InterlockedExchange(&shared_->interactVk, vk);
+  }
+  void pulseInteract() {
+    if (!shared_ || !bridgeRead(shared_->run))
+      return;
+    InterlockedIncrement(&shared_->interactPulse);
     InterlockedExchange(&shared_->heartbeat, GetTickCount());
   }
   int fault() {
