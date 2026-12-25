@@ -1,3 +1,8 @@
+ICC NAVIGATOR 0.9.0 EXPERIMENTAL -- OUTDOOR CONTINENT NAVIGATION
+Select maps 0, 1, 530, 571 or 631. Click the map to place a destination and
+Start move from the live player position. Outdoor tiles load around the route.
+W + right-mouse steering remains; CTM is not used. No 90-second trip cap.
+
 ICC NAVIGATOR 0.8.2 EXPERIMENTAL -- FASTER TURNING IN 0.8.2
 Large calibrated turns use bigger mouse pulses, then small final corrections.
 W stays released while a significant pulse awaits settled facing feedback.
@@ -152,11 +157,15 @@ This retains the previous SendInput W/right-mouse implementation.
 F8 or focus loss requests release. Leave your mouse alone during foreground control.
 
 MAPS AND LIMITS
-Choose Stormwind area (map 0) or ICC (map 631) manually; live map ID is not read.
-30 Stormwind tiles and 70 ICC tiles are included. Sample route clears a captured
-live goal. Start move replans from your current position.
-One moving client at a time; ten telemetry clients. Ground routes at most 150 yards
-and 90 seconds. No combat, raid coordination, swimming, jumping, or moving obstacles.
+Choose Eastern Kingdoms/Stormwind (map 0), Kalimdor (map 1), Outland (map 530),
+Northrend (map 571) or ICC (map 631) manually; live map ID is not read.
+Put outdoor 000/001/530/571.mmap files and their .mmtile files in data\world,
+data\mmaps, or mmaps. Click the map to place a destination. Start move replans
+from the live player position and walks with W + right-mouse steering. No CTM.
+One moving client at a time; ten telemetry clients. ICC and the Stormwind subset
+keep 150-yard routes. Outdoor continents allow longer ground routes. There is no
+90-second trip cap. Stall, off-route, F8 and mesh checks still stop movement.
+No combat, raid coordination, swimming, jumping, or moving obstacles.
 
 DIAGNOSTICS
 The JSON includes client position/facing, bridge readiness/status, native event

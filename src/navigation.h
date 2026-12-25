@@ -24,21 +24,42 @@ public:
   Navigation &operator=(const Navigation &) = delete;
   bool load(const std::filesystem::path &directory, std::string &error,
             int mapId = 631);
+  bool prepare(Position around, float radiusYards = 800.f);
+  bool prepareCorridor(Position start, Position end, float marginYards = 800.f);
   RouteResult route(Position start, Position end);
+  bool pick(float x, float y, float z, Position &out);
   static constexpr float wallMargin = 1.25f;
   float wallClearance(Position point, float radius = 3.0f) const;
   bool walkableSegment(Position start, Position end, float margin = 0) const;
   int tileCount() const { return tiles_; }
+  int indexedTileCount() const { return int(index_.size()); }
   int polygonCount() const { return polygons_; }
+  int mapId() const { return mapId_; }
+  bool lazy() const { return lazy_; }
   const dtNavMesh *mesh() const { return mesh_; }
   static std::array<float, 3> toNav(Position p) { return {p.y, p.z, p.x}; }
   static Position toWorld(const float *p) { return {p[2], p[0], p[1]}; }
 
 private:
+  struct TileIndex {
+    std::filesystem::path path;
+    int x = 0, y = 0, layer = 0;
+    float bmin[3]{}, bmax[3]{};
+    bool loaded = false;
+    int polygons = 0;
+    dtTileRef ref = 0;
+  };
   dtNavMesh *mesh_ = nullptr;
   dtNavMeshQuery *query_ = nullptr;
-  int tiles_ = 0, polygons_ = 0;
+  int tiles_ = 0, polygons_ = 0, mapId_ = 631;
+  bool lazy_ = false;
+  std::filesystem::path directory_;
+  std::vector<TileIndex> index_;
+  float keepMinX_ = 0, keepMaxX_ = 0, keepMinY_ = 0, keepMaxY_ = 0;
   void clear();
+  bool loadIndexedTile(TileIndex &tile, std::string &error);
+  bool loadWorldBox(float minX, float maxX, float minY, float maxY);
+  void trimLoadedTiles();
   bool ground(Position point, dtPolyRef &ref, Position &snapped) const;
   bool offsetRoute(std::vector<Position> &points) const;
 };

@@ -16,13 +16,70 @@ struct MotionDecision {
 class RouteFollower {
   std::vector<Position> points_;
   size_t next_ = 0;
-  uint64_t began_ = 0, previousTime_ = 0, progressTime_ = 0;
+  uint64_t previousTime_ = 0, progressTime_ = 0;
   uint64_t guid_ = 0;
   Position previous_{};
   float bestDistance_ = 1e9f, bestTurnError_ = 4;
   bool wasTurning_ = false, active_ = false;
   bool forward_ = false;
   uint64_t settleUntil_ = 0;
+
+  static Position mix(Position a, Position b, float t) {
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+            a.z + (b.z - a.z) * t};
+  }
+  Position lookahead(Position from) const {
+    if (points_.empty())
+      return from;
+    if (next_ >= points_.size())
+      return points_.back();
+    const float remainToEnd = [&] {
+      float d = horizontal(from, points_[next_]);
+      for (size_t i = next_; i + 1 < points_.size(); ++i)
+        d += horizontal(points_[i], points_[i + 1]);
+      return d;
+    }();
+    const float bend = upcomingBend(from);
+    const float look =
+        bend > 0.55f ? 1.8f : std::clamp(remainToEnd, 2.6f, 5.2f);
+    Position cursor = from;
+    float left = look;
+    size_t i = next_ ? next_ - 1 : 0;
+    // Start from the current projected segment so pursuit stays on the path.
+    if (next_ > 0) {
+      Position a = points_[next_ - 1], b = points_[next_];
+      float dx = b.x - a.x, dy = b.y - a.y;
+      float length2 = dx * dx + dy * dy;
+      float t = length2 > 1e-6f ? std::clamp(((from.x - a.x) * dx +
+                                              (from.y - a.y) * dy) /
+                                                 length2,
+                                             0.0f, 1.0f)
+                                : 0;
+      cursor = mix(a, b, t);
+      i = next_ - 1;
+    } else {
+      cursor = points_.front();
+      i = 0;
+    }
+    while (i + 1 < points_.size() && left > 0.01f) {
+      Position target = points_[i + 1];
+      float span = horizontal(cursor, target);
+      if (span >= left)
+        return mix(cursor, target, left / std::max(span, 1e-4f));
+      left -= span;
+      cursor = target;
+      ++i;
+    }
+    return points_.back();
+  }
+  float upcomingBend(Position from) const {
+    if (next_ + 1 >= points_.size())
+      return 0;
+    Position a = from, b = points_[next_], c = points_[next_ + 1];
+    float h1 = std::atan2(b.y - a.y, b.x - a.x);
+    float h2 = std::atan2(c.y - b.y, c.x - b.x);
+    return std::abs(angle(h2 - h1));
+  }
 
 public:
   static float horizontal(Position a, Position b) {
@@ -35,7 +92,7 @@ public:
              uint64_t now) {
     points_ = points;
     next_ = points.size() > 1 ? 1 : 0;
-    began_ = previousTime_ = progressTime_ = now;
+    previousTime_ = progressTime_ = now;
     guid_ = s.guid;
     previous_ = s.position;
     bestDistance_ = 1e9f;
@@ -62,8 +119,6 @@ public:
                   "health is zero.");
     if (now < previousTime_ || now - previousTime_ > 250)
       return fail("Movement update timed out.");
-    if (now - began_ > 90000)
-      return fail("90-second movement test limit reached.");
     if (!std::isfinite(s.position.x) || !std::isfinite(s.position.y) ||
         !std::isfinite(s.position.z) || !std::isfinite(s.facing))
       return fail("Invalid position or facing.");
@@ -75,7 +130,7 @@ public:
     previousTime_ = now;
     const size_t previousWaypoint = next_;
     while (next_ < points_.size()) {
-      float radius = next_ + 1 == points_.size() ? 0.8f : 0.55f;
+      float radius = next_ + 1 == points_.size() ? 0.8f : 0.85f;
       if (horizontal(s.position, points_[next_]) > radius ||
           std::abs(s.position.z - points_[next_].z) > 1.5f)
         break;
@@ -90,6 +145,7 @@ public:
       d.arrived = true;
       return d;
     }
+    auto pursuit = lookahead(s.position);
     auto target = points_[next_];
     auto from = points_[next_ ? next_ - 1 : 0];
     float dx = target.x - from.x, dy = target.y - from.y;
@@ -105,20 +161,22 @@ public:
         std::abs(s.position.z - projected.z) > 3)
       return fail("Character left the planned ground route. Recalculate.");
     d.headingError =
-        angle(std::atan2(target.y - s.position.y, target.x - s.position.x) -
+        angle(std::atan2(pursuit.y - s.position.y, pursuit.x - s.position.x) -
               s.facing);
     float error = std::abs(d.headingError);
-    // Turn in place before moving; small corrections are allowed while walking.
-    // Hysteresis avoids alternating W down/up around a single threshold.
-    // At a bend, release W and allow queued movement to settle before turning.
-    if (forward_ &&
-        (error > 0.18f || (next_ != previousWaypoint && error > 0.10f))) {
+    const float bend = upcomingBend(s.position);
+    const bool sharp =
+        error > 0.72f || (horizontal(s.position, target) < 2.2f && bend > 1.05f);
+    // Gentle curves keep W down and steer with lookahead. Only a sharp corner
+    // releases W, and even then the settle window is short.
+    if (forward_ && (sharp || (next_ != previousWaypoint && error > 0.28f &&
+                               bend > 0.85f))) {
       forward_ = false;
-      settleUntil_ = now + 180;
+      settleUntil_ = now + 90;
     }
-    if (!forward_ && now >= settleUntil_ && error < 0.065f)
+    if (!forward_ && now >= settleUntil_ && error < (sharp ? 0.08f : 0.22f))
       forward_ = true;
-    d.turn = error > 0.04f && now >= settleUntil_
+    d.turn = error > 0.028f && now >= settleUntil_
                  ? (d.headingError > 0 ? 1 : -1)
                  : 0;
     d.forward = forward_;
@@ -148,11 +206,12 @@ public:
 // one fixed in-game mouse sensitivity. Positive mouse X turns facing negative.
 class MouseSteering {
   float radiansPerPixel_ = 0.006f, previousFacing_ = 0;
-  int previousPixels_ = 0;
+  int previousPixels_ = 0, lastCommand_ = 0;
   uint64_t issued_ = 0, clock_ = 0, changedAt_ = 0;
   float lastObservedFacing_ = 0;
   bool responseSeen_ = false, calibrated_ = false, blocksForward_ = false;
   unsigned cleanResponses_ = 0;
+  bool turning_ = false;
 
 public:
   void reset(float facing, float calibratedGain = 0.006f,
@@ -160,9 +219,10 @@ public:
     radiansPerPixel_ = std::clamp(calibratedGain, 0.0005f, 0.06f);
     previousFacing_ = facing;
     previousPixels_ = 0;
+    lastCommand_ = 0;
     issued_ = clock_ = changedAt_ = 0;
     lastObservedFacing_ = facing;
-    responseSeen_ = blocksForward_ = false;
+    responseSeen_ = blocksForward_ = turning_ = false;
     calibrated_ = calibrated;
     cleanResponses_ = 0;
   }
@@ -204,25 +264,42 @@ public:
     if (now - issued_ < 40)
       return 0;
     int pixels = 0;
-    if (turn) {
-      const bool large = calibrated_ && std::abs(headingError) > .35f;
-      const float radians = large
-                                ? std::min(std::abs(headingError) * .90f, 1.2f)
-                                : std::min(std::abs(headingError) * .45f, .16f);
+    const float absError = std::abs(headingError);
+    if (!turn || absError < (turning_ ? 0.022f : 0.038f)) {
+      turning_ = false;
+    } else {
+      turning_ = true;
+      const bool large = calibrated_ && absError > .35f;
+      const bool strong = absError > .20f;
+      const float gain = large ? 0.90f : (calibrated_ ? 0.70f : 0.45f);
+      const float cap = large ? 1.2f : (strong ? 0.55f : 0.12f);
+      const float radians = std::min(absError * gain, cap);
       // Retain the working native bridge's 120-pixel limit. Uncalibrated
       // foreground input starts with small pulses until gain is observed.
       float magnitude = std::clamp(
           radians / radiansPerPixel_, 1.f,
-          large ? 120.f : (std::abs(headingError) > .5f ? 40.f : 16.f));
-      pixels =
+          large ? 120.f : (strong ? (calibrated_ ? 80.f : 40.f) : 16.f));
+      int wanted =
           static_cast<int>(std::round(magnitude)) * (headingError > 0 ? -1 : 1);
+      // Rate-limit increases so straight segments stay steady, but always
+      // allow a large pulse to shrink once the heading error drops.
+      if (!strong && lastCommand_ && wanted * lastCommand_ > 0 &&
+          std::abs(wanted) > std::abs(lastCommand_)) {
+        const int maxStep = calibrated_ ? 8 : 6;
+        if (std::abs(wanted) > std::abs(lastCommand_) + maxStep)
+          wanted = lastCommand_ + (wanted > 0 ? maxStep : -maxStep);
+      }
+      pixels = wanted;
     }
     previousFacing_ = facing;
     previousPixels_ = pixels;
+    lastCommand_ = pixels;
     if (pixels) {
       issued_ = now;
       responseSeen_ = false;
-      blocksForward_ = std::abs(headingError) > .18f;
+      blocksForward_ = absError > .18f;
+    } else {
+      blocksForward_ = false;
     }
     return pixels;
   }

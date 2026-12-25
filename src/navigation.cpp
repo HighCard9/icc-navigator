@@ -24,6 +24,17 @@ std::vector<unsigned char> readFile(const std::filesystem::path &p) {
   f.read(reinterpret_cast<char *>(b.data()), b.size());
   return f ? b : std::vector<unsigned char>{};
 }
+std::vector<unsigned char> readPrefix(const std::filesystem::path &p,
+                                      size_t n) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f)
+    return {};
+  std::vector<unsigned char> b(n);
+  f.read(reinterpret_cast<char *>(b.data()), static_cast<std::streamsize>(n));
+  if (f.gcount() != static_cast<std::streamsize>(n))
+    return {};
+  return b;
+}
 float distance(Position a, Position b) {
   return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) +
                    (a.z - b.z) * (a.z - b.z));
@@ -34,6 +45,16 @@ bool valid(Position p) {
          std::abs(p.z) < 100000;
 }
 size_t aligned(size_t n) { return (n + 3) & ~size_t(3); }
+bool supportedMap(int mapId) {
+  return mapId == 0 || mapId == 1 || mapId == 530 || mapId == 571 ||
+         mapId == 631;
+}
+bool overlapsWorld(const float bmin[3], const float bmax[3], float minX,
+                   float maxX, float minY, float maxY) {
+  // Detour stores navigation (Y, Z, X) for world (X, Y, Z).
+  return bmax[2] >= minX && bmin[2] <= maxX && bmax[0] >= minY &&
+         bmin[0] <= maxY;
+}
 } // namespace
 Navigation::~Navigation() { clear(); }
 void Navigation::clear() {
@@ -44,6 +65,143 @@ void Navigation::clear() {
   query_ = nullptr;
   mesh_ = nullptr;
   tiles_ = polygons_ = 0;
+  mapId_ = 631;
+  lazy_ = false;
+  directory_.clear();
+  index_.clear();
+  keepMinX_ = keepMaxX_ = keepMinY_ = keepMaxY_ = 0;
+}
+bool Navigation::loadIndexedTile(TileIndex &tile, std::string &error) {
+  if (tile.loaded)
+    return true;
+  auto bytes = readFile(tile.path);
+  if (bytes.size() < 20 + sizeof(dtMeshHeader)) {
+    error = "Truncated tile: " + tile.path.filename().string();
+    return false;
+  }
+  uint32_t fields[4];
+  std::memcpy(fields, bytes.data(), 16);
+  if (fields[0] != 0x4d4d4150 || fields[1] != DT_NAVMESH_VERSION ||
+      fields[2] != 5 || fields[3] != bytes.size() - 20) {
+    error = "Unsupported tile format: " + tile.path.filename().string() +
+            ". Use the bundled dataset.";
+    return false;
+  }
+  dtMeshHeader h{};
+  std::memcpy(&h, bytes.data() + 20, sizeof(h));
+  if (h.magic != DT_NAVMESH_MAGIC || h.version != DT_NAVMESH_VERSION) {
+    error = "Wrong Detour tile version.";
+    return false;
+  }
+  int counts[] = {h.polyCount,       h.vertCount,       h.maxLinkCount,
+                  h.detailMeshCount, h.detailVertCount, h.detailTriCount,
+                  h.bvNodeCount,     h.offMeshConCount};
+  for (int n : counts)
+    if (n < 0 || n > 1000000) {
+      error = "Invalid tile element count.";
+      return false;
+    }
+  if (h.offMeshBase < 0 || h.offMeshBase > h.polyCount ||
+      h.detailMeshCount > h.polyCount) {
+    error = "Invalid tile polygon layout.";
+    return false;
+  }
+  const size_t expected =
+      aligned(sizeof(h)) + aligned(sizeof(float) * 3 * h.vertCount) +
+      aligned(sizeof(dtPoly) * h.polyCount) +
+      aligned(sizeof(dtLink) * h.maxLinkCount) +
+      aligned(sizeof(dtPolyDetail) * h.detailMeshCount) +
+      aligned(sizeof(float) * 3 * h.detailVertCount) +
+      aligned(4 * h.detailTriCount) + aligned(sizeof(dtBVNode) * h.bvNodeCount) +
+      aligned(sizeof(dtOffMeshConnection) * h.offMeshConCount);
+  if (expected != fields[3]) {
+    error = "Tile layout/ref-width mismatch: " + tile.path.filename().string();
+    return false;
+  }
+  auto *data = static_cast<unsigned char *>(dtAlloc(fields[3], DT_ALLOC_PERM));
+  if (!data) {
+    error = "Out of memory loading tiles.";
+    return false;
+  }
+  std::memcpy(data, bytes.data() + 20, fields[3]);
+  dtTileRef ref = 0;
+  auto st = mesh_->addTile(data, fields[3], DT_TILE_FREE_DATA, 0, &ref);
+  if (dtStatusFailed(st)) {
+    dtFree(data);
+    error = "Detour rejected tile " + tile.path.filename().string();
+    return false;
+  }
+  tile.loaded = true;
+  tile.ref = ref;
+  tile.polygons = h.polyCount;
+  ++tiles_;
+  polygons_ += h.polyCount;
+  return true;
+}
+bool Navigation::loadWorldBox(float minX, float maxX, float minY, float maxY) {
+  if (!mesh_)
+    return false;
+  if (minX > maxX)
+    std::swap(minX, maxX);
+  if (minY > maxY)
+    std::swap(minY, maxY);
+  keepMinX_ = minX;
+  keepMaxX_ = maxX;
+  keepMinY_ = minY;
+  keepMaxY_ = maxY;
+  std::string error;
+  for (auto &tile : index_) {
+    if (!overlapsWorld(tile.bmin, tile.bmax, minX, maxX, minY, maxY))
+      continue;
+    if (!loadIndexedTile(tile, error))
+      return false;
+  }
+  trimLoadedTiles();
+  return true;
+}
+void Navigation::trimLoadedTiles() {
+  if (!lazy_ || !mesh_ || tiles_ <= 192)
+    return;
+  const float pad = 80.f;
+  for (auto &tile : index_) {
+    if (!tile.loaded)
+      continue;
+    if (overlapsWorld(tile.bmin, tile.bmax, keepMinX_ - pad, keepMaxX_ + pad,
+                      keepMinY_ - pad, keepMaxY_ + pad))
+      continue;
+    unsigned char *data = nullptr;
+    int size = 0;
+    if (dtStatusFailed(mesh_->removeTile(tile.ref, &data, &size)))
+      continue;
+    if (data)
+      dtFree(data);
+    tile.loaded = false;
+    tile.ref = 0;
+    polygons_ -= tile.polygons;
+    tile.polygons = 0;
+    --tiles_;
+  }
+}
+bool Navigation::prepare(Position around, float radiusYards) {
+  if (!mesh_ || !valid(around) || !std::isfinite(radiusYards) ||
+      radiusYards <= 0)
+    return false;
+  if (!lazy_)
+    return true;
+  return loadWorldBox(around.x - radiusYards, around.x + radiusYards,
+                      around.y - radiusYards, around.y + radiusYards);
+}
+bool Navigation::prepareCorridor(Position start, Position end,
+                                 float marginYards) {
+  if (!mesh_ || !valid(start) || !valid(end) || !std::isfinite(marginYards) ||
+      marginYards <= 0)
+    return false;
+  if (!lazy_)
+    return true;
+  return loadWorldBox(std::min(start.x, end.x) - marginYards,
+                      std::max(start.x, end.x) + marginYards,
+                      std::min(start.y, end.y) - marginYards,
+                      std::max(start.y, end.y) + marginYards);
 }
 bool Navigation::load(const std::filesystem::path &dir, std::string &error,
                       int mapId) {
@@ -54,15 +212,17 @@ bool Navigation::load(const std::filesystem::path &dir, std::string &error,
     clear();
     return false;
   };
-  if (mapId != 0 && mapId != 631)
+  if (!supportedMap(mapId))
     return fail("Unsupported map selection.");
+  mapId_ = mapId;
+  directory_ = dir;
   std::ostringstream name;
   name << std::setfill('0') << std::setw(3) << mapId;
   const std::string prefix = name.str();
   auto file = readFile(dir / (prefix + ".mmap"));
   if (file.size() != sizeof(dtNavMeshParams))
-    return fail("Missing or invalid data/mmaps/" + prefix +
-                ".mmap. Extract the whole ZIP first.");
+    return fail("Missing or invalid " + prefix +
+                ".mmap. Place outdoor maps in data/world or data/mmaps.");
   dtNavMeshParams params{};
   std::memcpy(&params, file.data(), sizeof(params));
   if (params.maxTiles < 1 || params.maxTiles > 4096 ||
@@ -84,57 +244,39 @@ bool Navigation::load(const std::filesystem::path &dir, std::string &error,
   std::sort(paths.begin(), paths.end());
   if (paths.empty())
     return fail("No navigation tiles found for map " + prefix + ".");
+  const size_t headerBytes = 20 + sizeof(dtMeshHeader);
   for (const auto &p : paths) {
-    auto bytes = readFile(p);
-    if (bytes.size() < 20 + sizeof(dtMeshHeader))
+    auto prefixBytes = readPrefix(p, headerBytes);
+    if (prefixBytes.size() != headerBytes)
       return fail("Truncated tile: " + p.filename().string());
     uint32_t fields[4];
-    std::memcpy(fields, bytes.data(), 16);
-    // This package deliberately supports its pinned legacy TC generator-v5 data
-    // only.
+    std::memcpy(fields, prefixBytes.data(), 16);
     if (fields[0] != 0x4d4d4150 || fields[1] != DT_NAVMESH_VERSION ||
-        fields[2] != 5 || fields[3] != bytes.size() - 20)
+        fields[2] != 5)
       return fail("Unsupported tile format: " + p.filename().string() +
                   ". Use the bundled dataset.");
     dtMeshHeader h{};
-    std::memcpy(&h, bytes.data() + 20, sizeof(h));
+    std::memcpy(&h, prefixBytes.data() + 20, sizeof(h));
     if (h.magic != DT_NAVMESH_MAGIC || h.version != DT_NAVMESH_VERSION)
       return fail("Wrong Detour tile version.");
-    int counts[] = {h.polyCount,       h.vertCount,       h.maxLinkCount,
-                    h.detailMeshCount, h.detailVertCount, h.detailTriCount,
-                    h.bvNodeCount,     h.offMeshConCount};
-    for (int n : counts)
-      if (n < 0 || n > 1000000)
-        return fail("Invalid tile element count.");
-    if (h.offMeshBase < 0 || h.offMeshBase > h.polyCount ||
-        h.detailMeshCount > h.polyCount)
-      return fail("Invalid tile polygon layout.");
-    const size_t expected =
-        aligned(sizeof(h)) + aligned(sizeof(float) * 3 * h.vertCount) +
-        aligned(sizeof(dtPoly) * h.polyCount) +
-        aligned(sizeof(dtLink) * h.maxLinkCount) +
-        aligned(sizeof(dtPolyDetail) * h.detailMeshCount) +
-        aligned(sizeof(float) * 3 * h.detailVertCount) +
-        aligned(4 * h.detailTriCount) +
-        aligned(sizeof(dtBVNode) * h.bvNodeCount) +
-        aligned(sizeof(dtOffMeshConnection) * h.offMeshConCount);
-    if (expected != fields[3])
-      return fail("Tile layout/ref-width mismatch: " + p.filename().string());
-    auto *data =
-        static_cast<unsigned char *>(dtAlloc(fields[3], DT_ALLOC_PERM));
-    if (!data)
-      return fail("Out of memory loading tiles.");
-    std::memcpy(data, bytes.data() + 20, fields[3]);
-    auto st = mesh_->addTile(data, fields[3], DT_TILE_FREE_DATA, 0, nullptr);
-    if (dtStatusFailed(st)) {
-      dtFree(data);
-      return fail("Detour rejected tile " + p.filename().string());
-    }
-    ++tiles_;
-    polygons_ += h.polyCount;
+    TileIndex tile;
+    tile.path = p;
+    tile.x = h.x;
+    tile.y = h.y;
+    tile.layer = h.layer;
+    std::memcpy(tile.bmin, h.bmin, sizeof(tile.bmin));
+    std::memcpy(tile.bmax, h.bmax, sizeof(tile.bmax));
+    index_.push_back(tile);
+  }
+  lazy_ = index_.size() > 48 || mapId == 1 || mapId == 530 || mapId == 571;
+  if (!lazy_) {
+    for (auto &tile : index_)
+      if (!loadIndexedTile(tile, error))
+        return fail(error);
   }
   query_ = dtAllocNavMeshQuery();
-  if (!query_ || dtStatusFailed(query_->init(mesh_, 32768)))
+  const int nodes = lazy_ ? 65535 : 32768;
+  if (!query_ || dtStatusFailed(query_->init(mesh_, nodes)))
     return fail("Could not initialize route query.");
   return true;
 }
@@ -147,6 +289,33 @@ RouteResult Navigation::route(Position start, Position end) {
   if (!valid(start) || !valid(end)) {
     r.message = "Coordinates must be finite world coordinates.";
     return r;
+  }
+  if (lazy_) {
+    float margin = 900.f;
+    bool found = false;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      if (!prepareCorridor(start, end, margin)) {
+        r.message = "Could not load outdoor navigation tiles for this route.";
+        return r;
+      }
+      auto a = toNav(start), b = toNav(end);
+      dtQueryFilter filter;
+      filter.setIncludeFlags(1);
+      const float ext[3] = {3.0f, 2.5f, 3.0f};
+      float sa[3]{}, sb[3]{};
+      dtPolyRef ra = 0, rb = 0;
+      query_->findNearestPoly(a.data(), ext, &filter, &ra, sa);
+      query_->findNearestPoly(b.data(), ext, &filter, &rb, sb);
+      if (ra && rb) {
+        found = true;
+        break;
+      }
+      margin *= 1.8f;
+    }
+    if (!found && (!prepare(start, 900.f) || !prepare(end, 900.f))) {
+      r.message = "Could not load outdoor navigation tiles for this route.";
+      return r;
+    }
   }
   auto a = toNav(start), b = toNav(end);
   dtQueryFilter filter;
@@ -172,7 +341,8 @@ RouteResult Navigation::route(Position start, Position end) {
     r.message = "Endpoint is too far from walkable ground.";
     return r;
   }
-  std::vector<dtPolyRef> corridor(4096);
+  const int pathCap = lazy_ ? 8192 : 4096;
+  std::vector<dtPolyRef> corridor(pathCap);
   int count = 0;
   auto st = query_->findPath(ra, rb, sa, sb, &filter, corridor.data(), &count,
                              corridor.size());
@@ -193,12 +363,12 @@ RouteResult Navigation::route(Position start, Position end) {
       return r;
     }
   }
-  std::vector<float> straight(4096 * 3);
-  std::vector<unsigned char> flags(4096);
-  std::vector<dtPolyRef> refs(4096);
+  std::vector<float> straight(pathCap * 3);
+  std::vector<unsigned char> flags(pathCap);
+  std::vector<dtPolyRef> refs(pathCap);
   int n = 0;
   st = query_->findStraightPath(sa, sb, corridor.data(), count, straight.data(),
-                                flags.data(), refs.data(), &n, 4096,
+                                flags.data(), refs.data(), &n, pathCap,
                                 DT_STRAIGHTPATH_ALL_CROSSINGS);
   if (dtStatusFailed(st) || dtStatusDetail(st, DT_BUFFER_TOO_SMALL) || n < 1 ||
       !(flags[n - 1] & DT_STRAIGHTPATH_END)) {
@@ -220,6 +390,32 @@ RouteResult Navigation::route(Position start, Position end) {
   r.message = "Ground route with 1.25-yard target wall clearance (tapered at "
               "endpoints). Doors and moving obstacles are not evaluated.";
   return r;
+}
+
+bool Navigation::pick(float x, float y, float z, Position &out) {
+  if (!query_ || !valid({x, y, z}))
+    return false;
+  prepare({x, y, z}, 700.f);
+  dtQueryFilter filter;
+  filter.setIncludeFlags(1);
+  float p[] = {y, z, x}, ext[] = {0.35f, 8.0f, 0.35f};
+  dtPolyRef refs[128];
+  int count = 0;
+  auto st = query_->queryPolygons(p, ext, &filter, refs, &count, 128);
+  if (dtStatusFailed(st) || dtStatusDetail(st, DT_BUFFER_TOO_SMALL))
+    return false;
+  float best = 8.001f;
+  bool ok = false;
+  for (int i = 0; i < count; i++) {
+    float height = 0;
+    if (dtStatusSucceed(query_->getPolyHeight(refs[i], p, &height)) &&
+        std::abs(height - z) < best) {
+      best = std::abs(height - z);
+      out = {x, y, height};
+      ok = true;
+    }
+  }
+  return ok;
 }
 
 bool Navigation::ground(Position p, dtPolyRef &ref, Position &snapped) const {
@@ -304,7 +500,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points) const {
   for (size_t i = 1; i < points.size(); ++i) {
     const auto a = points[i - 1], b = points[i];
     int count = std::max(1, int(std::ceil(distance(a, b) / 0.6f)));
-    if (dense.size() + count > 8192)
+    if (dense.size() + count > 16384)
       return false;
     for (int j = 1; j <= count; ++j) {
       float t = float(j) / count;
@@ -405,7 +601,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points) const {
       }
       refined.push_back(b);
     }
-    if (refined.size() > 8192)
+    if (refined.size() > 16384)
       return false;
     dense = std::move(refined);
     if (!changed)

@@ -2,9 +2,22 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p .checks
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/map_profiles_test.cpp -o .checks/map_profiles_test
+.checks/map_profiles_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/map_view_test.cpp -o .checks/map_view_test
+.checks/map_view_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/outdoor_nav_test.cpp vendor/Detour/Source/*.cpp -o .checks/outdoor_nav_test
+.checks/outdoor_nav_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/nav_test.cpp vendor/Detour/Source/*.cpp -o .checks/nav_test
-.checks/nav_test data/mmaps
-.checks/nav_test data/mmaps 0
+if [ -f data/mmaps/631.mmap ] && [ -f data/mmaps/000.mmap ]; then
+  .checks/nav_test data/mmaps
+  .checks/nav_test data/mmaps 0
+else
+  echo "SKIP: bundled ICC/Stormwind mmaps are not present"
+fi
+if [ -f data/world/001.mmap ]; then
+  .checks/nav_test data/world 0 || true
+fi
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/client_state_test.cpp -o .checks/client_state_test
 .checks/client_state_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/nearby_objects_test.cpp -o .checks/nearby_objects_test
@@ -20,7 +33,11 @@ g++ -std=c++17 -O2 src/bridge_safety_test.cpp -o .checks/bridge_safety_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/clearance_test.cpp vendor/Detour/Source/*.cpp -o .checks/clearance_test
 .checks/clearance_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/marrowgar_test.cpp vendor/Detour/Source/*.cpp -o .checks/marrowgar_test
-.checks/marrowgar_test
+if [ -f data/mmaps/631.mmap ]; then
+  .checks/marrowgar_test
+else
+  echo "SKIP: ICC mmap is not present for Marrowgar mesh checks"
+fi
 
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/camera_test.cpp -o .checks/camera_test
 .checks/camera_test

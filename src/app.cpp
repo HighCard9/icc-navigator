@@ -2,6 +2,7 @@
 #define _UNICODE
 #include "windows_client.h"
 #include "map_profiles.h"
+#include "map_view.h"
 #include "movement.h"
 #include "windows_input.h"
 #include "windows_bridge_input.h"
@@ -50,6 +51,8 @@ uint64_t overlayPollAt = 0;
 Navigation nav;
 RouteResult route;
 int selectedMap = 0;
+bool canvasPanning = false;
+POINT canvasPanFrom{};
 bool capturedStart = false, capturedEnd = false;
 bool fillingCoordinates = false, hotkeyReady = false, inputReady = false;
 bool backgroundInputReady = false, backgroundMouse = true;
@@ -278,6 +281,7 @@ void stopMovement(const std::wstring &reason) {
 void plan() {
   route = {};
   if (readCoordinates()) {
+    nav.prepareCorridor(start, goal);
     route = nav.route(start, goal);
     frameRoute();
     std::wostringstream s;
@@ -299,15 +303,30 @@ void sampleRoute() {
   fillCoordinates();
   plan();
 }
+std::filesystem::path currentMapDirectory() {
+  auto resolved = resolveMapDirectory(appDir, mapProfiles[selectedMap].id);
+  if (!resolved.empty())
+    return resolved;
+  return appDir / L"data" / L"mmaps";
+}
+void prepareVisibleMesh() {
+  if (!nav.mesh())
+    return;
+  nav.prepare({centerX, centerY, floorZ}, float(std::max(viewSpan, 180.0)));
+}
 void loadMap() {
   route = {};
   capturedStart = capturedEnd = false;
   std::string error;
-  if (nav.load(appDir / L"data" / L"mmaps", error,
-               mapProfiles[selectedMap].id)) {
-    std::wstring message = std::wstring(mapProfiles[selectedMap].label) +
-                           L"  |  " + std::to_wstring(nav.tileCount()) +
-                           L" tiles  |  Local / offline";
+  const int mapId = mapProfiles[selectedMap].id;
+  auto directory = currentMapDirectory();
+  if (nav.load(directory, error, mapId)) {
+    nav.prepare(mapProfiles[selectedMap].sampleStart, 900.f);
+    std::wstring message =
+        widen(loadedMapName(mapId, nav.indexedTileCount())) + L"  |  " +
+        std::to_wstring(nav.tileCount()) + L"/" +
+        std::to_wstring(nav.indexedTileCount()) + L" tiles  |  " +
+        directory.filename().wstring();
     SetWindowTextW(meshLabel, message.c_str());
     log(message);
     sampleRoute();
@@ -318,6 +337,9 @@ void loadMap() {
     fillCoordinates();
     frameRoute();
     routeStatus = widen(error);
+    if (error.find("mmap") != std::string::npos)
+      routeStatus += L" Put outdoor 000/001/530/571.mmap and .mmtile files in "
+                     L"data\\world or data\\mmaps.";
     log(routeStatus);
     showRouteStatus();
   }
@@ -404,9 +426,12 @@ void startMovement() {
   start = client.state.position;
   fillCoordinates();
   plan();
-  if (!route.complete || route.distance > 150) {
-    stopMovement(
-        L"Need a complete route of 150 yards or less for this movement test.");
+  const float limit =
+      movementDistanceLimit(mapProfiles[selectedMap].id, nav.indexedTileCount());
+  if (!route.complete || route.distance > limit) {
+    stopMovement(L"Need a complete route of " +
+                 std::to_wstring(int(limit)) +
+                 L" yards or less for this movement.");
     return;
   }
   movementPid = client.pid;
@@ -659,9 +684,12 @@ void movementTick() {
       fillCoordinates();
       plan();
     }
-    if (!dpsMode && (!route.complete || route.distance > 150)) {
-      stopMovement(L"Stopped: no complete route within 150 yards from the "
-                   L"current position.");
+    const float limit = movementDistanceLimit(mapProfiles[selectedMap].id,
+                                              nav.indexedTileCount());
+    if (!dpsMode && (!route.complete || route.distance > limit)) {
+      stopMovement(L"Stopped: no complete route within " +
+                   std::to_wstring(int(limit)) +
+                   L" yards from the current position.");
       return;
     }
     std::wstring inputError;
@@ -762,6 +790,7 @@ void movementTick() {
   }
   if (now - lastGroundCheck >= 250) {
     auto position = client->state.position;
+    nav.prepare(position, 900.f);
     if (!nav.route(position, position).complete) {
       stopMovement(
           L"Stopped: live position is outside the selected ground mesh.");
@@ -793,6 +822,7 @@ void movementTick() {
     const auto p = client->state.position;
     Position ahead{p.x + 1.1f * std::cos(client->state.facing),
                    p.y + 1.1f * std::sin(client->state.facing), p.z};
+    nav.prepare(p, 80.f);
     if (!nav.walkableSegment(p, ahead)) {
       stopMovement(L"Stopped: a mesh boundary is directly ahead. Recalculate "
                    L"the route.");
@@ -880,8 +910,8 @@ void capture(bool end) {
   frameRoute();
   routeStatus = L"Position captured for " +
                 widen(mapProfiles[selectedMap].name) +
-                L". Capture the other endpoint, then Calculate route. Map "
-                L"selection is manual.";
+                L". Click the map or capture the other endpoint, then "
+                L"Calculate route. Map selection is manual.";
   showRouteStatus();
   movementControls();
 }
@@ -903,7 +933,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.8.2\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.9.0\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -919,6 +949,8 @@ void exportReport() {
     << ",\n  \"selected_map_id\": " << mapProfiles[selectedMap].id
     << ",\n  \"selected_map_name\": \"" << mapProfiles[selectedMap].name
     << "\",\n  \"map_selection\": \"manual\",\n"
+    << "  \"indexed_tiles\": " << nav.indexedTileCount() << ",\n"
+    << "  \"lazy_tiles\": " << (nav.lazy() ? "true" : "false") << ",\n"
     << "  \"start_world_xyz\": [" << start.x << ',' << start.y << ',' << start.z
     << "],\n"
     << "  \"goal_world_xyz\": [" << goal.x << ',' << goal.y << ',' << goal.z
@@ -997,9 +1029,80 @@ void textAt(HDC dc, int x, int y, const std::wstring &s, COLORREF c,
   TextOutW(dc, D(x), D(y), s.c_str(), s.size());
   SelectObject(dc, old);
 }
+void placeDestinationFromClick(HWND h, int sx, int sy) {
+  if (armed || moving || !nav.mesh())
+    return;
+  RECT rc;
+  GetClientRect(h, &rc);
+  MapView view{centerX, centerY, floorZ, viewSpan};
+  Position click = screenToWorld(view, sx, sy, rc.right, rc.bottom);
+  nav.prepare(click, 700.f);
+  Position hit;
+  if (!nav.pick(click.x, click.y, floorZ, hit)) {
+    routeStatus = L"No walkable ground at that click. Zoom in and click the mesh.";
+    showRouteStatus();
+    return;
+  }
+  int i = selectedClient();
+  if (i >= 0 && i < static_cast<int>(clients.size())) {
+    clients[i]->poll();
+    if (clients[i]->state.valid) {
+      start = clients[i]->state.position;
+      capturedStart = true;
+      nav.prepare(start, 900.f);
+    }
+  }
+  goal = hit;
+  capturedEnd = true;
+  fillCoordinates();
+  plan();
+  routeStatus = route.complete
+                    ? L"Destination marker placed. Path is from the live "
+                      L"player when a character is attached. Start move to walk."
+                    : routeStatus;
+  showRouteStatus();
+  movementControls();
+}
 LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_ERASEBKGND)
     return 1;
+  if (msg == WM_LBUTTONUP) {
+    placeDestinationFromClick(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+    return 0;
+  }
+  if (msg == WM_RBUTTONDOWN) {
+    canvasPanning = true;
+    canvasPanFrom = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    SetCapture(h);
+    return 0;
+  }
+  if (msg == WM_MOUSEMOVE && canvasPanning) {
+    POINT now{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    RECT rc;
+    GetClientRect(h, &rc);
+    MapView view{centerX, centerY, floorZ, viewSpan};
+    panMapView(view, now.x - canvasPanFrom.x, now.y - canvasPanFrom.y, rc.right,
+               rc.bottom);
+    centerX = view.centerX;
+    centerY = view.centerY;
+    canvasPanFrom = now;
+    prepareVisibleMesh();
+    InvalidateRect(h, nullptr, FALSE);
+    return 0;
+  }
+  if (msg == WM_RBUTTONUP || msg == WM_CAPTURECHANGED) {
+    canvasPanning = false;
+    if (GetCapture() == h)
+      ReleaseCapture();
+    return 0;
+  }
+  if (msg == WM_MOUSEWHEEL) {
+    int delta = GET_WHEEL_DELTA_WPARAM(wp);
+    viewSpan = std::clamp(viewSpan * (delta > 0 ? 1 / 1.2 : 1.2), 30.0, 10000.0);
+    prepareVisibleMesh();
+    InvalidateRect(h, nullptr, FALSE);
+    return 0;
+  }
   if (msg != WM_PAINT)
     return DefWindowProcW(h, msg, wp, lp);
   PAINTSTRUCT ps;
@@ -1039,10 +1142,17 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   HBRUSH polyBrush = CreateSolidBrush(RGB(36, 53, 65));
   oldPen = SelectObject(dc, polyPen);
   auto oldBrush = SelectObject(dc, polyBrush);
+  prepareVisibleMesh();
   if (nav.mesh())
     for (int i = 0; i < nav.mesh()->getMaxTiles(); ++i) {
       auto *t = nav.mesh()->getTile(i);
       if (!t || !t->header)
+        continue;
+      if (pixels <= 0 ||
+          t->header->bmax[2] < centerX - rc.bottom / (2 * pixels) - 10 ||
+          t->header->bmin[2] > centerX + rc.bottom / (2 * pixels) + 10 ||
+          t->header->bmax[0] < centerY - rc.right / (2 * pixels) - 10 ||
+          t->header->bmin[0] > centerY + rc.right / (2 * pixels) + 10)
         continue;
       for (int j = 0; j < t->header->polyCount; ++j) {
         const auto &p = t->polys[j];
@@ -1166,12 +1276,14 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
   }
   std::wostringstream info;
-  info << widen(mapProfiles[selectedMap].name) << L" ground mesh  |  floor Z "
+  info << widen(loadedMapName(mapProfiles[selectedMap].id, nav.indexedTileCount()))
+       << L" ground mesh  |  floor Z "
        << std::fixed << std::setprecision(1) << floorZ << L"  |  "
        << static_cast<int>(viewSpan) << L" yd view";
   textAt(dc, 12, 12, info.str(), TEXT, smallFont);
   textAt(dc, 12, 34,
-         L"Cyan: start / route     Amber: destination     White: live clients",
+         L"Click map to place destination     Cyan: route     Amber: marker     "
+         L"Right-drag pans",
          MUTED, smallFont);
   std::wstring objectStatus =
       L"Select an attached character for Coldflame scans.";
@@ -1368,6 +1480,20 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (armed || moving)
       stopMovement(L"Stopped while interacting with the Navigator window.");
     break;
+  case WM_MOUSEWHEEL: {
+    POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    ScreenToClient(canvas, &pt);
+    RECT rc;
+    GetClientRect(canvas, &rc);
+    if (pt.x >= 0 && pt.y >= 0 && pt.x < rc.right && pt.y < rc.bottom) {
+      int delta = GET_WHEEL_DELTA_WPARAM(wp);
+      viewSpan =
+          std::clamp(viewSpan * (delta > 0 ? 1 / 1.2 : 1.2), 30.0, 10000.0);
+      prepareVisibleMesh();
+      InvalidateRect(canvas, nullptr, FALSE);
+    }
+    return 0;
+  }
   case WM_COMMAND:
     switch (LOWORD(wp)) {
     case OVERLAY:
@@ -1402,6 +1528,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         centerY = p.y;
         floorZ = p.z;
         viewSpan = 100;
+        nav.prepare(p, 900.f);
         InvalidateRect(canvas, nullptr, FALSE);
       }
       break;
@@ -1438,7 +1565,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (HIWORD(wp) == CBN_SELCHANGE) {
         int chosen =
             static_cast<int>(SendMessageW(mapCombo, CB_GETCURSEL, 0, 0));
-        if (chosen >= 0 && chosen < 2 && chosen != selectedMap) {
+        if (chosen >= 0 && chosen < mapProfileCount && chosen != selectedMap) {
           selectedMap = chosen;
           flameTrails.clear();
           nearbyHistory.clear();
@@ -1521,9 +1648,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.8.2  /  WoW 3.3.5a 12340  /  Marrowgar movement + world overlay",
+           L"0.9.0  /  WoW 3.3.5a 12340  /  Outdoor continents + ICC navigation",
            MUTED);
-    textAt(dc, 700, 18, L"NAVIGATION MAP (select manually)", MUTED, smallFont);
+    textAt(dc, 700, 18, L"NAVIGATION MAP  /  click to set destination", MUTED,
+           smallFont);
     textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
     textAt(dc, 24, 435, L"DESTINATION  /  World X, Y, Z", ORANGE);
     textAt(dc, 24, static_cast<int>(r.bottom / scale) - 32,
@@ -1589,7 +1717,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.8.2 - World overlay",
+      0, L"ICCNavigator", L"ICC Navigator 0.9.0 - Outdoor continents",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(940), nullptr, nullptr, instance, nullptr);
   if (!window)

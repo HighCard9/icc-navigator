@@ -7,7 +7,7 @@ int main(int argc, char **argv) {
   Navigation n;
   std::string e;
   const auto &profile =
-      mapProfiles[argc > 2 && std::string(argv[2]) == "0" ? 0 : 1];
+      *findMapProfile(argc > 2 && std::string(argv[2]) == "0" ? 0 : 631);
   const std::filesystem::path directory = argc > 1 ? argv[1] : "data/mmaps";
   if (!n.load(directory, e, profile.id)) {
     std::cerr << e << "\n";
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
             << " distinct-tile boundary route checks\n";
   std::cout << "PASS: route, reverse, same-point, unreachable, wrong-height "
                "and non-finite checks\n";
-  const auto &other = mapProfiles[profile.id == 0 ? 1 : 0];
+  const auto &other = *findMapProfile(profile.id == 0 ? 631 : 0);
   assert(n.load(directory, e, other.id));
   assert(n.route(other.sampleStart, other.sampleEnd).complete);
   assert(!n.route(a, b).complete);

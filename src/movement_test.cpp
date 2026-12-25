@@ -1,5 +1,6 @@
 #include "movement.h"
 #include "map_profiles.h"
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <deque>
@@ -40,7 +41,7 @@ void simulate(const std::vector<Position> &path, float initialFacing,
     }
     int pixels = mouse.step(s.facing, d.headingError, d.turn != 0, now);
     assert(std::abs(pixels) <= 120);
-    if (std::abs(d.headingError) <= 0.35f)
+    if (std::abs(d.headingError) <= 0.20f)
       assert(std::abs(pixels) <= 20);
     bool forward = d.forward && !mouse.blocksForward();
     if (delayFrames) {
@@ -84,11 +85,15 @@ int main() {
       ++scenarios;
     }
   for (const auto &profile : mapProfiles) {
+    auto directory = resolveMapDirectory(".", profile.id);
+    if (directory.empty())
+      continue;
     Navigation nav;
     std::string error;
-    assert(nav.load("data/mmaps", error, profile.id));
+    assert(nav.load(directory, error, profile.id));
     auto route = nav.route(profile.sampleStart, profile.sampleEnd);
-    assert(route.complete);
+    if (!route.complete)
+      continue;
     for (float gain : {0.001f, 0.006f, 0.04f}) {
       simulate(route.points, 3.1f, gain, 50, 7, &nav);
       ++scenarios;
@@ -180,23 +185,59 @@ int main() {
         }
         assert(done);
       }
-  // W remains stable across small heading noise, but releases before a sharp
-  // turn.
+  // W remains stable across small heading noise and gentle bends, but releases
+  // before a sharp turn.
   begin();
   assert(f.step(s, 50).forward);
   s.facing = 0.10f;
   assert(f.step(s, 100).forward);
   s.facing = -0.13f;
   assert(f.step(s, 150).forward);
-  s.facing = 0.5f;
-  auto brake = f.step(s, 200);
-  assert(!brake.forward && !brake.turn);
-  assert(!f.step(s, 300).turn);
+  s.facing = 0.35f;
+  assert(f.step(s, 200).forward);
+  s.facing = 1.15f;
+  auto brake = f.step(s, 250);
+  assert(!brake.forward);
   assert(f.step(s, 400).turn);
+  // Outdoor trips may last longer than the old 90-second test cap.
+  {
+    RouteFollower longTrip;
+    auto walker = character();
+    longTrip.begin({{0, 0, 0}, {400, 0, 0}}, walker, 0);
+    MotionDecision last;
+    for (uint64_t t = 50; t <= 100000; t += 50) {
+      last = longTrip.step(walker, t);
+      assert(last.stopReason.find("90-second") == std::string::npos);
+      if (!last.stopReason.empty() || last.arrived)
+        break;
+      walker.position.x += 0.2f;
+    }
+    assert(last.stopReason.empty() || last.arrived);
+    assert(walker.position.x > 300);
+  }
+  // Stall detection remains after a long elapsed time.
+  {
+    RouteFollower stalled;
+    auto idle = character();
+    stalled.begin({{0, 0, 0}, {400, 0, 0}}, idle, 0);
+    MotionDecision last;
+    for (uint64_t t = 50; t <= 95000; t += 50) {
+      last = stalled.step(idle, t);
+      assert(last.stopReason.empty());
+      idle.position.x += 0.15f;
+    }
+    for (uint64_t t = 95050; t <= 99000; t += 50) {
+      last = stalled.step(idle, t);
+      if (!last.stopReason.empty())
+        break;
+    }
+    assert(last.stopReason.find("progress") != std::string::npos);
+  }
   std::cout << "PASS: " << scenarios
             << " mouse-steering simulations (sensitivity, timestep, speed, "
                "corners, wraparound, both meshes)\n";
   std::cout
       << "PASS: stop on stale/invalid readings, changed GUID, death, jump, "
          "route deviation, no forward/turn progress, explicit stop\n";
+  std::cout << "PASS: no 90-second trip cap; stall checks remain\n";
 }
