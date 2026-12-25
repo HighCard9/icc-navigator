@@ -2,8 +2,10 @@
 // Native queue calls execute ONLY on the hooked window/message-pump thread.
 #include "bridge_protocol.h"
 #include "bridge_safety.h"
+#include "harvest_bridge.h"
 #include <cstring>
 #include <atomic>
+#include <cmath>
 
 namespace {
 BridgeShared *ipc;
@@ -13,7 +15,8 @@ UINT_PTR timer;
 DWORD inputThread, stopAt;
 std::atomic<bool> downW, downRight, downInteract;
 int interactVk = 'G';
-LONG lastInteractPulse = 0;
+LONG lastInteractPulse = 0, lastHarvestSeq = 0;
+bool harvestOnly = false;
 bool releasing;
 LONG lastMouse;
 POINT cursor, center;
@@ -135,6 +138,91 @@ bool enqueue(int type, int parameter, int x, int y) {
   InterlockedIncrement(&ipc->queued);
   return true;
 }
+bool readable(uintptr_t address, void *out, size_t n) {
+  SIZE_T got = 0;
+  return address >= 0x10000 &&
+         ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(address),
+                           out, n, &got) &&
+         got == n;
+}
+bool pointerOk(uint32_t p) {
+  return p >= 0x10000 && p < 0xffff0000 && (p & 3) == 0;
+}
+// Object-manager walk uses the same 12340 offsets Navigator already reads.
+// The interact call itself stays disabled until its prologue is re-read from
+// the inspected wow.exe. This environment did not contain that binary.
+bool interactCallVerified() { return false; }
+int harvestObject(uint64_t guid) {
+  uint32_t connection = 0, manager = 0, current = 0;
+  if (!readable(0xc79ce0, &connection, 4) || !pointerOk(connection) ||
+      !readable(connection + 0x2ed0, &manager, 4) || !pointerOk(manager) ||
+      !readable(manager + 0xac, &current, 4))
+    return HarvestMissing;
+  uint64_t playerGuid = 0;
+  float px = 0, py = 0, pz = 0;
+  bool havePlayer = false;
+  if (!readable(manager + 0xc0, &playerGuid, 8) || !playerGuid)
+    return HarvestMissing;
+  uint32_t scan = current;
+  for (int n = 0; pointerOk(scan) && !(scan & 1) && n < 5000; ++n) {
+    uint32_t next = 0, type = 0;
+    uint64_t objectGuid = 0;
+    if (!readable(scan + 0x3c, &next, 4) || !readable(scan + 0x14, &type, 4) ||
+        !readable(scan + 0x30, &objectGuid, 8))
+      return HarvestMissing;
+    if (type == 4 && objectGuid == playerGuid &&
+        readable(scan + 0x798, &px, 4) && readable(scan + 0x79c, &py, 4) &&
+        readable(scan + 0x7a0, &pz, 4)) {
+      havePlayer = true;
+      break;
+    }
+    scan = next;
+  }
+  if (!havePlayer)
+    return HarvestMissing;
+  for (int n = 0; pointerOk(current) && !(current & 1) && n < 5000; ++n) {
+    uint32_t next = 0, type = 0;
+    uint64_t objectGuid = 0;
+    if (!readable(current + 0x3c, &next, 4) ||
+        !readable(current + 0x14, &type, 4) ||
+        !readable(current + 0x30, &objectGuid, 8))
+      return HarvestMissing;
+    if (objectGuid == guid) {
+      HarvestObjectView view;
+      view.found = true;
+      view.type = type;
+      if (type == 5) {
+        float x = 0, y = 0, z = 0;
+        if (!readable(current + 0xe8, &x, 4) ||
+            !readable(current + 0xec, &y, 4) ||
+            !readable(current + 0xf0, &z, 4))
+          return HarvestMissing;
+        const float dx = x - px, dy = y - py, dz = z - pz;
+        view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+      }
+      const int checked = validateHarvestTarget(view);
+      if (checked != HarvestOk)
+        return checked;
+      if (!interactCallVerified())
+        return HarvestUnverified;
+      return HarvestFailed;
+    }
+    current = next;
+  }
+  return HarvestMissing;
+}
+void serviceHarvest() {
+  const LONG seq = bridgeRead(ipc->harvestSeq);
+  if (seq == lastHarvestSeq)
+    return;
+  const uint64_t guid =
+      (uint64_t(uint32_t(bridgeRead(ipc->harvestGuidHi))) << 32) |
+      uint32_t(bridgeRead(ipc->harvestGuidLo));
+  const int result = guid ? harvestObject(guid) : HarvestMissing;
+  InterlockedExchange(&ipc->harvestResult, result);
+  InterlockedExchange(&ipc->harvestApplied, seq);
+  lastHarvestSeq = seq;
+}
 void requestStop(int fault) {
   if (fault)
     InterlockedCompareExchange(&ipc->fault, fault, 0);
@@ -179,6 +267,8 @@ void pulse() {
   else if (fg == GetCurrentProcessId())
     requestStop(5);
   telemetry();
+  harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
+  serviceHarvest();
   if (releasing) {
     if (downW && enqueue(8, 'W', 1, 0))
       downW = false;
@@ -199,6 +289,10 @@ void pulse() {
     // force flags or unload callbacks on timeout; keep retrying and report it.
     else if (DWORD(now - stopAt) > 2000)
       InterlockedCompareExchange(&ipc->fault, 4, 0);
+    return;
+  }
+  if (harvestOnly) {
+    InterlockedExchange(&ipc->status, 2);
     return;
   }
   if (!downRight) {
@@ -279,9 +373,12 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   DWORD fg = 0;
   GetWindowThreadProcessId(GetForegroundWindow(), &fg);
   telemetry();
+  harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   if (!ownerProcess || fg == GetCurrentProcessId() || IsIconic(window) ||
-      !GetClientRect(window, &rect) || bridgeRead(ipc->mouseMode) != 0 ||
-      (bridgeRead(ipc->controlBits) & 0x13) || value(0xb41834) != 0) {
+      !GetClientRect(window, &rect) ||
+      (!harvestOnly &&
+       (bridgeRead(ipc->mouseMode) != 0 ||
+        (bridgeRead(ipc->controlBits) & 0x13) || value(0xb41834) != 0))) {
     InterlockedExchange(&ipc->fault, 4);
     finish();
     return;
@@ -300,14 +397,20 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   cursor = center;
   ClientToScreen(window, &cursor);
   downW = downRight = downInteract = releasing = false;
-  lastMouse = lastInteractPulse = 0;
+  lastMouse = lastInteractPulse = lastHarvestSeq = 0;
+  harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   interactVk = 'G';
-  for (auto &slot : slots)
-    if (!exchange(slot, true)) {
-      InterlockedExchange(&ipc->fault, 4);
-      finish();
-      return;
-    }
+  // Harvest-only attachment leaves cursor and key pointers untouched so
+  // PostMessage movement can keep running. The mouse bridge still substitutes
+  // them and restores the saved pointers on stop.
+  if (!harvestOnly) {
+    for (auto &slot : slots)
+      if (!exchange(slot, true)) {
+        InterlockedExchange(&ipc->fault, 4);
+        finish();
+        return;
+      }
+  }
   timer = SetTimer(nullptr, 0, 20, timerProc);
   if (!timer) {
     InterlockedExchange(&ipc->fault, 4);
@@ -326,7 +429,8 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK InputHook(int code, WPARAM wp,
     if (msg->message == initMessage) {
       initialize(DWORD(msg->wParam), DWORD(msg->lParam), msg->hwnd);
       msg->message = WM_NULL;
-    } else if (ipc && msg->hwnd == targetWindow &&
+    } else if (ipc && !bridgeRead(ipc->harvestOnly) &&
+               msg->hwnd == targetWindow &&
                ((msg->message >= WM_KEYFIRST && msg->message <= WM_KEYLAST) ||
                 (msg->message >= WM_MOUSEFIRST &&
                  msg->message <= WM_MOUSELAST))) {

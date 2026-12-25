@@ -15,6 +15,7 @@
 #include "marrowgar.h"
 #include "windows_overlay.h"
 #include "gather.h"
+#include "harvest_bridge.h"
 #include "gather_nodes.h"
 #include "world_to_screen.h"
 #include "patrol_loop.h"
@@ -51,7 +52,7 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               GATHER = 138, GATHER_STOP = 139, LOOP_DRAW = 140, LOOP_CLEAR = 141,
               LOOP_SAVE = 142, LOOP_LOAD = 143, HILLSBRAD = 144,
               PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
-              SHOW_NAVMESH = 148;
+              SHOW_NAVMESH = 148, HARVEST_DLL = 149;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -110,6 +111,9 @@ float gatherClickX = 0, gatherClickY = 0, gatherCameraFov = 0;
 Position gatherCameraPos{};
 int gatherClickAttempt = 0;
 std::wstring gatherClickDiag = L"gather_click idle";
+bool harvestViaDll = false, harvestBridgeStarted = false;
+uint64_t dllHarvestAt = 0, dllHarvestGuid = 0;
+int dllHarvestResult = HarvestIdle;
 marrowgar::Driver dpsDriver;
 marrowgar::EscapeController dpsEscape;
 marrowgar::HistoryGate dpsHistoryGate;
@@ -254,6 +258,36 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
                         client.state.channelSpellId);
   if (casting)
     return;
+  const uint64_t guid = gather.targetGuid();
+  const bool bridgeReady = harvestViaDll && backgroundInput.attached();
+  if (bridgeReady)
+    backgroundInput.heartbeat();
+  bool confirmed = false;
+  bool timedOut = false;
+  if (bridgeReady && dllHarvestGuid == guid && dllHarvestAt) {
+    confirmed = !casting && dllHarvestResult == HarvestOk &&
+                (client.state.lootOpen || now - dllHarvestAt > 400);
+    timedOut = now - dllHarvestAt > 2500;
+    if (confirmed && !client.state.lootOpen) {
+      // Confirmation still requires the node to leave or a loot window.
+      confirmed = false;
+    }
+  }
+  if (bridgeReady && (!dllHarvestAt || dllHarvestGuid != guid)) {
+    backgroundInput.harvestGuid(guid, dllHarvestResult);
+    dllHarvestGuid = guid;
+    dllHarvestAt = now;
+    moveDiag.event(now, "harvest",
+                   std::string("method dll guid ") + std::to_string(guid) +
+                       " result " + harvestDllResultName(dllHarvestResult));
+    if (dllHarvestResult == HarvestOk)
+      return;
+  }
+  auto choice = chooseHarvestMethod(harvestViaDll, bridgeReady, dllHarvestResult,
+                                    confirmed, timedOut || !bridgeReady ||
+                                                   dllHarvestResult != HarvestOk);
+  if (choice.usedDll && !choice.usedRightClick)
+    return;
   CameraState camera = client.readCamera();
   HWND hwnd = gatherGameWindow(client.pid);
   int width = 0, height = 0;
@@ -275,6 +309,9 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
         pulseRightClick(int(std::lround(sx)), int(std::lround(sy)));
     recordGatherClick(now, camera, true, sx, sy, cmd.interactAttempt,
                       clicked ? L"right_click" : L"right_click_failed");
+    moveDiag.event(now, "harvest",
+                   std::string("method right_click guid ") +
+                       std::to_string(guid) + " result " + choice.result);
     return;
   }
   recordGatherClick(now, camera, false, sx, sy, cmd.interactAttempt,
@@ -525,8 +562,10 @@ void stopMovement(const std::wstring &reason) {
   bool backgroundStopped = backgroundInput.stop();
   bool wasdStopped = wasdInput.stop();
   wasdSteering.stop();
-  if (backgroundMouse)
+  if (backgroundMouse || harvestBridgeStarted)
     log(backgroundInput.diagnostics());
+  harvestBridgeStarted = false;
+  dllHarvestAt = dllHarvestGuid = 0;
   if (backgroundWasd)
     log(wasdInput.diagnostics());
   follower.stop();
@@ -715,7 +754,7 @@ void movementControls() {
        {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH, EXPORT,
         ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305,
         LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, PROFESSION,
-        INTERACT_KEY})
+        INTERACT_KEY, HARVEST_DLL})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
@@ -1117,6 +1156,8 @@ void gatherTick(WowClient &client, uint64_t now) {
     gatherHasGoal = false;
     motion.stop();
   }
+  if (harvestBridgeStarted || (harvestViaDll && backgroundMouse))
+    backgroundInput.heartbeat();
   int dx = 0;
   if (!backgroundWasd) {
     dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
@@ -1399,6 +1440,16 @@ void movementTick() {
     if (backgroundMouse && !backgroundInput.begin(*client, inputError)) {
       stopMovement(inputError);
       return;
+    }
+    harvestBridgeStarted = false;
+    dllHarvestAt = dllHarvestGuid = 0;
+    dllHarvestResult = HarvestIdle;
+    if (harvestViaDll && gatherMode && !backgroundMouse) {
+      if (backgroundInput.beginHarvest(*client, inputError))
+        harvestBridgeStarted = true;
+      else
+        log(L"Harvest via DLL did not attach; right-click fallback stays on. " +
+            inputError);
     }
     if (!unfocusedMovement() && !keyboard.begin(movementPid)) {
       stopMovement(L"Could not start input control. Release W and mouse "
@@ -1763,6 +1814,9 @@ void exportReport() {
     << ",\n  \"gather_click_screen\": [" << gatherClickX << ',' << gatherClickY
     << "],\n  \"gather_click_attempt\": " << gatherClickAttempt
     << ",\n  \"gather_click\": \"" << escape(narrow(gatherClickDiag)) << '"'
+    << ",\n  \"harvest_via_dll\": " << (harvestViaDll ? "true" : "false")
+    << ",\n  \"harvest_dll_result\": \""
+    << harvestDllResultName(dllHarvestResult) << '"'
     << ",\n  \"tiles\": " << nav.tileCount()
     << ",\n  \"selected_map_id\": " << mapProfiles[selectedMap].id
     << ",\n  \"selected_map_name\": \"" << mapProfiles[selectedMap].name
@@ -2299,8 +2353,9 @@ void layout() {
   place(LOOP_LOAD, 180, 732, 148, 28);
   place(HILLSBRAD, 24, 764, 148, 28);
   place(GATHER, 180, 764, 148, 28);
-  place(204, 24, 798, 304, 70);
-  place(201, 24, 872, 304, std::max(40, h - 916));
+  place(HARVEST_DLL, 24, 798, 304, 22);
+  place(204, 24, 822, 304, 70);
+  place(201, 24, 896, 304, std::max(40, h - 940));
   place(ZOOM_IN, 350, 304, 90, 27);
   place(ZOOM_OUT, 448, 304, 90, 27);
   place(MOVE_MODE, 550, 304, w - 574, 160);
@@ -2361,6 +2416,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Load loop", LOOP_LOAD, WS_TABSTOP);
     child(L"BUTTON", L"Hillsbrad loop", HILLSBRAD, WS_TABSTOP);
     child(L"BUTTON", L"Start gathering", GATHER, WS_TABSTOP);
+    child(L"BUTTON", L"Harvest via DLL", HARVEST_DLL,
+          BS_AUTOCHECKBOX | WS_TABSTOP);
     movementCombo =
         child(L"COMBOBOX", L"", MOVE_MODE, CBS_DROPDOWNLIST | WS_TABSTOP);
     SendMessageW(
@@ -2549,6 +2606,11 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     }
+    case HARVEST_DLL:
+      harvestViaDll =
+          SendMessageW(GetDlgItem(h, HARVEST_DLL), BM_GETCHECK, 0, 0) ==
+          BST_CHECKED;
+      break;
     case SHOW_NPCS:
       showNpcs = SendMessageW(GetDlgItem(h, SHOW_NPCS), BM_GETCHECK, 0, 0) ==
                  BST_CHECKED;

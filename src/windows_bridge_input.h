@@ -7,6 +7,7 @@ class BackgroundInput {
   HANDLE mapping_ = nullptr, helper_ = nullptr;
   BridgeShared *shared_ = nullptr;
   HWND window_ = nullptr;
+  bool harvestOnlyPending_ = false;
   std::wstring lastDiagnostics_;
   int lastFault_ = 0;
   void close() {
@@ -29,6 +30,17 @@ class BackgroundInput {
 public:
   ~BackgroundInput() { shutdown(); }
   bool initialize() { return true; }
+  bool beginHarvest(WowClient &client, std::wstring &error) {
+    harvestOnlyPending_ = true;
+    const bool ok = begin(client, error);
+    harvestOnlyPending_ = false;
+    return ok;
+  }
+  bool attached() const { return shared_ && bridgeRead(shared_->hookReady); }
+  void heartbeat() {
+    if (shared_)
+      InterlockedExchange(&shared_->heartbeat, GetTickCount());
+  }
   bool begin(WowClient &client, std::wstring &error) {
     if (!stop()) {
       error = L"Previous bridge has pending releases. Close that WoW client "
@@ -87,13 +99,14 @@ public:
     QueryPerformanceCounter(&counter);
     DWORD nonce = DWORD(counter.QuadPart) ^ owner ^ GetTickCount();
     *shared_ = {BridgeMagic,
-                2,
+                3,
                 sizeof(BridgeShared),
                 owner,
                 client.pid,
                 DWORD(reinterpret_cast<uintptr_t>(search.window)),
                 nonce};
     InterlockedExchange(&shared_->interactVk, 'G');
+    InterlockedExchange(&shared_->harvestOnly, harvestOnlyPending_ ? 1 : 0);
     InterlockedExchange(&shared_->heartbeat, GetTickCount());
     InterlockedExchange(&shared_->run, 1);
     wchar_t path[32768];
@@ -154,6 +167,31 @@ public:
     if (!shared_)
       return;
     InterlockedExchange(&shared_->interactVk, vk);
+  }
+  void setHarvestOnly(bool enabled) {
+    if (shared_)
+      InterlockedExchange(&shared_->harvestOnly, enabled ? 1 : 0);
+  }
+  bool harvestGuid(uint64_t guid, int &result) {
+    result = 0;
+    if (!shared_ || !bridgeRead(shared_->run) || !bridgeRead(shared_->hookReady))
+      return false;
+    InterlockedExchange(&shared_->harvestGuidLo, LONG(guid & 0xffffffffu));
+    InterlockedExchange(&shared_->harvestGuidHi, LONG(guid >> 32));
+    InterlockedExchange(&shared_->harvestResult, 0);
+    InterlockedIncrement(&shared_->harvestSeq);
+    InterlockedExchange(&shared_->heartbeat, GetTickCount());
+    const LONG seq = bridgeRead(shared_->harvestSeq);
+    const DWORD start = GetTickCount();
+    while (DWORD(GetTickCount() - start) < 800) {
+      if (bridgeRead(shared_->harvestApplied) == seq) {
+        result = int(bridgeRead(shared_->harvestResult));
+        return result == 1;
+      }
+      Sleep(10);
+    }
+    result = 6;
+    return false;
   }
   void pulseInteract() {
     if (!shared_ || !bridgeRead(shared_->run))
