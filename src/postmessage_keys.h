@@ -53,9 +53,11 @@ inline uint32_t keyMessageLParam(unsigned scan, bool down, bool repeat = false) 
 
 class PostMessageKeys {
   bool w_ = false, a_ = false, d_ = false, interactHeld_ = false,
-       jumpHeld_ = false;
+       jumpHeld_ = false, mountHeld_ = false;
   int interactVk_ = 'G';
   unsigned interactScan_ = 0x22;
+  int mountVk_ = 0;
+  unsigned mountScan_ = 0;
 
   template <typename Emit>
   bool setKey(Emit emit, bool &held, int vk, unsigned scan, bool want) {
@@ -76,15 +78,25 @@ public:
   bool dHeld() const { return d_; }
   bool interactHeld() const { return interactHeld_; }
   bool jumpHeld() const { return jumpHeld_; }
-  bool held() const { return w_ || a_ || d_ || interactHeld_ || jumpHeld_; }
+  bool mountHeld() const { return mountHeld_; }
+  bool held() const {
+    return w_ || a_ || d_ || interactHeld_ || jumpHeld_ || mountHeld_;
+  }
   int interactVk() const { return interactVk_; }
+  int mountVk() const { return mountVk_; }
   void setInteractVk(int vk, unsigned scan = 0) {
     interactVk_ = vk > 0 ? vk : 'G';
     interactScan_ = scan ? scan : scanCodeForVk(interactVk_);
     if (!interactScan_)
       interactScan_ = 0x22;
   }
-  void reset() { w_ = a_ = d_ = interactHeld_ = jumpHeld_ = false; }
+  void setMountVk(int vk, unsigned scan = 0) {
+    mountVk_ = vk > 0 ? vk : 0;
+    mountScan_ = mountVk_ ? (scan ? scan : scanCodeForVk(mountVk_)) : 0;
+  }
+  void reset() {
+    w_ = a_ = d_ = interactHeld_ = jumpHeld_ = mountHeld_ = false;
+  }
 
   template <typename Emit> bool stop(Emit emit) {
     bool ok = true;
@@ -99,6 +111,9 @@ public:
     if (d_ && !setKey(emit, d_, 'D', 0x20, false))
       ok = false;
     if (jumpHeld_ && !setKey(emit, jumpHeld_, 0x20, 0x39, false))
+      ok = false;
+    if (mountHeld_ && mountVk_ &&
+        !setKey(emit, mountHeld_, mountVk_, mountScan_, false))
       ok = false;
     return ok && !held();
   }
@@ -161,5 +176,17 @@ public:
   }
   template <typename Emit> bool jumpUp(Emit emit) {
     return setKey(emit, jumpHeld_, 0x20, 0x39, false);
+  }
+  template <typename Emit> bool mountDown(Emit emit) {
+    if (mountVk_ <= 0)
+      return true;
+    return setKey(emit, mountHeld_, mountVk_, mountScan_, true);
+  }
+  template <typename Emit> bool mountUp(Emit emit) {
+    if (mountVk_ <= 0) {
+      mountHeld_ = false;
+      return true;
+    }
+    return setKey(emit, mountHeld_, mountVk_, mountScan_, false);
   }
 };

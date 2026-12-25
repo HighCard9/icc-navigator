@@ -230,6 +230,14 @@ int main() {
     keys.setInteractVk('G');
     assert(keys.interactDown(emit) && keys.interactHeld());
     assert(sent.back().vk == 'G' && sent.back().lParam == 0x00220001u);
+    keys.setMountVk('T');
+    assert(keys.mountVk() == 'T');
+    assert(keys.mountDown(emit) && keys.mountHeld());
+    assert(sent.back().vk == 'T' && sent.back().message == 0x100);
+    assert(keys.mountUp(emit) && !keys.mountHeld());
+    keys.setMountVk(0);
+    count = sent.size();
+    assert(keys.mountDown(emit) && sent.size() == count);
     assert(keys.jumpDown(emit) && keys.jumpHeld());
     assert(sent.back().vk == 0x20 && sent.back().lParam == 0x00390001u);
     assert(keys.jumpUp(emit) && !keys.jumpHeld());

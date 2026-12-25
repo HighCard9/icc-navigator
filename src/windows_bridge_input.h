@@ -3,11 +3,13 @@
 #include "bridge_protocol.h"
 #include "harvest_bridge.h"
 #include "windows_right_click.h"
+#include "postmessage_keys.h"
 
 class BackgroundInput {
   HANDLE mapping_ = nullptr, helper_ = nullptr;
   BridgeShared *shared_ = nullptr;
   HWND window_ = nullptr;
+  int mountVk_ = 0;
   bool harvestOnlyPending_ = false;
   std::wstring lastDiagnostics_;
   int lastFault_ = 0;
@@ -247,6 +249,27 @@ public:
     if (!shared_)
       return;
     InterlockedExchange(&shared_->interactVk, vk);
+  }
+  void setMountVk(int vk) { mountVk_ = vk > 0 ? vk : 0; }
+  bool pulseMount() {
+    // Mount uses the same external PostMessage key path as Background WASD.
+    // No DLL hook, client call, or Lua is added for mounting.
+    if (mountVk_ <= 0)
+      return false;
+    HWND window = window_;
+    if (!window && shared_)
+      window = reinterpret_cast<HWND>(static_cast<uintptr_t>(shared_->window));
+    if (!window)
+      return false;
+    const unsigned scan = MapVirtualKeyW(UINT(mountVk_), MAPVK_VK_TO_VSC);
+    const uint32_t down = keyMessageLParam(scan, true);
+    const uint32_t up = keyMessageLParam(scan, false);
+    if (shared_)
+      InterlockedExchange(&shared_->heartbeat, GetTickCount());
+    const bool pressed =
+        PostMessageW(window, WM_KEYDOWN, WPARAM(mountVk_), LPARAM(down)) &&
+        PostMessageW(window, WM_KEYUP, WPARAM(mountVk_), LPARAM(up));
+    return pressed;
   }
   void setHarvestOnly(bool enabled) {
     if (shared_)

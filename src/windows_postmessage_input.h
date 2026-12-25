@@ -13,7 +13,7 @@ class PostMessageWasdInput {
   DWORD pid_ = 0, lastError_ = 0;
   bool shutdown_ = false, enabled_ = false;
   bool wantW_ = false, wantA_ = false, wantD_ = false;
-  int interactPhase_ = 0, jumpPhase_ = 0, fault_ = 0;
+  int interactPhase_ = 0, jumpPhase_ = 0, mountPhase_ = 0, fault_ = 0;
   uint64_t heartbeat_ = 0, sent_ = 0;
   bool haveFocus_ = false, focused_ = false;
   PostMessageKeys keys_;
@@ -75,7 +75,7 @@ class PostMessageWasdInput {
   bool release() {
     enabled_ = false;
     wantW_ = wantA_ = wantD_ = false;
-    interactPhase_ = jumpPhase_ = 0;
+    interactPhase_ = jumpPhase_ = mountPhase_ = 0;
     if (!sameTarget()) {
       keys_.reset();
       return true;
@@ -148,6 +148,16 @@ class PostMessageWasdInput {
             keys_.jumpUp(post);
             jumpPhase_ = 0;
           }
+          if (!fault_ && mountPhase_ == 1) {
+            if (!keys_.mountDown(post)) {
+              fault_ = 4;
+              release();
+            } else
+              mountPhase_ = 2;
+          } else if (!fault_ && mountPhase_ == 2) {
+            keys_.mountUp(post);
+            mountPhase_ = 0;
+          }
         }
       } else if (keys_.held())
         release();
@@ -194,7 +204,7 @@ public:
     lastError_ = 0;
     sent_ = 0;
     wantW_ = wantA_ = wantD_ = false;
-    interactPhase_ = jumpPhase_ = 0;
+    interactPhase_ = jumpPhase_ = mountPhase_ = 0;
     heartbeat_ = GetTickCount64();
     haveFocus_ = false;
     focused_ = false;
@@ -209,6 +219,14 @@ public:
     if (vk > 0)
       scan = MapVirtualKeyW(UINT(vk), MAPVK_VK_TO_VSC);
     keys_.setInteractVk(vk, scan);
+    ReleaseSRWLockExclusive(&lock_);
+  }
+  void setMountVk(int vk) {
+    AcquireSRWLockExclusive(&lock_);
+    unsigned scan = 0;
+    if (vk > 0)
+      scan = MapVirtualKeyW(UINT(vk), MAPVK_VK_TO_VSC);
+    keys_.setMountVk(vk, scan);
     ReleaseSRWLockExclusive(&lock_);
   }
   void heartbeat() {
@@ -270,6 +288,15 @@ public:
     AcquireSRWLockExclusive(&lock_);
     if (enabled_ && jumpPhase_ == 0)
       jumpPhase_ = 1;
+    heartbeat_ = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock_);
+    if (wake_)
+      SetEvent(wake_);
+  }
+  void pulseMount() {
+    AcquireSRWLockExclusive(&lock_);
+    if (enabled_ && mountPhase_ == 0 && keys_.mountVk() > 0)
+      mountPhase_ = 1;
     heartbeat_ = GetTickCount64();
     ReleaseSRWLockExclusive(&lock_);
     if (wake_)

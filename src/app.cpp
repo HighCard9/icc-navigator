@@ -56,7 +56,8 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
               SHOW_NAVMESH = 148, HARVEST_DLL = 149, ADVANCED = 150,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
-              TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156;
+              TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
+              MOUNT_KEY = 157;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -112,6 +113,7 @@ MovementDiag moveDiag;
 uint64_t unreachableSince = 0;
 GatherPhase lastGatherPhase = GatherPhase::Idle;
 int interactVk = 'G';
+int mountVk = 0;
 Position gatherGoal{};
 bool gatherHasGoal = false;
 uint64_t lastGatherClickLog = 0;
@@ -191,6 +193,16 @@ void pulseInteract() {
     backgroundInput.pulseInteract();
   else
     keyboard.pulseInteract();
+}
+void pulseMount() {
+  if (mountVk <= 0)
+    return;
+  if (postSteer())
+    wasdInput.pulseMount();
+  else if (backgroundMouse)
+    backgroundInput.pulseMount();
+  else
+    keyboard.pulseMount();
 }
 bool pulseRightClick(int clientX, int clientY) {
   if (postSteer())
@@ -885,8 +897,8 @@ void movementControls() {
        {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH, EXPORT,
         ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305,
         LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, PROFESSION,
-        INTERACT_KEY, HARVEST_DLL, TOGGLE_HERBS, TOGGLE_MINING, TOGGLE_CHESTS,
-        TOGGLE_SKIN, AVOID_MOBS})
+        INTERACT_KEY, MOUNT_KEY, HARVEST_DLL, TOGGLE_HERBS, TOGGLE_MINING,
+        TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
@@ -1093,16 +1105,21 @@ void startMovement() {
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
 }
-int readInteractVk() {
+int readKeyVk(int id, int fallback) {
   wchar_t text[8]{};
-  GetWindowTextW(GetDlgItem(mainWindow, INTERACT_KEY), text, 8);
-  if (text[0]) {
-    wchar_t c = towupper(text[0]);
+  GetWindowTextW(GetDlgItem(mainWindow, id), text, 8);
+  for (wchar_t *p = text; *p; ++p) {
+    if (*p == L' ' || *p == L'\t')
+      continue;
+    wchar_t c = towupper(*p);
     if ((c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9'))
       return int(c);
+    break;
   }
-  return 'G';
+  return fallback;
 }
+int readInteractVk() { return readKeyVk(INTERACT_KEY, 'G'); }
+int readMountVk() { return readKeyVk(MOUNT_KEY, 0); }
 void applyGatherToggles() {
   GatherFilter filter;
   filter.herbs = SendMessageW(GetDlgItem(mainWindow, TOGGLE_HERBS), BM_GETCHECK, 0,
@@ -1243,9 +1260,14 @@ void startGather() {
   }
   gather.setLoop(routedPatrol.routed);
   interactVk = readInteractVk();
+  mountVk = readMountVk();
+  gather.setMountEnabled(mountVk > 0);
   keyboard.setInteractVk(interactVk);
   wasdInput.setInteractVk(interactVk);
   backgroundInput.setInteractVk(interactVk);
+  keyboard.setMountVk(mountVk);
+  wasdInput.setMountVk(mountVk);
+  backgroundInput.setMountVk(mountVk);
   gatherMode = true;
   dpsMode = false;
   movementPid = client.pid;
@@ -1302,7 +1324,8 @@ void gatherTick(WowClient &client, uint64_t now) {
       return true;
     return nav.pick(guess.x, guess.y, guess.z, hit);
   };
-  if (gather.phase() == GatherPhase::Harvest) {
+  if (gatherStationaryPhase(gather.phase()) &&
+      gather.phase() != GatherPhase::Combat) {
     obs.harvestStopped = harvestStop.update(client.state.position, now);
     harvestStopSampleAt = now;
     harvestStopDiag =
@@ -1464,7 +1487,7 @@ void gatherTick(WowClient &client, uint64_t now) {
                        lastMotionCmd.stallDisp < 0.5f &&
                        std::abs(headingError) < 0.35f &&
                        lastMotionCmd.vmapHit.empty() &&
-                       cmd.phase != GatherPhase::Harvest;
+                       !gatherStationaryPhase(cmd.phase);
   if (!stalled) {
     if (stallEpisode &&
         harvestHorizontal(client.state.position, stallMark) > 2.f)
@@ -1507,7 +1530,8 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   if (turnFallback == 2)
     forward = true;
-  const bool harvestHold = cmd.phase == GatherPhase::Harvest;
+  const bool harvestHold = gatherStationaryPhase(cmd.phase) &&
+                           cmd.phase != GatherPhase::Combat;
   if (harvestHold) {
     forward = false;
     dx = 0;
@@ -1540,6 +1564,8 @@ void gatherTick(WowClient &client, uint64_t now) {
   const bool harvestWatch =
       cmd.phase == GatherPhase::Harvest && dllHarvestAt &&
       dllHarvestGuid == gather.targetGuid();
+  if (cmd.mount)
+    pulseMount();
   if ((cmd.interact && obs.harvestStopped) || dllHarvestRetry || harvestWatch) {
     harvestInteract(client, cmd, now);
     if (cmd.interact || dllHarvestRetry)
@@ -2790,7 +2816,8 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   return 0;
 }
 void showAdvanced(bool show) {
-  const int ids[] = {DETACH,     INTERACT_KEY, OVERLAY,     OVERLAY_RANGE,
+  const int ids[] = {DETACH,     INTERACT_KEY, MOUNT_KEY,  OVERLAY,
+                     OVERLAY_RANGE,
                      INGAME_PATH,
                      SHOW_NPCS, SHOW_NAVMESH, WORLDMAP_MODE, TRAIL_HISTORY,
                      CENTER_LIVE, ZOOM_IN,    ZOOM_OUT,     DPS,
@@ -2831,25 +2858,26 @@ void layout() {
   place(ADVANCED, 16, 640, side - 32, 28);
   place(DETACH, 16, 676, side - 32, 26);
   place(INTERACT_KEY, 16, 708, 80, 24);
-  place(OVERLAY, 104, 708, side - 120, 24);
+  place(MOUNT_KEY, 104, 708, 80, 24);
+  place(OVERLAY, 16, 736, side - 32, 24);
   place(INGAME_PATH, 16, 668, side - 32, 22);
-  place(OVERLAY_RANGE, 16, 738, side - 32, 120);
-  place(SHOW_NPCS, 16, 770, side - 32, 22);
-  place(SHOW_NAVMESH, 16, 796, side - 32, 22);
-  place(WORLDMAP_MODE, 16, 824, side - 32, 120);
-  place(TRAIL_HISTORY, 16, 856, side - 32, 120);
-  place(CENTER_LIVE, 16, 888, 126, 26);
-  place(ZOOM_IN, 150, 888, 60, 26);
-  place(ZOOM_OUT, 216, 888, 60, 26);
-  place(DPS, 16, 922, side - 32, 26);
-  place(ROSTER, 16, 954, side - 32, 70);
+  place(OVERLAY_RANGE, 16, 764, side - 32, 120);
+  place(SHOW_NPCS, 16, 796, side - 32, 22);
+  place(SHOW_NAVMESH, 16, 822, side - 32, 22);
+  place(WORLDMAP_MODE, 16, 850, side - 32, 120);
+  place(TRAIL_HISTORY, 16, 882, side - 32, 120);
+  place(CENTER_LIVE, 16, 914, 126, 26);
+  place(ZOOM_IN, 150, 914, 60, 26);
+  place(ZOOM_OUT, 216, 914, 60, 26);
+  place(DPS, 16, 948, side - 32, 26);
+  place(ROSTER, 16, 980, side - 32, 70);
   for (int i = 0; i < 6; ++i)
-    place(300 + i, 16 + (i % 3) * 88, 1032 + (i / 3) * 30, 82, 24);
-  place(LIVE_START, 16, 1096, side - 32, 24);
-  place(LIVE_END, 16, 1124, side - 32, 24);
-  place(PLAN, 16, 1152, 126, 24);
-  place(SAMPLE, 150, 1152, 126, 24);
-  place(MOVE, 16, 1180, side - 32, 24);
+    place(300 + i, 16 + (i % 3) * 88, 1058 + (i / 3) * 30, 82, 24);
+  place(LIVE_START, 16, 1122, side - 32, 24);
+  place(LIVE_END, 16, 1150, side - 32, 24);
+  place(PLAN, 16, 1178, 126, 24);
+  place(SAMPLE, 150, 1178, 126, 24);
+  place(MOVE, 16, 1206, side - 32, 24);
   place(202, 16, 608, side - 32, 28);
   MoveWindow(canvas, D(side + 12), D(16), D(std::max(120, w - side - 28)),
              D(std::max(160, h - 52)), TRUE);
@@ -2900,6 +2928,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Avoid mobs", AVOID_MOBS, BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, AVOID_MOBS), BM_SETCHECK, BST_CHECKED, 0);
     child(L"EDIT", L"G", INTERACT_KEY, ES_AUTOHSCROLL | WS_TABSTOP);
+    child(L"EDIT", L"", MOUNT_KEY, ES_AUTOHSCROLL | WS_TABSTOP);
     child(L"BUTTON", L"Draw loop", LOOP_DRAW, WS_TABSTOP);
     child(L"BUTTON", L"Clear loop", LOOP_CLEAR, WS_TABSTOP);
     child(L"BUTTON", L"Save loop", LOOP_SAVE, WS_TABSTOP);

@@ -636,9 +636,289 @@ int main() {
   assert(!mobDetourAcceptable(100.f, 170.f));
   assert(isHarvestSpell(8613) && isHarvestSpell(50305));
 
+  auto finishHerbHarvest = [&](GatherController &ctrl, ClientState &who,
+                               GatherObservation &view, uint64_t &when) {
+    who.facing = std::atan2(0.f - who.position.y, 4.f - who.position.x);
+    who.castingSpellId = 0;
+    who.lootOpen = false;
+    who.mounted = false;
+    view.player = who;
+    view.harvestStopped = true;
+    ctrl.step(view, when, route, pick);
+    when += 40;
+    who.castingSpellId = 2366;
+    view.player = who;
+    ctrl.step(view, when, route, pick);
+    when += 40;
+    who.castingSpellId = 0;
+    who.lootOpen = true;
+    view.player = who;
+    ctrl.step(view, when, route, pick);
+    when += 40;
+    who.lootOpen = false;
+    view.player = who;
+    return ctrl.step(view, when, route, pick);
+  };
+
+  // Mounted arrival dismounts before harvest instead of stalling.
+  GatherController dismount;
+  dismount.setLoop(loop);
+  dismount.setProfession(GatherProfession::Herbalism);
+  dismount.setMountEnabled(true);
+  NearbySnapshot mountScan;
+  mountScan.valid = true;
+  mountScan.objects = {herb(41, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.health = 100;
+  player.inCombat = false;
+  player.mounted = true;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.gatherValid = true;
+  obs = {player, mountScan};
+  obs.harvestStopped = true;
+  dismount.start(0, player.position);
+  auto mountedArrive = dismount.step(obs, 10, route, pick);
+  assert(dismount.phase() == GatherPhase::Dismount);
+  assert(!mountedArrive.interact);
+  assert(mountedArrive.mount);
+  assert(!mountedArrive.moving);
+  player.mounted = false;
+  obs.player = player;
+  auto afterDismount = dismount.step(obs, 60, route, pick);
+  assert(dismount.phase() == GatherPhase::Harvest);
+  assert(!afterDismount.mount);
+  player.facing = std::atan2(0.f - player.position.y, 4.f - player.position.x);
+  obs.player = player;
+  auto harvestAfterDismount = dismount.step(obs, 110, route, pick);
+  assert(harvestAfterDismount.interact ||
+         dismount.phase() == GatherPhase::Harvest);
+
+  // After a finished harvest, remount before rejoining travel.
+  GatherController remount;
+  remount.setLoop(loop);
+  remount.setProfession(GatherProfession::Herbalism);
+  remount.setMountEnabled(true);
+  mountScan.objects = {herb(42, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, mountScan};
+  obs.harvestStopped = true;
+  remount.start(0, player.position);
+  remount.step(obs, 10, route, pick);
+  assert(remount.phase() == GatherPhase::Harvest);
+  uint64_t remountAt = 40;
+  auto harvested = finishHerbHarvest(remount, player, obs, remountAt);
+  assert(remount.phase() == GatherPhase::Remount);
+  assert(!harvested.moving);
+  assert(harvested.mount);
+  obs.harvestStopped = false;
+  auto waitStill = remount.step(obs, remountAt + 20, route, pick);
+  assert(remount.phase() == GatherPhase::Remount);
+  assert(!waitStill.mount);
+  assert(!waitStill.moving);
+  obs.harvestStopped = true;
+  player.castingSpellId = 1001;
+  obs.player = player;
+  auto mounting = remount.step(obs, remountAt + 80, route, pick);
+  assert(remount.phase() == GatherPhase::Remount);
+  assert(!mounting.mount);
+  player.castingSpellId = 0;
+  player.mounted = true;
+  obs.player = player;
+  auto mountedTravel = remount.step(obs, remountAt + 120, route, pick);
+  assert(mountedTravel.phase == GatherPhase::Rejoin ||
+         mountedTravel.phase == GatherPhase::Patrol);
+  assert(!mountedTravel.mount);
+
+  // Interrupted mount casts retry, then fall back so gathering never sticks.
+  GatherController interrupted;
+  interrupted.setLoop(loop);
+  interrupted.setProfession(GatherProfession::Herbalism);
+  interrupted.setMountEnabled(true);
+  mountScan.objects = {herb(43, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  obs = {player, mountScan};
+  obs.harvestStopped = true;
+  interrupted.start(0, player.position);
+  interrupted.step(obs, 10, route, pick);
+  remountAt = 40;
+  auto firstMount = finishHerbHarvest(interrupted, player, obs, remountAt);
+  assert(interrupted.phase() == GatherPhase::Remount);
+  assert(firstMount.mount);
+  player.castingSpellId = 1001;
+  obs.player = player;
+  interrupted.step(obs, remountAt + 40, route, pick);
+  player.castingSpellId = 0;
+  player.mounted = false;
+  obs.player = player;
+  auto interruptedTick = interrupted.step(obs, remountAt + 80, route, pick);
+  assert(interrupted.phase() == GatherPhase::Remount);
+  auto retryMount = interrupted.step(obs, remountAt + 120, route, pick);
+  assert(retryMount.mount);
+  auto mountTimeout = interrupted.step(obs, remountAt + 6200, route, pick);
+  assert(mountTimeout.phase == GatherPhase::Rejoin ||
+         mountTimeout.phase == GatherPhase::Patrol);
+  assert(interrupted.phase() != GatherPhase::Idle);
+
+  // Multi-tap veins remount only after the last tap.
+  GatherController veinMount;
+  veinMount.setLoop(loop);
+  veinMount.setProfession(GatherProfession::Mining);
+  veinMount.setMountEnabled(true);
+  NearbySnapshot veinMountScan;
+  veinMountScan.valid = true;
+  veinMountScan.objects = {herb(44, 1731, at(8, 0))};
+  player.position = at(0, 0);
+  player.facing = 0;
+  player.mounted = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, veinMountScan};
+  obs.harvestStopped = true;
+  veinMount.start(0, player.position);
+  veinMount.step(obs, 10, route, pick);
+  Position veinApproach;
+  assert(planApproachPoint(player.position, at(8, 0), pick, veinApproach));
+  if (veinMount.phase() != GatherPhase::Harvest) {
+    player.position = veinApproach;
+    obs.player = player;
+    veinMount.step(obs, 20, route, pick);
+  }
+  assert(veinMount.phase() == GatherPhase::Harvest);
+  uint64_t veinAt = 30;
+  for (int n = 0; n < 4; ++n) {
+    player.facing =
+        std::atan2(0.f - player.position.y, 8.f - player.position.x);
+    player.castingSpellId = 0;
+    player.lootOpen = false;
+    obs.player = player;
+    veinMount.step(obs, veinAt, route, pick);
+    veinAt += 50;
+    player.castingSpellId = 2575;
+    obs.player = player;
+    veinMount.step(obs, veinAt, route, pick);
+    veinAt += 50;
+    player.castingSpellId = 0;
+    player.lootOpen = true;
+    obs.player = player;
+    veinMount.step(obs, veinAt, route, pick);
+    veinAt += 50;
+    player.lootOpen = false;
+    obs.player = player;
+    auto tapDone = veinMount.step(obs, veinAt, route, pick);
+    veinAt += 50;
+    if (n < 3) {
+      assert(veinMount.phase() == GatherPhase::Harvest);
+      assert(!tapDone.mount);
+    }
+  }
+  assert(veinMount.taps() == 4);
+  assert(veinMount.phase() == GatherPhase::Remount);
+
+  // Combat skips remount and gathering continues on foot.
+  GatherController combatMount;
+  combatMount.setLoop(loop);
+  combatMount.setProfession(GatherProfession::Herbalism);
+  combatMount.setMountEnabled(true);
+  mountScan.objects = {herb(45, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, mountScan};
+  obs.harvestStopped = true;
+  combatMount.start(0, player.position);
+  combatMount.step(obs, 10, route, pick);
+  remountAt = 40;
+  finishHerbHarvest(combatMount, player, obs, remountAt);
+  assert(combatMount.phase() == GatherPhase::Remount);
+  player.inCombat = true;
+  obs.player = player;
+  auto combatSkip = combatMount.step(obs, remountAt + 20, route, pick);
+  assert(combatSkip.phase == GatherPhase::Rejoin ||
+         combatSkip.phase == GatherPhase::Patrol);
+  assert(!combatSkip.mount);
+  player.inCombat = false;
+  obs.player = player;
+
+  // Combat during a mount cast also falls back instead of waiting forever.
+  GatherController combatCast;
+  combatCast.setLoop(loop);
+  combatCast.setProfession(GatherProfession::Herbalism);
+  combatCast.setMountEnabled(true);
+  mountScan.objects = {herb(46, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  obs = {player, mountScan};
+  obs.harvestStopped = true;
+  combatCast.start(0, player.position);
+  combatCast.step(obs, 10, route, pick);
+  remountAt = 40;
+  finishHerbHarvest(combatCast, player, obs, remountAt);
+  player.castingSpellId = 1001;
+  player.inCombat = true;
+  obs.player = player;
+  auto combatCastTick = combatCast.step(obs, remountAt + 60, route, pick);
+  assert(combatCastTick.phase == GatherPhase::Rejoin ||
+         combatCastTick.phase == GatherPhase::Patrol);
+  player.castingSpellId = 0;
+  player.inCombat = false;
+  obs.player = player;
+
+  // Unset mount key disables auto-mount and remount, and a mounted stall
+  // times out instead of hanging forever.
+  GatherController noMount;
+  noMount.setLoop(loop);
+  noMount.setProfession(GatherProfession::Herbalism);
+  noMount.setMountEnabled(false);
+  mountScan.objects = {herb(47, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, mountScan};
+  obs.harvestStopped = true;
+  noMount.start(0, player.position);
+  noMount.step(obs, 10, route, pick);
+  remountAt = 40;
+  auto noMountDone = finishHerbHarvest(noMount, player, obs, remountAt);
+  assert(noMount.phase() == GatherPhase::Rejoin ||
+         noMount.phase() == GatherPhase::Patrol);
+  assert(!noMountDone.mount);
+
+  GatherController mountedNoKey;
+  mountedNoKey.setLoop(loop);
+  mountedNoKey.setProfession(GatherProfession::Herbalism);
+  mountedNoKey.setMountEnabled(false);
+  mountScan.objects = {herb(48, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.mounted = true;
+  obs = {player, mountScan};
+  obs.harvestStopped = true;
+  mountedNoKey.start(0, player.position);
+  auto mountedWait = mountedNoKey.step(obs, 10, route, pick);
+  assert(mountedNoKey.phase() == GatherPhase::Harvest);
+  assert(!mountedWait.mount);
+  assert(!mountedWait.interact);
+  auto mountedTimeout = mountedNoKey.step(obs, 4100, route, pick);
+  assert(mountedTimeout.phase == GatherPhase::Rejoin ||
+         mountedTimeout.phase == GatherPhase::Patrol);
+  assert(!mountedTimeout.mount);
+  player.mounted = false;
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
-               "close-range harvest, skip expiry, stuck recovery, and forward "
-               "loop re-anchor\n";
+               "close-range harvest, skip expiry, stuck recovery, forward "
+               "loop re-anchor, and mount/dismount/remount lifecycle\n";
 }
