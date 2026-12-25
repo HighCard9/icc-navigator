@@ -213,36 +213,61 @@ int main() {
   assert(mine.phase() == GatherPhase::Rejoin ||
          mine.phase() == GatherPhase::Patrol);
 
-  // Combat interrupt.
+  // Combat away from a node must not pause Patrol.
   GatherController combat;
   combat.setLoop(loop);
-  player.position = at(0, 0);
-  player.inCombat = false;
-  obs = {player, {}};
-  obs.scan.valid = true;
-  combat.start(0, player.position);
-  combat.step(obs, 10, route, pick);
-  player.inCombat = true;
-  obs.player = player;
-  auto paused = combat.step(obs, 20, route, pick);
-  assert(paused.phase == GatherPhase::Combat && !paused.moving);
-  player.inCombat = false;
-  obs.player = player;
-  auto resumed = combat.step(obs, 30, route, pick);
-  assert(resumed.phase == GatherPhase::Rejoin ||
-         resumed.phase == GatherPhase::Patrol);
-
-  // Combat stays paused past 20s and resumes when the flag clears.
-  GatherController longCombat;
-  longCombat.setLoop(loop);
   player.position = at(0, 0);
   player.health = 100;
   player.inCombat = false;
   player.gatherValid = true;
   obs = {player, {}};
   obs.scan.valid = true;
+  combat.start(0, player.position);
+  auto patrolTick = combat.step(obs, 10, route, pick);
+  assert(patrolTick.phase == GatherPhase::Patrol && patrolTick.moving);
+  player.inCombat = true;
+  obs.player = player;
+  auto patrolCombat = combat.step(obs, 20, route, pick);
+  assert(patrolCombat.phase == GatherPhase::Patrol && patrolCombat.moving);
+  player.inCombat = false;
+  obs.player = player;
+  auto resumed = combat.step(obs, 30, route, pick);
+  assert(resumed.phase == GatherPhase::Patrol && resumed.moving);
+
+  // Distant GoToNode keeps moving through combat.
+  GatherController farFight;
+  farFight.setLoop(loop);
+  farFight.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot farFightScan;
+  farFightScan.valid = true;
+  farFightScan.objects = {herb(31, 1617, at(30, 20))};
+  player.position = at(0, 0);
+  player.inCombat = false;
+  obs = {player, farFightScan};
+  farFight.start(0, player.position);
+  auto going = farFight.step(obs, 10, route, pick);
+  assert(going.phase == GatherPhase::GoToNode && going.moving);
+  assert(gatherHorizontal(player.position, at(30, 20)) > 6.0f);
+  player.inCombat = true;
+  obs.player = player;
+  auto goingCombat = farFight.step(obs, 20, route, pick);
+  assert(goingCombat.phase == GatherPhase::GoToNode && goingCombat.moving);
+
+  // Harvest combat pauses, stays paused past 20s, then resumes the node.
+  GatherController longCombat;
+  longCombat.setLoop(loop);
+  longCombat.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot harvestScan;
+  harvestScan.valid = true;
+  harvestScan.objects = {herb(32, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.health = 100;
+  player.inCombat = false;
+  player.gatherValid = true;
+  obs = {player, harvestScan};
   longCombat.start(0, player.position);
   longCombat.step(obs, 10, route, pick);
+  assert(longCombat.phase() == GatherPhase::Harvest);
   player.inCombat = true;
   obs.player = player;
   auto stillPaused = longCombat.step(obs, 20, route, pick);
@@ -257,8 +282,62 @@ int main() {
   obs.player = player;
   auto afterCombat = longCombat.step(obs, 45100, route, pick);
   assert(afterCombat.stopReason.empty());
-  assert(afterCombat.phase == GatherPhase::Rejoin ||
-         afterCombat.phase == GatherPhase::Patrol);
+  assert(afterCombat.phase == GatherPhase::Harvest);
+  assert(longCombat.targetGuid() == 32);
+
+  // GoToNode within 6 yd pauses for combat, then returns to the node if the
+  // fight pulled the character slightly away.
+  GatherController nearFight;
+  nearFight.setLoop(loop);
+  nearFight.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot nearScan;
+  nearScan.valid = true;
+  nearScan.objects = {herb(33, 1617, at(10, 0))};
+  player.position = at(4.5f, 0);
+  player.inCombat = false;
+  player.health = 100;
+  obs = {player, nearScan};
+  nearFight.start(0, player.position);
+  nearFight.step(obs, 10, route, pick);
+  assert(nearFight.phase() == GatherPhase::GoToNode);
+  assert(gatherHorizontal(player.position, at(10, 0)) <= 6.0f);
+  player.inCombat = true;
+  obs.player = player;
+  auto nearPaused = nearFight.step(obs, 20, route, pick);
+  assert(nearPaused.phase == GatherPhase::Combat && !nearPaused.moving);
+  player.position = at(4.0f, 0);
+  player.inCombat = false;
+  obs.player = player;
+  auto nearResume = nearFight.step(obs, 30, route, pick);
+  assert(nearResume.phase == GatherPhase::GoToNode ||
+         nearResume.phase == GatherPhase::Harvest);
+  assert(nearFight.targetGuid() == 33);
+
+  // If the node despawns during harvest combat, rejoin the loop.
+  GatherController goneNode;
+  goneNode.setLoop(loop);
+  goneNode.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot goneScan;
+  goneScan.valid = true;
+  goneScan.objects = {herb(34, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.inCombat = false;
+  obs = {player, goneScan};
+  goneNode.start(0, player.position);
+  goneNode.step(obs, 10, route, pick);
+  assert(goneNode.phase() == GatherPhase::Harvest);
+  player.inCombat = true;
+  obs.player = player;
+  goneNode.step(obs, 20, route, pick);
+  assert(goneNode.phase() == GatherPhase::Combat);
+  goneScan.objects.clear();
+  obs.scan = goneScan;
+  player.inCombat = false;
+  obs.player = player;
+  auto goneResume = goneNode.step(obs, 30, route, pick);
+  assert(goneResume.phase == GatherPhase::Rejoin ||
+         goneResume.phase == GatherPhase::Patrol);
+
   player.health = 0;
   player.inCombat = true;
   obs.player = player;
@@ -286,7 +365,9 @@ int main() {
   rejoinCtrl.step(obs, 10, countingRoute, pick);
   player.inCombat = true;
   obs.player = player;
-  rejoinCtrl.step(obs, 20, countingRoute, pick);
+  auto rejoinCombat = rejoinCtrl.step(obs, 20, countingRoute, pick);
+  assert(rejoinCombat.phase != GatherPhase::Combat);
+  rejoinCtrl.abandonAndAdvance(25, "Test rejoin after leaving a node.");
   player.inCombat = false;
   obs.player = player;
   auto rejoinTick = rejoinCtrl.step(obs, 30, countingRoute, pick);
@@ -294,6 +375,8 @@ int main() {
   assert(rejoinRoutes >= 1);
   int afterEntry = rejoinRoutes;
   for (uint64_t t = 80; t <= 400; t += 50) {
+    player.inCombat = true;
+    obs.player = player;
     rejoinTick = rejoinCtrl.step(obs, t, countingRoute, pick);
     assert(rejoinTick.phase == GatherPhase::Rejoin);
     assert(rejoinTick.moving);

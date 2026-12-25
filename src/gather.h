@@ -310,11 +310,28 @@ public:
     const bool scanning = phase_ == GatherPhase::Patrol ||
                           phase_ == GatherPhase::GoToNode ||
                           phase_ == GatherPhase::Rejoin;
-    if (obs.player.gatherValid && obs.player.inCombat) {
-      enter(GatherPhase::Combat, now, "Combat flag set; gathering paused.");
+    const bool atHarvestNode =
+        phase_ == GatherPhase::Harvest ||
+        (phase_ == GatherPhase::GoToNode && targetGuid_ != 0 &&
+         gatherHorizontal(obs.player.position, target_.position) <= 6.0f);
+    if (obs.player.gatherValid && obs.player.inCombat && atHarvestNode) {
+      enter(GatherPhase::Combat, now,
+            "Combat at the harvest node; gathering paused.");
     } else if (phase_ == GatherPhase::Combat &&
                (!obs.player.gatherValid || !obs.player.inCombat)) {
-      enter(GatherPhase::Rejoin, now, "Combat ended; rejoining the loop.");
+      if (auto *live = targetGuid_ ? findNode(nodes, targetGuid_) : nullptr) {
+        target_ = *live;
+        if (gatherHorizontal(obs.player.position, target_.position) <= 4.8f)
+          enter(GatherPhase::Harvest, now,
+                "Combat ended; finishing the harvest.");
+        else
+          enter(GatherPhase::GoToNode, now,
+                "Combat ended; returning to the node.");
+      } else {
+        targetGuid_ = 0;
+        enter(GatherPhase::Rejoin, now,
+              "Combat ended; node gone, rejoining the loop.");
+      }
     }
 
     if (phase_ == GatherPhase::Combat) {
