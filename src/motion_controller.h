@@ -2,6 +2,7 @@
 #include "client_state.h"
 #include "movement.h"
 #include "navigation.h"
+#include "vmap_collision.h"
 #include "outdoor_recovery.h"
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,8 @@ struct MotionCommand {
   std::string replanReason;
   std::string jumpReason;
   std::string forwardGate;
+  std::string vmapHit;
+  bool vmapJumpable = false;
   size_t waypoint = 0;
   int unstickAttempts = 0;
   float stallMs = 0;
@@ -45,6 +48,8 @@ class MotionController {
   OutdoorUnstick unstick_;
   Position unstickAnchor_{};
   bool haveUnstickAnchor_ = false;
+  bool haveDetour_ = false;
+  float detourYaw_ = 0;
 
   static Position mix(Position a, Position b, float t) {
     return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
@@ -205,7 +210,8 @@ public:
       skipBehindAlongTrack(s.position);
   }
 
-  MotionCommand step(const ClientState &s, uint64_t now, Navigation *nav) {
+  MotionCommand step(const ClientState &s, uint64_t now, Navigation *nav,
+                     VmapCollision *vmaps = nullptr) {
     MotionCommand d;
     auto fail = [&](const char *reason) {
       active_ = false;
@@ -328,6 +334,54 @@ public:
       }
     }
 
+    bool tallVmap = false;
+    if (vmaps && outdoor_) {
+      vmaps->prepare(s.position);
+      auto probe = [&](float yaw, float dist, float height) {
+        Position to{s.position.x + dist * std::cos(yaw),
+                    s.position.y + dist * std::sin(yaw), s.position.z + height};
+        Position from = s.position;
+        from.z += height;
+        return vmaps->raycast(from, to);
+      };
+      const float look = 3.2f;
+      auto waist = probe(s.facing, look, VmapCollision::kWaistYards);
+      auto knee = probe(s.facing, look, VmapCollision::kKneeYards);
+      Position pathTo = points_[std::min(next_, points_.size() - 1)];
+      pathTo.z = s.position.z;
+      float pathYaw = std::atan2(pathTo.y - s.position.y, pathTo.x - s.position.x);
+      auto pathWaist = probe(pathYaw, look, VmapCollision::kWaistYards);
+      VmapHit hit = waist.hit ? waist : (pathWaist.hit ? pathWaist : knee);
+      if (hit.hit) {
+        auto high = probe(s.facing, look, VmapCollision::kJumpClearYards);
+        hit.jumpable = knee.hit && !waist.hit && !high.hit;
+        hit.obstacleTop = hit.jumpable ? knee.point.z : hit.point.z;
+        vmaps->rememberHit(hit);
+        d.vmapHit = hit.model;
+        d.vmapJumpable = hit.jumpable;
+        tallVmap = !hit.jumpable;
+        if (tallVmap) {
+          if (!haveDetour_) {
+            auto left = probe(s.facing + 1.15f, look, VmapCollision::kWaistYards);
+            auto right = probe(s.facing - 1.15f, look, VmapCollision::kWaistYards);
+            float side = !left.hit ? 1.f : (!right.hit ? -1.f : 1.f);
+            detourYaw_ = RouteFollower::angle(s.facing + side * 1.5707963f);
+            haveDetour_ = true;
+          }
+          d.headingError = RouteFollower::angle(detourYaw_ - s.facing);
+          d.turn = d.headingError > 0 ? 1 : -1;
+          auto stepClear = probe(detourYaw_, 1.4f, VmapCollision::kWaistYards);
+          d.forward = std::abs(d.headingError) < 0.28f && !stepClear.hit;
+          d.forwardGate = "vmap obstacle: steer around";
+        } else {
+          haveDetour_ = false;
+          if (d.forward && hit.jumpable) {
+            d.forwardGate = "low vmap obstacle; jump only after a real stall";
+          }
+        }
+      }
+    }
+
     // Jump/unstick only after W was actually allowed and the character is
     // aligned. Mesh-edge or lookahead blocks alone must not hop.
     if (outdoor_) {
@@ -341,6 +395,10 @@ public:
                      ? (d.headingError > 0 ? 1 : -1)
                      : 0;
         d.jump = unstick_.consumeJump();
+        if (d.jump && tallVmap) {
+          d.jump = false;
+          d.jumpReason.clear();
+        }
         if (d.jump)
           d.jumpReason = unstick_.lastJumpReason();
         d.unstickAttempts = unstick_.attempts();

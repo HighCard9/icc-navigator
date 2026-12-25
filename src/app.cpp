@@ -26,6 +26,7 @@
 #include "routed_patrol.h"
 #include "movement_diag.h"
 #include "build_info.h"
+#include "vmap_collision.h"
 #include "stop_hotkey.h"
 #include <algorithm>
 #include <cmath>
@@ -71,6 +72,7 @@ float overlayRange = 5;
 constexpr float overlayRanges[] = {5, 8, 10, 20, 30, 40};
 uint64_t overlayPollAt = 0;
 Navigation nav;
+VmapCollision vmaps;
 RouteResult route;
 int selectedMap = 0;
 bool canvasPanning = false;
@@ -359,6 +361,12 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.stallDisp = lastMotionCmd.stallDisp;
   sample.replanCount = moveDiag.replans();
   sample.replanReason = lastMotionCmd.replanReason;
+  sample.vmapHit = lastMotionCmd.vmapHit;
+  sample.vmapJumpable = lastMotionCmd.vmapJumpable;
+  if (vmaps.lastHit().hit) {
+    sample.vmapDistance = vmaps.lastHit().distance;
+    sample.vmapPoint = vmaps.lastHit().point;
+  }
   sample.jump = lastMotionCmd.jump;
   sample.rightClick = rightClick;
   if (backgroundWasd) {
@@ -619,11 +627,26 @@ void loadMap() {
   auto directory = currentMapDirectory();
   if (nav.load(directory, error, mapId)) {
     nav.prepare(mapProfiles[selectedMap].sampleStart, 900.f);
+    std::string vmapError;
+    auto vmapDir = appDir / L"data" / L"vmaps";
+    if (!std::filesystem::exists(vmapDir))
+      vmapDir = appDir / L"vmaps";
+    if (vmaps.load(vmapDir, mapId, vmapError)) {
+      nav.setVmaps(&vmaps);
+      vmaps.prepare(mapProfiles[selectedMap].sampleStart);
+    } else {
+      nav.setVmaps(nullptr);
+      log(widen(vmaps.status()));
+    }
     std::wstring message =
         widen(loadedMapName(mapId, nav.indexedTileCount())) + L"  |  " +
         std::to_wstring(nav.tileCount()) + L"/" +
         std::to_wstring(nav.indexedTileCount()) + L" tiles  |  " +
         directory.filename().wstring();
+    if (!vmaps.loaded())
+      message += L"  |  VMaps missing: fences/doodads not detected";
+    else
+      message += L"  |  VMaps ready";
     SetWindowTextW(meshLabel, message.c_str());
     log(message);
     sampleRoute();
@@ -776,16 +799,16 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
 }
 bool driveMotion(WowClient &client, Position dest, uint64_t now, bool &forward,
                  float &headingError, int &turn, std::wstring &stopReason) {
-  auto cmd = motion.step(client.state, now, &nav);
+  auto cmd = motion.step(client.state, now, &nav, &vmaps);
   lastMotionCmd = cmd;
   if (cmd.replan && outdoorLiveReroute()) {
     if (!applyLiveRoute(client, dest, now, true) && !moving)
       return false;
-    cmd = motion.step(client.state, now, &nav);
+    cmd = motion.step(client.state, now, &nav, &vmaps);
   }
   if (!cmd.stopReason.empty()) {
     if (outdoorLiveReroute() && applyLiveRoute(client, dest, now, false))
-      cmd = motion.step(client.state, now, &nav);
+      cmd = motion.step(client.state, now, &nav, &vmaps);
     else {
       stopReason = widen(cmd.stopReason);
       return false;

@@ -9,6 +9,26 @@ Click-to-move and gather now share one 50 ms controller: bend-aware lookahead, a
 
 Gathering routes the entire closed patrol loop through the same Detour + clearance pipeline as click-to-move, then walks that cached navmesh polyline. Node detours and rejoins are full routes onto the routed loop, planned once per phase. Jump fires only after W has been held and the character stays aligned without moving for about 0.9 seconds. Export diagnostics writes a timestamped JSON file with a movement summary, 60 seconds of ticks, events, and per-route/loop planning details. A rolling log is kept in `logs/navigator-YYYYMMDD.log` next to the executable.
 
+## VMap obstacle detection
+
+Fences, posts, and many M2 doodads are absent from the outdoor navmesh. When
+TrinityCore 3.3.5a vmaps are in `data/vmaps/` or `vmaps/`, each movement tick
+raycasts at knee and waist height about 3 yards ahead. A tall hit steers around
+the obstacle and replans. A low hit is jumpable only after the existing stall
+rule: W held, facing the aim point, and less than 0.5 yards of movement for
+0.9 seconds. Route segments are also rejected when they cross a vmap obstacle.
+Missing vmaps leave a status hint and fall back to navmesh movement.
+
+Produce the vmaps with TrinityCore `vmap4extractor` and `vmap4assembler` from
+the owner's 3.3.5a `Data` folder, then copy the `vmaps` directory next to the
+executable. See `data/README.md`.
+
+Part 2, not shipped here: regenerate outdoor `.mmtile` files with doodad
+collision baked in. Use TrinityCore 3.3.5 `mmaps_generator` with the matching
+vmaps so Recast voxelizes those models, and keep the generator-v5 `.mmap` /
+`.mmtile` layout Navigator already loads. Until that dataset exists, the
+runtime raycast is the fence check.
+
 ## Outdoor WASD reliability in 0.12.1
 
 - Live outdoor replans no longer fire every 1.2 seconds while the character is already on-route. Recovery still runs for off-route slips, hill/ledge Z-drops, sustained forward-guard blocks, and genuine stalls. A 1.5 second replan cooldown and a multi-second stuck window stop false `"still stuck after multiple live replans"` trips while sprinting.

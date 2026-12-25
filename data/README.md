@@ -22,6 +22,27 @@ Navigator loads the directory with more map-0 tiles. ICC remains `data/mmaps/631
 file sizes and checksums. Map binaries are intentionally ignored by Git. See
 `../SOURCES.md` for provenance and licensing scope.
 
+## VMaps for fences and doodads
+
+Outdoor `.mmtile` meshes omit many fences, posts, and M2 doodads. Navigator can
+raycast TrinityCore 3.3.5a vmaps when they are present.
+
+From a 3.3.5a client directory, using TrinityCore 3.3.5 tools:
+
+1. Run `vmap4extractor` (maps should already be extracted).
+2. `mkdir vmaps`
+3. Run `vmap4assembler Buildings vmaps`
+4. Copy the resulting `vmaps` folder to `data/vmaps/` or `vmaps/` beside
+   `ICCNavigator.exe`.
+
+The folder must contain `000.vmtree` / `001.vmtree` / `530.vmtree` / `571.vmtree`,
+the matching `*_XX_YY.vmtile` files, and the `.vmo` model files. If those files
+are missing, Navigator shows `VMaps missing: fences/doodads not detected` and
+keeps using the navmesh only.
+
+`ExtractWowMaps.exe` still extracts world-map artwork only. It does not build
+vmaps.
+
 ## World and zone map artwork
 
 Run `ExtractWowMaps.exe` on a WoW 3.3.5a `Data` folder to write

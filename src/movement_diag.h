@@ -27,6 +27,10 @@ struct MovementTickSample {
   float stallDisp = 0;
   int replanCount = 0;
   std::string replanReason;
+  std::string vmapHit;
+  bool vmapJumpable = false;
+  float vmapDistance = 0;
+  Position vmapPoint{};
 };
 
 struct MovementEvent {
@@ -217,7 +221,11 @@ public:
         << esc(s.forwardGate) << "\",\"unstick_attempts\":" << s.unstickAttempts
         << ",\"stall_ms\":" << s.stallMs << ",\"stall_disp\":" << s.stallDisp
         << ",\"replans\":" << s.replanCount << ",\"replan_reason\":\""
-        << esc(s.replanReason) << "\"}";
+        << esc(s.replanReason) << "\",\"vmap_hit\":\"" << esc(s.vmapHit)
+        << "\",\"vmap_jumpable\":" << (s.vmapJumpable ? "true" : "false")
+        << ",\"vmap_distance\":" << s.vmapDistance << ",\"vmap_point\":["
+        << s.vmapPoint.x << ',' << s.vmapPoint.y << ',' << s.vmapPoint.z
+        << "]}";
     }
     if (!ticks_.empty())
       f << '\n' << "  ";

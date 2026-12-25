@@ -1,4 +1,5 @@
 #include "navigation.h"
+#include "vmap_collision.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -773,6 +774,13 @@ bool Navigation::walkableSegment(Position start, Position end,
       std::hypot(closest[0] - b[0], closest[2] - b[2]) > 0.08f ||
       std::abs(closest[1] - target.z) > vertical)
     return false;
+  if (vmaps_) {
+    vmaps_->prepare(start);
+    // Tall obstacles invalidate the segment. Low jumpable fences stay on the
+    // path so a real stall can still trigger the jump rule.
+    if (!vmaps_->segmentClear(start, target, VmapCollision::kWaistYards))
+      return false;
+  }
   if (margin <= 0)
     return true;
   int samples = std::max(1, int(std::ceil(distance(start, end) / 0.3f)));

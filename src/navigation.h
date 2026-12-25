@@ -29,6 +29,7 @@ struct RouteResult {
   std::string clamps;
   std::string clearanceTier;
 };
+class VmapCollision;
 class Navigation {
 public:
   Navigation() = default;
@@ -51,6 +52,7 @@ public:
   static constexpr float outdoorWallMargin = 0.6f;
   float wallClearance(Position point, float radius = 3.0f) const;
   bool walkableSegment(Position start, Position end, float margin = 0) const;
+  void setVmaps(VmapCollision *vmaps) { vmaps_ = vmaps; }
   bool outdoor() const;
   int tileCount() const { return tiles_; }
   int indexedTileCount() const { return int(index_.size()); }
@@ -81,6 +83,7 @@ private:
   float corridorMinX_ = 0, corridorMaxX_ = 0, corridorMinY_ = 0,
         corridorMaxY_ = 0;
   bool havePlayerKeep_ = false, haveCorridorKeep_ = false;
+  VmapCollision *vmaps_ = nullptr;
   void clear();
   bool loadIndexedTile(TileIndex &tile, std::string &error);
   bool loadWorldBox(float minX, float maxX, float minY, float maxY);
