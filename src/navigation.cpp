@@ -481,6 +481,19 @@ bool Navigation::snapDestination(float x, float y, float z, Position &out) {
   return ok;
 }
 
+bool Navigation::onGround(Position point) {
+  if (!query_ || !valid(point))
+    return false;
+  if (lazy_ || outdoor())
+    prepare(point, 900.f);
+  dtPolyRef ref = 0;
+  Position snapped;
+  if (ground(point, ref, snapped))
+    return true;
+  Position hit;
+  return pick(point.x, point.y, point.z, hit);
+}
+
 bool Navigation::pick(float x, float y, float z, Position &out) {
   if (!query_ || !valid({x, y, z}))
     return false;

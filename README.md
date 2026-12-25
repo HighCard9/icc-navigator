@@ -1,7 +1,16 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.12.0 experimental** draws extracted WoW 3.3.5a continent and zone map artwork under the outdoor canvas, on top of Background WASD, gathering, live ground navigation, Icecrown Citadel, Stormwind, the world overlay, and W + right-mouse movement.
+Version **0.12.1 experimental** hardens Background WASD and outdoor recovery for live Eastern Kingdoms walking, including multi-instance F8 stop, jump-then-detour unstick, and smoother outdoor lookahead, on top of the 0.12.0 world-map artwork.
+
+## Outdoor WASD reliability in 0.12.1
+
+- Live outdoor replans no longer fire every 1.2 seconds while the character is already on-route. Recovery still runs for off-route slips, hill/ledge Z-drops, sustained forward-guard blocks, and genuine stalls. A 1.5 second replan cooldown and a multi-second stuck window stop false `"still stuck after multiple live replans"` trips while sprinting.
+- `follower.replace` skips leading waypoints that sit behind or within about 4 yards of a moving character, so a freshly snapped Detour path cannot reverse pursuit.
+- Background WASD waits about 100 ms after releasing A/D before another pulse, uses a wider deadband, and ignores a single >90° noisy reverse frame.
+- Brushing a tree-trunk navmesh cutout outdoors no longer hard-stops immediately. Nearby walkable ground is snapped and the route is rebuilt; ICC still stops at once if the live position leaves the indoor mesh.
+- If W is held and the character moves less than 0.6 yards in about 1.2 seconds, Navigator taps jump first, then a 55° sidestep on the next snag.
+- Extra `ICCNavigator.exe` copies can still Start Move / Start Gather when F8 `RegisterHotKey` is already owned; every instance polls F8 on the movement timer.
 
 ## WoW world map artwork in 0.12.0
 

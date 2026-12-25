@@ -1,3 +1,9 @@
+ICC NAVIGATOR 0.12.1 EXPERIMENTAL -- OUTDOOR WASD RELIABILITY
+Straight outdoor walking no longer rebuilds the route every 1.2 seconds.
+Tree-trunk cutouts snap back onto nearby ground instead of hard-stopping.
+A snag taps jump, then sidesteps if still stuck. Extra Navigator copies keep
+Start Move available and poll F8 even when another process owns the hotkey.
+
 ICC NAVIGATOR 0.12.0 EXPERIMENTAL -- WOW WORLD MAP ARTWORK
 Run ExtractWowMaps.exe on your 3.3.5a Data folder to fill data\worldmaps.
 The outdoor canvas then shows continent maps, plus the single best zone map,

@@ -61,3 +61,5 @@ g++ $MAP_CFLAGS tools/extract_wow_maps.cpp src/world_map_image.cpp src/world_map
   .checks/miniz.o .checks/miniz_tinfl.o .checks/miniz_tdef.o .checks/blast.o .checks/bzlib.o \
   .checks/compress.o .checks/decompress.o .checks/blocksort.o .checks/huffman.o .checks/crctable.o .checks/randtable.o -o .checks/extract_wow_maps
 .checks/extract_wow_maps >/dev/null || test $? -eq 1
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/outdoor_recovery_test.cpp -o .checks/outdoor_recovery_test
+.checks/outdoor_recovery_test

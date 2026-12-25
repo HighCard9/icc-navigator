@@ -26,7 +26,7 @@ int main() {
     assert(std::abs(steer.turnRate() - actual) < 0.25f);
   }
 
-  // Deadband hysteresis: enter near 0.08 rad, stay engaged until ~0.035 rad.
+  // Deadband hysteresis: enter near 0.10 rad, stay engaged until ~0.045 rad.
   {
     WasdSteering steer;
     steer.reset(0, 0);
@@ -40,9 +40,9 @@ int main() {
     assert(!leave.a && !leave.d);
     // After release, a residual error below the enter threshold must not
     // restart turning; that hysteresis is what keeps straight segments quiet.
-    auto quiet = steer.step(0.38f, 0.05f, true, false, 300);
+    auto quiet = steer.step(0.38f, 0.05f, true, false, 350);
     assert(!quiet.a && !quiet.d);
-    auto reenter = steer.step(0.38f, 0.09f, true, false, 350);
+    auto reenter = steer.step(0.38f, 0.12f, true, false, 400);
     assert(reenter.a && !reenter.d);
   }
 
@@ -102,8 +102,39 @@ int main() {
     steer.reset(0, 0);
     auto start = steer.step(0, 0.12f, true, false, 50);
     assert(start.a && start.w);
-    auto later = steer.step(0.02f, 0.10f, true, false, 150);
+    auto later = steer.step(0.02f, 0.08f, true, false, 200);
     assert(!later.a && !later.d);
+  }
+
+  // Settle window covers WoW's unfocused key-up latency so a stale facing
+  // sample cannot fire a second A pulse or an immediate D reversal.
+  {
+    WasdSteering steer;
+    steer.reset(0, 0);
+    auto first = steer.step(0, 0.18f, true, false, 50);
+    assert(first.a && !first.d);
+    auto midPulse = steer.step(0, 0.18f, true, false, 80);
+    assert(midPulse.a && !midPulse.d);
+    auto released = steer.step(0, 0.18f, true, false, 140);
+    assert(!released.a && !released.d);
+    auto stale = steer.step(0, 0.18f, true, false, 190);
+    assert(!stale.a && !stale.d);
+    auto reverse = steer.step(0, -0.25f, true, false, 200);
+    assert(!reverse.a && !reverse.d);
+    auto afterSettle = steer.step(0, 0.18f, true, false, 250);
+    assert(afterSettle.a && !afterSettle.d);
+  }
+
+  // A single >90 degree noisy reverse sample cannot slam A into D.
+  {
+    WasdSteering steer;
+    steer.reset(0, 0);
+    auto hold = steer.step(0, 1.20f, true, false, 50);
+    assert(hold.a && !hold.d);
+    auto noise = steer.step(0, -2.00f, true, false, 100);
+    assert(noise.a && !noise.d);
+    auto confirm = steer.step(0, -2.00f, true, false, 150);
+    assert(!confirm.a && !confirm.d);
   }
 
   // Gentle/medium curves keep W; sharp errors and gather facing release W.
@@ -173,6 +204,7 @@ int main() {
     assert(scanCodeForVk('A') == 0x1E);
     assert(scanCodeForVk('D') == 0x20);
     assert(scanCodeForVk('G') == 0x22);
+    assert(scanCodeForVk(0x20) == 0x39);
     assert(keyMessageLParam(0x11, true) == 0x00110001u);
     assert(keyMessageLParam(0x11, false) == 0xC0110001u);
     PostMessageKeys keys;
@@ -193,6 +225,9 @@ int main() {
     keys.setInteractVk('G');
     assert(keys.interactDown(emit) && keys.interactHeld());
     assert(sent.back().vk == 'G' && sent.back().lParam == 0x00220001u);
+    assert(keys.jumpDown(emit) && keys.jumpHeld());
+    assert(sent.back().vk == 0x20 && sent.back().lParam == 0x00390001u);
+    assert(keys.jumpUp(emit) && !keys.jumpHeld());
     assert(keys.stop(emit) && !keys.held());
     bool sawWUp = false, sawDUp = false, sawGUp = false;
     for (const auto &k : sent) {

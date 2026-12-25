@@ -42,8 +42,15 @@ class RouteFollower {
       return d;
     }();
     const float bend = upcomingBend(from);
-    const float look =
-        bend > 0.55f ? 1.8f : std::clamp(remainToEnd, 2.6f, 5.2f);
+    // Outdoor pure pursuit keeps a 4.5-6 yard carrot so dense Recast vertices
+    // cannot yank heading. Near arrival the carrot clamps to the remaining path.
+    float look;
+    if (liveReplan_) {
+      look = remainToEnd < 4.5f ? remainToEnd
+                                : std::clamp(remainToEnd, 4.5f, 6.0f);
+    } else {
+      look = bend > 0.55f ? 1.8f : std::clamp(remainToEnd, 2.6f, 5.2f);
+    }
     Position cursor = from;
     float left = look;
     size_t i = next_ ? next_ - 1 : 0;
@@ -108,7 +115,45 @@ public:
   void setLiveReplan(bool enabled) { liveReplan_ = enabled; }
   bool active() const { return active_; }
   bool forwarding() const { return forward_; }
+  size_t waypoint() const { return next_; }
+  Position pursuitTarget(Position from) const { return lookahead(from); }
   void stop() { active_ = false; }
+  float distanceToRoute(Position p) const {
+    if (points_.empty())
+      return 1e9f;
+    if (points_.size() == 1)
+      return horizontal(p, points_.front());
+    float best = 1e9f;
+    const size_t begin = next_ ? next_ - 1 : 0;
+    for (size_t i = begin; i + 1 < points_.size(); ++i) {
+      Position a = points_[i], b = points_[i + 1];
+      float dx = b.x - a.x, dy = b.y - a.y;
+      float length2 = dx * dx + dy * dy;
+      float t = length2 > 1e-6f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) /
+                                                 length2,
+                                             0.0f, 1.0f)
+                                : 0;
+      best = std::min(best, horizontal(p, mix(a, b, t)));
+    }
+    return best;
+  }
+  void advancePastPassed(const ClientState &s) {
+    if (points_.size() < 2)
+      return;
+    const float fx = std::cos(s.facing), fy = std::sin(s.facing);
+    // Skip leading waypoints that sit on top of or behind a moving character.
+    // The final destination is never skipped.
+    while (next_ + 1 < points_.size()) {
+      const Position &wp = points_[next_];
+      const float dist = horizontal(s.position, wp);
+      const float ahead =
+          (wp.x - s.position.x) * fx + (wp.y - s.position.y) * fy;
+      if (dist <= 4.0f || ahead < 0.0f)
+        ++next_;
+      else
+        break;
+    }
+  }
   void replace(const std::vector<Position> &points, const ClientState &s,
                uint64_t now) {
     const bool keepForward = forward_;
@@ -125,8 +170,11 @@ public:
       forward_ = false;
       return;
     }
+    advancePastPassed(s);
+    const Position &pursuit =
+        next_ < points_.size() ? points_[next_] : points_.back();
     float heading =
-        angle(std::atan2(points[1].y - s.position.y, points[1].x - s.position.x) -
+        angle(std::atan2(pursuit.y - s.position.y, pursuit.x - s.position.x) -
               s.facing);
     // Keep W if the new heading is still aligned after a slip recovery.
     forward_ = keepForward && std::abs(heading) < 0.35f;
@@ -169,7 +217,7 @@ public:
     if (horizontal(s.position, previous_) > std::max(2.0f, dt * 14.0f) ||
         std::abs(s.position.z - previous_.z) > 4)
       return recover("Position jumped unexpectedly. Recalculate the route.");
-    if (liveReplan_ && std::abs(s.position.z - previous_.z) > 2.0f)
+    if (liveReplan_ && std::abs(s.position.z - previous_.z) > 2.5f)
       return recover("Height dropped after a hill or ledge slip.");
     previous_ = s.position;
     previousTime_ = now;
@@ -202,7 +250,8 @@ public:
                               : 0;
     Position projected{from.x + t * dx, from.y + t * dy,
                        from.z + t * (target.z - from.z)};
-    if (horizontal(s.position, projected) > 3 ||
+    const float offRoute = liveReplan_ ? 4.0f : 3.0f;
+    if (horizontal(s.position, projected) > offRoute ||
         std::abs(s.position.z - projected.z) > 3)
       return recover("Character left the planned ground route. Recalculate.");
     d.headingError =
@@ -231,7 +280,7 @@ public:
         progressTime_ = now;
         bestTurnError_ = error;
       }
-      if (now - progressTime_ > (liveReplan_ ? 900 : 3000))
+      if (now - progressTime_ > (liveReplan_ ? 2000 : 3000))
         return recover(keyboardTurns_
                            ? "Keyboard turning is not responding. Check A/D "
                              "bindings and close game menus."
@@ -242,7 +291,7 @@ public:
         progressTime_ = now;
         bestDistance_ = distance;
       }
-      if (now - progressTime_ > (liveReplan_ ? 900 : 3000))
+      if (now - progressTime_ > (liveReplan_ ? 2000 : 3000))
         return recover("No forward progress. Check W binding or an obstacle.");
     }
     wasTurning_ = !d.forward;

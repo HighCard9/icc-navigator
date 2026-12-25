@@ -19,6 +19,8 @@
 #include "forward_guard.h"
 #include "world_maps.h"
 #include "windows_world_map.h"
+#include "outdoor_recovery.h"
+#include "stop_hotkey.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -68,7 +70,8 @@ int selectedMap = 0;
 bool canvasPanning = false;
 POINT canvasPanFrom{};
 bool capturedStart = false, capturedEnd = false;
-bool fillingCoordinates = false, hotkeyReady = false, inputReady = false;
+bool fillingCoordinates = false, hotkeyReady = false, hotkeyRegistered = false,
+     inputReady = false;
 bool backgroundInputReady = false, backgroundMouse = false;
 bool wasdInputReady = false, backgroundWasd = false;
 bool armed = false, moving = false;
@@ -80,6 +83,8 @@ WorldMapMode worldMapMode = WorldMapMode::Auto;
 bool showNavmesh = true;
 ForwardGuard forwardGuard;
 LiveReroute liveReroute;
+OutdoorGroundRecovery outdoorGround;
+OutdoorUnstick outdoorUnstick;
 GatherController gather;
 PatrolLoop patrol;
 int interactVk = 'G';
@@ -149,10 +154,20 @@ void pulseInteract() {
   else
     keyboard.pulseInteract();
 }
+void pulseJump() {
+  if (backgroundWasd)
+    wasdInput.pulseJump();
+  else if (!backgroundMouse)
+    keyboard.pulseJump();
+}
 int currentFault() {
   if (backgroundWasd)
     return wasdInput.fault();
   return backgroundMouse ? backgroundInput.fault() : keyboard.fault();
+}
+void refreshWasdHeartbeat() {
+  if (backgroundWasd)
+    wasdInput.heartbeat();
 }
 Position start = mapProfiles[0].sampleStart, goal = mapProfiles[0].sampleEnd;
 fs::path appDir;
@@ -343,6 +358,8 @@ void stopMovement(const std::wstring &reason) {
   follower.stop();
   gather.stop();
   forwardGuard.reset();
+  outdoorGround.reset();
+  outdoorUnstick.reset();
   armed = moving = dpsMode = gatherMode = false;
   gatherHasGoal = false;
   movementStatus = reason;
@@ -524,10 +541,21 @@ WowClient *movementClient() {
 }
 bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
                     bool replaceActive) {
-  nav.prepare(client.state.position, 900.f);
+  if (!liveReroute.replanReady(now) && follower.active())
+    return true;
+  refreshWasdHeartbeat();
+  Position from = client.state.position;
+  nav.prepare(from, 900.f);
   nav.prepare(dest, 900.f);
-  nav.prepareCorridor(client.state.position, dest);
-  auto next = nav.route(client.state.position, dest);
+  if (outdoorLiveReroute() && !nav.onGround(from)) {
+    Position safe{};
+    if (nav.snapDestination(from.x, from.y, from.z, safe))
+      from = safe;
+  }
+  nav.prepareCorridor(from, dest);
+  refreshWasdHeartbeat();
+  auto next = nav.route(from, dest);
+  refreshWasdHeartbeat();
   if (!next.complete) {
     if (!liveReroute.noteFailure())
       stopMovement(L"Stopped: repeated live replans found no route from the "
@@ -548,6 +576,30 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   follower.setKeyboardTurns(backgroundWasd);
   forwardGuard.reset();
   return true;
+}
+void applyOutdoorUnstick(WowClient &client, Position dest, uint64_t now,
+                         MotionDecision &decision, bool &forward,
+                         float &headingError, int &turn) {
+  if (!outdoorLiveReroute())
+    return;
+  float unstickError = headingError;
+  bool unstickForward = forward;
+  if (outdoorUnstick.step(client.state.position, client.state.facing, forward,
+                          now, unstickError, unstickForward)) {
+    headingError = unstickError;
+    forward = unstickForward;
+    turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
+    decision.headingError = headingError;
+    decision.forward = forward;
+    decision.turn = turn;
+    if (outdoorUnstick.consumeJump())
+      pulseJump();
+    return;
+  }
+  if (outdoorUnstick.consumeJump())
+    pulseJump();
+  if (outdoorUnstick.consumeFinished())
+    applyLiveRoute(client, dest, now, true);
 }
 void startMovement() {
   int i = selectedClient();
@@ -736,7 +788,10 @@ void gatherTick(WowClient &client, uint64_t now) {
         follower.setKeyboardTurns(backgroundWasd);
         liveReroute.reset(now, client.state.position);
       }
-    } else if (outdoor && gatherHasGoal && liveReroute.periodicDue(now)) {
+    } else if (outdoor && gatherHasGoal &&
+               liveReroute.shouldPeriodicReplan(
+                   now, follower.distanceToRoute(client.state.position),
+                   follower.forwarding())) {
       applyLiveRoute(client, cmd.goal, now, true);
     }
     if (gatherHasGoal) {
@@ -760,6 +815,8 @@ void gatherTick(WowClient &client, uint64_t now) {
         forward = decision.forward;
         headingError = decision.headingError;
         turn = decision.turn;
+        applyOutdoorUnstick(client, cmd.goal, now, decision, forward,
+                            headingError, turn);
       }
     }
   } else {
@@ -785,7 +842,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (blocked)
       forward = false;
   }
-  if (outdoorLiveReroute() && gatherHasGoal &&
+  if (outdoorLiveReroute() && gatherHasGoal && !outdoorUnstick.active() &&
       forwardGuard.shouldStop(blocked, headingError, true)) {
     if (!applyLiveRoute(client, gatherGoal, now, true) && !moving)
       return;
@@ -1004,7 +1061,7 @@ void movementTick() {
   if (!armed && !moving)
     return;
   ULONGLONG now = GetTickCount64();
-  if (GetAsyncKeyState(VK_F8) & 0x8000) {
+  if (emergencyStopRequested(GetAsyncKeyState(VK_F8) & 0x8000, false)) {
     stopMovement(L"Stopped with F8.");
     return;
   }
@@ -1157,15 +1214,34 @@ void movementTick() {
                         backgroundMouse ? backgroundProbe.gain() : 0.006f,
                         backgroundMouse);
     wasdSteering.reset(client->state.facing, now);
+    outdoorGround.reset();
+    outdoorUnstick.reset();
     followerStarted = true;
   }
   if (now - lastGroundCheck >= 250) {
     auto position = client->state.position;
+    refreshWasdHeartbeat();
     nav.prepare(position, 900.f);
-    if (!nav.route(position, position).complete) {
+    refreshWasdHeartbeat();
+    const bool grounded = nav.onGround(position);
+    Position safePos{};
+    const bool snapped =
+        !grounded && outdoorLiveReroute() &&
+        nav.snapDestination(position.x, position.y, position.z, safePos);
+    const auto ground = outdoorGround.check(outdoorLiveReroute(), grounded,
+                                            snapped, now);
+    if (ground == OutdoorGroundRecovery::Stop) {
       stopMovement(
           L"Stopped: live position is outside the selected ground mesh.");
       return;
+    }
+    if (ground == OutdoorGroundRecovery::Recover && !dpsMode) {
+      if (gatherMode) {
+        if (gatherHasGoal)
+          applyLiveRoute(*client, gatherGoal, now, follower.active());
+      } else {
+        applyLiveRoute(*client, goal, now, follower.active());
+      }
     }
     lastGroundCheck = now;
   }
@@ -1179,7 +1255,10 @@ void movementTick() {
     gatherTick(*client, now);
     return;
   }
-  if (outdoorLiveReroute() && liveReroute.periodicDue(now)) {
+  if (outdoorLiveReroute() &&
+      liveReroute.shouldPeriodicReplan(
+          now, follower.distanceToRoute(client->state.position),
+          follower.forwarding())) {
     if (!applyLiveRoute(*client, goal, now, true) && !moving)
       return;
   }
@@ -1220,14 +1299,17 @@ void movementTick() {
     const auto p = client->state.position;
     Position ahead{p.x + 1.1f * std::cos(client->state.facing),
                    p.y + 1.1f * std::sin(client->state.facing), p.z};
+    refreshWasdHeartbeat();
     nav.prepare(p, 80.f);
+    refreshWasdHeartbeat();
     Position grounded;
     if (nav.pick(ahead.x, ahead.y, p.z, grounded))
       ahead = grounded;
     blocked = !nav.walkableSegment(p, ahead);
     if (blocked)
       decision.forward = false;
-    if (forwardGuard.shouldStop(blocked, decision.headingError,
+    if (!outdoorUnstick.active() &&
+        forwardGuard.shouldStop(blocked, decision.headingError,
                                 outdoorMapId(mapProfiles[selectedMap].id))) {
       if (outdoorLiveReroute()) {
         if (!applyLiveRoute(*client, goal, now, true) && !moving)
@@ -1238,6 +1320,22 @@ void movementTick() {
                      L"the route.");
         return;
       }
+    }
+  }
+  {
+    bool forward = decision.forward;
+    float headingError = decision.headingError;
+    int turn = decision.turn;
+    applyOutdoorUnstick(*client, goal, now, decision, forward, headingError,
+                        turn);
+    decision.forward = forward;
+    decision.headingError = headingError;
+    decision.turn = turn;
+    if (!backgroundWasd && outdoorUnstick.active()) {
+      mousePixels = mouseSteering.step(client->state.facing, headingError,
+                                       turn != 0, now);
+      if (mouseSteering.blocksForward())
+        decision.forward = false;
     }
   }
   commandSteer(decision.forward, mousePixels, client->state.facing,
@@ -2025,15 +2123,18 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           BS_AUTOCHECKBOX | WS_TABSTOP);
     fillCoordinates();
     refresh();
-    hotkeyReady = RegisterHotKey(h, STOP_HOTKEY, MOD_NOREPEAT, VK_F8);
+    hotkeyRegistered = RegisterHotKey(h, STOP_HOTKEY, MOD_NOREPEAT, VK_F8);
+    hotkeyReady = movementStopHotkeyReady(hotkeyRegistered);
     inputReady = keyboard.initialize();
     backgroundInputReady = backgroundInput.initialize();
     wasdInputReady = wasdInput.initialize();
-    if (!hotkeyReady || !movementWorkerReady()) {
+    if (!movementWorkerReady()) {
       movementStatus =
-          L"Movement disabled: F8 stop key or input worker unavailable. Close "
-          L"other Navigator copies and restart.";
+          L"Movement disabled: input worker unavailable. Restart Navigator.";
       SetWindowTextW(movementLabel, movementStatus.c_str());
+    } else if (!hotkeyRegistered) {
+      log(L"F8 RegisterHotKey is already held by another process. This "
+          L"Navigator instance will poll F8 on the movement timer instead.");
     }
     updateRoster();
     SetTimer(h, 1, 500, nullptr);
@@ -2379,7 +2480,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     keyboard.shutdown();
     backgroundInput.shutdown();
     wasdInput.shutdown();
-    if (hotkeyReady)
+    if (hotkeyRegistered)
       UnregisterHotKey(h, STOP_HOTKEY);
     KillTimer(h, 1);
     KillTimer(h, 2);
