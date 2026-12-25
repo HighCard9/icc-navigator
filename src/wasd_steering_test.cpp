@@ -32,9 +32,11 @@ int main() {
     steer.reset(0, 0);
     auto idle = steer.step(0, 0.05f, true, false, 50);
     assert(!idle.a && !idle.d);
+    auto below = steer.step(0, 0.10f, true, false, 80);
+    assert(!below.a && !below.d);
     auto enter = steer.step(0, 0.40f, true, false, 100);
     assert(enter.a && !enter.d);
-    auto still = steer.step(0.10f, 0.30f, true, false, 150);
+    auto still = steer.step(0.10f, 0.36f, true, false, 150);
     assert(still.a && !still.d);
     auto leave = steer.step(0.38f, 0.02f, true, false, 200);
     assert(!leave.a && !leave.d);
@@ -42,7 +44,7 @@ int main() {
     // restart turning; that hysteresis is what keeps straight segments quiet.
     auto quiet = steer.step(0.38f, 0.05f, true, false, 350);
     assert(!quiet.a && !quiet.d);
-    auto reenter = steer.step(0.38f, 0.12f, true, false, 400);
+    auto reenter = steer.step(0.38f, 0.14f, true, false, 400);
     assert(reenter.a && !reenter.d);
   }
 
@@ -96,13 +98,16 @@ int main() {
     assert(error > -0.05f);
   }
 
-  // Fine correction uses a short pulse rather than a long hold.
+  // Fine correction holds A/D until heading error falls through the exit
+  // window. Sub-tick 16-80 ms pulses cannot be timed on the 50 ms timer.
   {
     WasdSteering steer;
     steer.reset(0, 0);
-    auto start = steer.step(0, 0.12f, true, false, 50);
+    auto start = steer.step(0, 0.40f, true, false, 50);
     assert(start.a && start.w);
-    auto later = steer.step(0.02f, 0.08f, true, false, 200);
+    auto held = steer.step(0.00f, 0.36f, true, false, 100);
+    assert(held.a && !held.d);
+    auto later = steer.step(0.34f, 0.02f, true, false, 150);
     assert(!later.a && !later.d);
   }
 
@@ -111,17 +116,17 @@ int main() {
   {
     WasdSteering steer;
     steer.reset(0, 0);
-    auto first = steer.step(0, 0.18f, true, false, 50);
+    auto first = steer.step(0, 0.45f, true, false, 50);
     assert(first.a && !first.d);
-    auto midPulse = steer.step(0, 0.18f, true, false, 80);
-    assert(midPulse.a && !midPulse.d);
-    auto released = steer.step(0, 0.18f, true, false, 140);
+    auto midHold = steer.step(0, 0.45f, true, false, 80);
+    assert(midHold.a && !midHold.d);
+    auto released = steer.step(0.40f, 0.02f, true, false, 140);
     assert(!released.a && !released.d);
-    auto stale = steer.step(0, 0.18f, true, false, 190);
+    auto stale = steer.step(0.40f, 0.18f, true, false, 190);
     assert(!stale.a && !stale.d);
-    auto reverse = steer.step(0, -0.25f, true, false, 200);
+    auto reverse = steer.step(0.40f, -0.55f, true, false, 200);
     assert(!reverse.a && !reverse.d);
-    auto afterSettle = steer.step(0, 0.18f, true, false, 250);
+    auto afterSettle = steer.step(0.40f, 0.18f, true, false, 280);
     assert(afterSettle.a && !afterSettle.d);
   }
 

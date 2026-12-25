@@ -140,15 +140,19 @@ public:
   void advancePastPassed(const ClientState &s) {
     if (points_.size() < 2)
       return;
-    const float fx = std::cos(s.facing), fy = std::sin(s.facing);
-    // Skip leading waypoints that sit on top of or behind a moving character.
-    // The final destination is never skipped.
+    // Skip a waypoint only after the character has moved past it along the
+    // path. Facing is ignored so a 180-degree replan cannot discard a corner.
     while (next_ + 1 < points_.size()) {
       const Position &wp = points_[next_];
+      const Position &prev = points_[next_ - 1];
       const float dist = horizontal(s.position, wp);
-      const float ahead =
-          (wp.x - s.position.x) * fx + (wp.y - s.position.y) * fy;
-      if (dist <= 4.0f || ahead < 0.0f)
+      float dx = wp.x - prev.x, dy = wp.y - prev.y;
+      float len2 = dx * dx + dy * dy;
+      float t = len2 > 1e-6f ? ((s.position.x - prev.x) * dx +
+                                (s.position.y - prev.y) * dy) /
+                                   len2
+                             : 0;
+      if (dist <= 1.2f || t >= 1.02f)
         ++next_;
       else
         break;

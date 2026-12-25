@@ -143,11 +143,17 @@ class GatherController {
   std::unordered_set<uint64_t> skipped_;
   int stuckRecoveries_ = 0;
   std::string status_ = "Gathering idle.";
+  RejoinPlan cachedRejoin_{};
+  uint64_t rejoinPlanAt_ = 0;
+  Position rejoinFrom_{};
+  bool haveRejoin_ = false;
 
   void enter(GatherPhase phase, uint64_t now, const char *status) {
     phase_ = phase;
     phaseAt_ = now;
     status_ = status;
+    if (phase != GatherPhase::Rejoin)
+      haveRejoin_ = false;
   }
   float scoreNode(const GatherNode &node, Position player,
                   const GatherRouteFn &route) const {
@@ -412,7 +418,20 @@ public:
           return gatherHorizontal(a, b) < 80.f;
         return route(a, b).complete;
       };
-      auto plan = planForwardRejoin(loop_, obs.player.position, sProg_, pathable);
+      RejoinPlan plan;
+      const bool reuse =
+          haveRejoin_ && cachedRejoin_.valid &&
+          gatherHorizontal(obs.player.position, rejoinFrom_) < 1.6f &&
+          now - rejoinPlanAt_ < 900;
+      if (reuse)
+        plan = cachedRejoin_;
+      else {
+        plan = planForwardRejoin(loop_, obs.player.position, sProg_, pathable);
+        cachedRejoin_ = plan;
+        rejoinPlanAt_ = now;
+        rejoinFrom_ = obs.player.position;
+        haveRejoin_ = plan.valid;
+      }
       if (!plan.valid) {
         enter(GatherPhase::Stuck, now, plan.message.c_str());
       } else {

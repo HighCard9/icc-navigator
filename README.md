@@ -1,7 +1,11 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.12.1 experimental** hardens Background WASD and outdoor recovery for live Eastern Kingdoms walking, including multi-instance F8 stop, jump-then-detour unstick, and smoother outdoor lookahead, on top of the 0.12.0 world-map artwork.
+Version **0.13.0 experimental** replaces the outdoor follower/reroute/unstick stack with one motion controller for click-to-move and gathering, keeps wall clearance on wide ground even when a route pinches, and stops tile loading from dropping the active corridor.
+
+## Outdoor movement in 0.13.0
+
+Click-to-move and gather now share one 50 ms controller: bend-aware lookahead, along-track waypoint progress, WASD holds instead of sub-tick pulses, and unstick that can jump again after a later snag. Outdoor routes keep about 1.25 yards of wall clearance on wide sections and narrow only at a local pinch. Loading nearby tiles no longer evicts the rest of the active corridor.
 
 ## Outdoor WASD reliability in 0.12.1
 

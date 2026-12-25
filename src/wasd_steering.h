@@ -14,13 +14,14 @@ struct WasdKeys {
 class WasdSteering {
 public:
   static constexpr float kDefaultTurnRate = 3.14159265f;
-  static constexpr float kEnter = 0.10f;
+  static constexpr float kEnter = 0.12f;
   static constexpr float kExit = 0.045f;
   static constexpr float kSharp = 1.04719755f; // 60 degrees
-  static constexpr uint64_t kLeadMs = 70;
-  static constexpr uint64_t kSettleMs = 100;
+  static constexpr uint64_t kLeadMs = 90;
+  static constexpr uint64_t kSettleMs = 120;
+  static constexpr float kReverseEnter = 0.52f;
   static constexpr uint64_t kHoldMs = 90;
-  static constexpr uint64_t kMinPulseMs = 16;
+  static constexpr uint64_t kMinPulseMs = 50;
   static constexpr uint64_t kMaxPulseMs = 80;
 
 private:
@@ -124,21 +125,19 @@ public:
       const bool reverseBlocked =
           lastTurnDir_ && dir != lastTurnDir_ && lastReleaseAt_ &&
           now < lastReleaseAt_ + kSettleMs;
-      if (!reverseBlocked) {
+      const bool smallReverse =
+          lastTurnDir_ && dir != lastTurnDir_ && error < kReverseEnter;
+      if (!reverseBlocked && !smallReverse) {
         turning_ = true;
         turnDir_ = dir;
         const float durationMs =
             turnRate_ > 0.1f ? error / turnRate_ * 1000.0f : 0.0f;
-        if (durationMs >= float(kHoldMs) || error >= 0.28f) {
-          continuous_ = true;
-          pulseUntil_ = 0;
-        } else {
-          continuous_ = false;
-          const float compensated = std::clamp(
-              durationMs - float(kLeadMs) * 0.35f, float(kMinPulseMs),
-              float(kMaxPulseMs));
-          pulseUntil_ = now + uint64_t(std::lround(compensated));
-        }
+        // The movement timer is ~50-63 ms, so 16-80 ms pulses cannot be
+        // released on time and overshoot. Hold A/D until heading error
+        // falls through the lead/exit window instead.
+        (void)durationMs;
+        continuous_ = true;
+        pulseUntil_ = 0;
       }
     }
 
