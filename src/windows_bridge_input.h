@@ -68,6 +68,33 @@ public:
            L" fault=" + std::to_wstring(bridgeRead(shared_->fault)) +
            L" win32=" + std::to_wstring(bridgeRead(shared_->winError));
   }
+  bool pathHookActive() const {
+    return shared_ && bridgeRead(shared_->pathHookStatus) == 1 &&
+           bridgeRead(shared_->pathFrames) > 0;
+  }
+  std::wstring pathDiagnostics() const {
+    if (!shared_)
+      return L"path_hook=detached";
+    return L"path_hook=" + std::to_wstring(bridgeRead(shared_->pathHookStatus)) +
+           L" device=" + std::to_wstring(bridgeRead(shared_->pathDevice)) +
+           L" frames=" + std::to_wstring(bridgeRead(shared_->pathFrames)) +
+           L" points=" + std::to_wstring(bridgeRead(shared_->pathRouteCount));
+  }
+  void publishPath(bool wanted, const PathRoutePoint *points, int count) {
+    if (!shared_)
+      return;
+    InterlockedExchange(&shared_->pathDrawWanted, wanted ? 1 : 0);
+    InterlockedExchange(&shared_->pathRouteVersion, LONG(kPathRouteVersion));
+    if (!points || count < 0)
+      count = 0;
+    if (count > kPathRouteMaxPoints)
+      count = kPathRouteMaxPoints;
+    pathRouteBeginWrite(shared_->pathRouteSeq);
+    for (int i = 0; i < count; ++i)
+      shared_->pathPoints[i] = points[i];
+    InterlockedExchange(&shared_->pathRouteCount, count);
+    pathRouteEndWrite(shared_->pathRouteSeq);
+  }
   void heartbeat() {
     if (shared_)
       InterlockedExchange(&shared_->heartbeat, GetTickCount());

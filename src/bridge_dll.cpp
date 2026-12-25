@@ -4,6 +4,7 @@
 #include "bridge_safety.h"
 #include "harvest_bridge.h"
 #include "client_hash.h"
+#include "path_draw_d3d.h"
 #include <cstring>
 #include <atomic>
 #include <cmath>
@@ -321,6 +322,7 @@ void requestStop(int fault) {
   InterlockedExchange(&ipc->status, 3);
 }
 void finish() {
+  pathdraw::uninstall(ipc);
   if (!restore()) {
     InterlockedCompareExchange(&ipc->fault, 4, 0);
     InterlockedExchange(&ipc->winError, ERROR_INVALID_FUNCTION);
@@ -359,6 +361,10 @@ void pulse() {
   telemetry();
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   serviceHarvest();
+  if (bridgeRead(ipc->pathDrawWanted) && !pathdraw::hooked)
+    pathdraw::install(ipc, targetWindow);
+  if (!bridgeRead(ipc->pathDrawWanted) && pathdraw::hooked)
+    pathdraw::uninstall(ipc);
   if (releasing) {
     if (downW && enqueue(8, 'W', 1, 0))
       downW = false;
@@ -530,6 +536,10 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
         return;
       }
   }
+  if (bridgeRead(ipc->pathDrawWanted))
+    pathdraw::install(ipc, window);
+  else
+    pathdraw::setStatus(ipc, 0, "in-game path off");
   timer = SetTimer(nullptr, 0, 20, timerProc);
   if (!timer) {
     InterlockedExchange(&ipc->fault, 4);

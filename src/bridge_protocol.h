@@ -1,6 +1,7 @@
 #pragma once
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "path_route.h"
 #include <windows.h>
 #include <cstdint>
 #include <cwchar>
@@ -20,10 +21,14 @@ struct BridgeShared {
   volatile LONG harvestStep, harvestWalkPtr, harvestLookupPtr, harvestLiveType;
   volatile LONG harvestThreadOk, harvestLookupMask;
   unsigned char harvestRightClickLive[32], harvestObjectPtrLive[32];
+  volatile LONG pathDrawWanted, pathHookStatus, pathDevice, pathFrames;
+  volatile LONG pathRouteVersion, pathRouteSeq, pathRouteCount;
+  PathRoutePoint pathPoints[kPathRouteMaxPoints];
 };
-static_assert(sizeof(BridgeShared) == 264, "IPC layout");
+static_assert(sizeof(BridgeShared) == 264 + 28 + sizeof(PathRoutePoint) * 512,
+              "IPC layout");
 constexpr uint32_t BridgeMagic = 0x49434342;
-constexpr uint32_t BridgeVersion = 5;
+constexpr uint32_t BridgeVersion = 6;
 constexpr const wchar_t *BridgeMessage = L"ICCNavigator.InputBridge.2";
 inline LONG bridgeRead(volatile LONG &v) {
   return InterlockedCompareExchange(&v, 0, 0);

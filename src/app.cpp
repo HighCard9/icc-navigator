@@ -53,7 +53,8 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               GATHER = 138, GATHER_STOP = 139, LOOP_DRAW = 140, LOOP_CLEAR = 141,
               LOOP_SAVE = 142, LOOP_LOAD = 143, HILLSBRAD = 144,
               PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
-              SHOW_NAVMESH = 148, HARVEST_DLL = 149, ADVANCED = 150;
+              SHOW_NAVMESH = 148, HARVEST_DLL = 149, ADVANCED = 150,
+              INGAME_PATH = 151;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -68,7 +69,7 @@ FlameTrails flameTrails;
 constexpr uint64_t trailDurations[] = {0, 3000, 5000, 8000, 12000, 20000};
 uint64_t trailHistoryMs = 5000;
 DWORD nearbyPid = 0;
-bool showNpcs = false, overlayEnabled = false;
+bool showNpcs = false, overlayEnabled = false, ingamePathEnabled = true;
 GameOverlay gameOverlay;
 float overlayRange = 5;
 constexpr float overlayRanges[] = {5, 8, 10, 20, 30, 40};
@@ -542,8 +543,40 @@ void nearbyTick() {
     nearbyPaintAt = GetTickCount64() + 200;
   }
 }
+void publishIngamePath() {
+  if (!backgroundInput.attached())
+    return;
+  PathRoutePoint points[kPathRouteMaxPoints];
+  int count = 0;
+  auto add = [&](Position p, uint32_t kind) {
+    if (count >= kPathRouteMaxPoints)
+      return;
+    points[count++] = {p.x, p.y, p.z, kind};
+  };
+  if (moving && route.points.size() >= 2) {
+    for (const auto &p : route.points)
+      add(p, PathRouteActive);
+  }
+  if (gatherMode && routedPatrol.routed.closed()) {
+    for (const auto &p : routedPatrol.routed.points())
+      add(p, PathRouteLoop);
+  }
+  if (gatherMode && gather.targetGuid()) {
+    add(gatherGoal, PathRouteNode);
+  }
+  backgroundInput.publishPath(ingamePathEnabled, points, count);
+}
 void overlayTick() {
-  if (!overlayEnabled) {
+  publishIngamePath();
+  const bool ingameLive = ingamePathEnabled && backgroundInput.pathHookActive();
+  if (ingameLive) {
+    gameOverlay.hide("In-game path active.");
+    return;
+  }
+  const bool overlayFallback =
+      overlayEnabled || (ingamePathEnabled && backgroundInput.attached() &&
+                         !backgroundInput.pathHookActive());
+  if (!overlayFallback) {
     gameOverlay.hide("Overlay off.");
     return;
   }
@@ -2107,6 +2140,9 @@ void exportReport() {
     << escape(narrow(backgroundWasd ? wasdInput.diagnostics()
                                     : backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
+    << "\",\n  \"ingame_path\": " << (ingamePathEnabled ? "true" : "false")
+    << ",\n  \"ingame_path_diag\": \""
+    << escape(narrow(backgroundInput.pathDiagnostics()))
     << "\",\n  \"overlay_enabled\": " << (overlayEnabled ? "true" : "false")
     << ",\n  \"overlay_status\": \"" << escape(gameOverlay.status)
     << "\",\n  \"overlay_window_lookup\": \""
@@ -2621,6 +2657,7 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 void showAdvanced(bool show) {
   const int ids[] = {DETACH,     INTERACT_KEY, OVERLAY,     OVERLAY_RANGE,
+                     INGAME_PATH,
                      SHOW_NPCS, SHOW_NAVMESH, WORLDMAP_MODE, TRAIL_HISTORY,
                      CENTER_LIVE, ZOOM_IN,    ZOOM_OUT,     DPS,
                      LIVE_START, LIVE_END,    PLAN,         SAMPLE,
@@ -2657,6 +2694,7 @@ void layout() {
   place(DETACH, 16, 676, side - 32, 26);
   place(INTERACT_KEY, 16, 708, 80, 24);
   place(OVERLAY, 104, 708, side - 120, 24);
+  place(INGAME_PATH, 16, 668, side - 32, 22);
   place(OVERLAY_RANGE, 16, 738, side - 32, 120);
   place(SHOW_NPCS, 16, 770, side - 32, 22);
   place(SHOW_NAVMESH, 16, 796, side - 32, 22);
@@ -2755,6 +2793,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(trailCombo, CB_SETCURSEL, 2, 0);
     child(L"BUTTON", L"In-game overlay (selected client)", OVERLAY,
           BS_AUTOCHECKBOX | WS_TABSTOP);
+    child(L"BUTTON", L"In-game path (DLL)", INGAME_PATH,
+          BS_AUTOCHECKBOX | WS_TABSTOP);
+    SendMessageW(GetDlgItem(mainWindow, INGAME_PATH), BM_SETCHECK, BST_CHECKED,
+                 0);
     child(L"STATIC", L"Overlay off.", 205);
     HWND rangeCombo =
         child(L"COMBOBOX", L"", OVERLAY_RANGE, CBS_DROPDOWNLIST | WS_TABSTOP);
@@ -2871,6 +2913,12 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       showNavmesh = SendMessageW(GetDlgItem(h, SHOW_NAVMESH), BM_GETCHECK, 0,
                                  0) == BST_CHECKED;
       InvalidateRect(canvas, nullptr, FALSE);
+      break;
+    case INGAME_PATH:
+      ingamePathEnabled = SendMessageW(GetDlgItem(h, INGAME_PATH), BM_GETCHECK, 0,
+                                       0) == BST_CHECKED;
+      publishIngamePath();
+      overlayTick();
       break;
     case OVERLAY:
       overlayEnabled = SendMessageW(GetDlgItem(h, OVERLAY), BM_GETCHECK, 0,
