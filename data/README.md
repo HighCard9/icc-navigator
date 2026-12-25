@@ -21,3 +21,10 @@ Navigator loads the directory with more map-0 tiles. ICC remains `data/mmaps/631
 `provenance.json` and `stormwind-provenance.json` retain the source revision,
 file sizes and checksums. Map binaries are intentionally ignored by Git. See
 `../SOURCES.md` for provenance and licensing scope.
+
+## World and zone map artwork
+
+Run `ExtractWowMaps.exe` on a WoW 3.3.5a `Data` folder to write
+`data/worldmaps/worldmaps.json` and the stitched continent/zone PNGs. Navigator
+loads that folder relative to the executable, the same way it finds `data/world/`.
+See `worldmaps/README.md`.

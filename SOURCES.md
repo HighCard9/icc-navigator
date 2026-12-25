@@ -44,6 +44,18 @@ matching TrinityCore/AzerothCore. It differs from the inspected WRobot wrapper.
 The loader's maximum vertical search extent is 2.5 world units, to reduce
 accidental selection of a different floor. It does not handle moving objects.
 
+## Map artwork helpers
+
+World-map extraction vendors these third-party sources:
+
+- stb_image and stb_image_write (public domain / MIT) for PNG/BMP load and PNG write
+- miniz 2.2.0 (MIT / Unlicense) for zlib inflate of MPQ sectors
+- zlib contrib blast 1.3 (zlib-style notice) for PKWARE DCL explode
+- bzip2 1.0.8 (BSD-like) for MPQ bzip2 sectors
+
+Extracted BLP/PNG map artwork comes from the user's own 3.3.5a client and is
+not distributed with this repository.
+
 ## Client layout references
 
 Address constants were cross-checked against publicly published 12340 code.

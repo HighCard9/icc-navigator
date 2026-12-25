@@ -1,7 +1,13 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.11.0 experimental** adds Background WASD (PostMessage) steering, outdoor live rerouting after hill slips, and wider outdoor destination snaps, on top of gathering, live ground navigation, Icecrown Citadel, Stormwind, the world overlay, and W + right-mouse movement.
+Version **0.12.0 experimental** draws extracted WoW 3.3.5a continent and zone map artwork under the outdoor canvas, on top of Background WASD, gathering, live ground navigation, Icecrown Citadel, Stormwind, the world overlay, and W + right-mouse movement.
+
+## WoW world map artwork in 0.12.0
+
+Run `ExtractWowMaps.exe` against a 3.3.5a `Data` folder to stitch the client's world-map BLP tiles into `data/worldmaps/`. Navigator then draws the active continent map first and, when zoomed in or the player is inside a zone, overlays the matching zone maps using `WorldMapArea.dbc` bounds. The existing canvas still puts north (`+X`) up and west (`+Y`) right, so the artwork is mirrored to keep Stormwind, Tarren Mill, Orgrimmar, Shattrath, Dalaran, routes, and gather nodes aligned with clicks.
+
+Use **WoW map: Auto (Continent + Zone)**, **Continent Only**, or **Off**, and **Show Navmesh Wireframe** to keep or hide the gray mesh. If `data/worldmaps/` is missing, the navmesh canvas stays available and a status hint is shown. Click-to-move and patrol loops still convert screen coordinates through the same world transform.
 
 ## Background WASD and outdoor recovery in 0.11.0
 
@@ -128,7 +134,7 @@ The adapter holds a reference to its DLL until WoW exits, so callbacks cannot po
 ## Build
 
 Install Zig **0.13.0**, put `zig.exe` on PATH, and run `build-windows.cmd` from the repository root. The script needs no extra flags or manual compile steps.
-The three required outputs are `ICCNavigator.exe` (64-bit), `ICCInputHost32.exe` (32-bit), and `ICCInput32.dll` (32-bit). Keep all three together with `data/`. No Python, .NET, or WRobot runtime is required.
+The required outputs are `ICCNavigator.exe` (64-bit), `ICCInputHost32.exe` (32-bit), `ICCInput32.dll` (32-bit), and `ExtractWowMaps.exe` (64-bit). Keep them together with `data/`. No Python, .NET, or WRobot runtime is required. Extract world-map artwork with `ExtractWowMaps.exe` and a 3.3.5a `Data` directory; see `data/worldmaps/README.md`.
 
 Copy `data/mmaps/` from the complete package when building a fresh checkout. Map binaries are excluded from Git; provenance is in `data/`.
 
@@ -149,7 +155,7 @@ Required files:
 
 Keep `631.mmap` and the ICC `.mmtile` files in `data/mmaps/` for Icecrown Citadel. Do not mix newer mesh packs with this legacy v5 layout. After copying the files, start `ICCNavigator.exe`, choose the matching map, attach the character, and click the destination on the canvas.
 
-Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, herb/ore filtering, patrol-loop rejoin geometry, gather state-machine transitions, steering simulations, and wall/corner driving tests. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
+Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, herb/ore filtering, patrol-loop rejoin geometry, gather state-machine transitions, steering simulations, wall/corner driving tests, WorldMapArea.dbc parsing, world-to-screen landmark alignment, BLP2 decoding/stitching, and worldmaps.json fallback. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
 
 ## Limits
 

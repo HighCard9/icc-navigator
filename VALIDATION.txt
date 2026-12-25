@@ -1,3 +1,25 @@
+ICC Navigator 0.12.0 -- WoW world and zone map artwork
+
+CHANGES
+ExtractWowMaps.exe reads a 3.3.5a MPQ patch chain, parses WorldMapArea.dbc,
+decodes BLP2 tiles, and writes data/worldmaps. The outdoor canvas draws the
+continent map, then zone maps when zoomed in, using the existing north-up /
+west-right transform. Missing artwork falls back to the navmesh canvas.
+
+VERIFICATION
+Linux `bash check-linux.sh` includes WorldMapArea WDBC parsing, landmark
+world-to-UV/screen alignment for Stormwind, Redridge, Three Corners, Tarren
+Mill, Orgrimmar, Shattrath and Dalaran, BLP2 DXT1/DXT3/DXT5/palette decode,
+4x3 stitching, worldmaps.json load/fallback, and a synthetic MPQ round-trip.
+Windows x64 GUI, extractor, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW test is available here.
+
+BUILD OUTPUTS (0.12.0)
+ICCNavigator.exe: 1093632 bytes; SHA256 5ad13c8f827c3b2dbb6f9e1ce67aa50dd54475618ed807eaa79842d31f65ef5a
+ICCInputHost32.exe: 202752 bytes; SHA256 0220e55f459c98bfa855ea57c7e0814093942d0bd9df4b6280b8eddbbff4bb3f
+ICCInput32.dll: 373760 bytes; SHA256 53cc9c42b0d0fb3ba5794e9ec33f4ab1137e8f3e62cdd3f5f72786957dbd8ce1
+ExtractWowMaps.exe: 752128 bytes; SHA256 f41935263afd878c239717bdcb4140069b90c749837942112bacd5f727621863
+
 ICC Navigator 0.11.0 -- Background WASD, live outdoor reroute, destination snap
 
 CHANGES

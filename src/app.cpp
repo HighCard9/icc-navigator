@@ -17,6 +17,8 @@
 #include "gather_nodes.h"
 #include "patrol_loop.h"
 #include "forward_guard.h"
+#include "world_maps.h"
+#include "windows_world_map.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -39,12 +41,13 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               DPS = 135, OVERLAY = 136, OVERLAY_RANGE = 137,
               GATHER = 138, GATHER_STOP = 139, LOOP_DRAW = 140, LOOP_CLEAR = 141,
               LOOP_SAVE = 142, LOOP_LOAD = 143, HILLSBRAD = 144,
-              PROFESSION = 145, INTERACT_KEY = 146;
+              PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
+              SHOW_NAVMESH = 148;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
 HWND mainWindow, canvas, processCombo, roster, statusLabel, routeLabel,
-    meshLabel, mapCombo, movementLabel, movementCombo, edits[6];
+    meshLabel, mapCombo, movementLabel, movementCombo, worldMapCombo, edits[6];
 HFONT font, titleFont, smallFont;
 HBRUSH bgBrush, panelBrush;
 std::vector<ProcessChoice> choices;
@@ -71,6 +74,10 @@ bool wasdInputReady = false, backgroundWasd = false;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
 bool gatherMode = false, drawingLoop = false;
+WorldMapCatalog worldMaps;
+WorldMapBitmaps worldMapBitmaps;
+WorldMapMode worldMapMode = WorldMapMode::Auto;
+bool showNavmesh = true;
 ForwardGuard forwardGuard;
 LiveReroute liveReroute;
 GatherController gather;
@@ -392,9 +399,29 @@ void prepareVisibleMesh() {
     return;
   nav.prepare({centerX, centerY, floorZ}, float(std::max(viewSpan, 180.0)));
 }
+void loadWorldMaps() {
+  static bool defaultsApplied = false;
+  worldMapBitmaps.clear();
+  loadWorldMapCatalog(appDir, worldMaps);
+  if (!defaultsApplied) {
+    showNavmesh = !worldMaps.loaded;
+    defaultsApplied = true;
+  }
+  if (worldMapCombo) {
+    EnableWindow(worldMapCombo, worldMaps.loaded ? TRUE : FALSE);
+    SendMessageW(worldMapCombo, CB_SETCURSEL,
+                 worldMaps.loaded ? int(worldMapMode) : int(WorldMapMode::Off),
+                 0);
+  }
+  HWND meshBox = GetDlgItem(mainWindow, SHOW_NAVMESH);
+  if (meshBox)
+    SendMessageW(meshBox, BM_SETCHECK, showNavmesh ? BST_CHECKED : BST_UNCHECKED,
+                 0);
+}
 void loadMap() {
   route = {};
   capturedStart = capturedEnd = false;
+  loadWorldMaps();
   std::string error;
   const int mapId = mapProfiles[selectedMap].id;
   auto directory = currentMapDirectory();
@@ -1544,29 +1571,70 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   };
   // North (world +X) up; west (world +Y) right, matching a top-down Y/X
   // projection.
-  HPEN grid = CreatePen(PS_SOLID, 1, RGB(33, 46, 65));
+  const int mapId = mapProfiles[selectedMap].id;
+  const bool outdoor = outdoorMapId(mapId);
+  const bool drawWowMap = outdoor && worldMaps.loaded &&
+                          worldMapMode != WorldMapMode::Off;
+  if (drawWowMap) {
+    HDC src = CreateCompatibleDC(dc);
+    auto drawLayer = [&](const WorldMapLayer *layer) {
+      if (!layer)
+        return;
+      auto *bmp = worldMapBitmaps.get(worldMaps.directory, layer->image);
+      if (!bmp)
+        return;
+      WorldMapScreenRect dest;
+      if (!worldMapToScreenRect(centerX, centerY, viewSpan, *layer, rc.right,
+                                rc.bottom, dest))
+        return;
+      drawWorldMapLayer(dc, src, bmp->bitmap, bmp->width, bmp->height, dest);
+    };
+    drawLayer(findContinentLayer(worldMaps, mapId));
+    if (worldMapMode == WorldMapMode::Auto && pixels > 0) {
+      const float halfH = float(rc.bottom / (2 * pixels));
+      const float halfW = float(rc.right / (2 * pixels));
+      float focusX = centerX, focusY = centerY;
+      int selectedLive = selectedClient();
+      if (selectedLive >= 0 && selectedLive < static_cast<int>(clients.size()) &&
+          clients[selectedLive]->state.valid) {
+        focusX = clients[selectedLive]->state.position.x;
+        focusY = clients[selectedLive]->state.position.y;
+      }
+      auto zones = zonesForViewport(worldMaps, mapId, centerX - halfH,
+                                    centerX + halfH, centerY - halfW,
+                                    centerY + halfW, focusX, focusY, viewSpan,
+                                    worldMapMode);
+      for (auto *zone : zones)
+        drawLayer(zone);
+    }
+    DeleteDC(src);
+  }
+  HPEN grid = CreatePen(PS_SOLID, 1, drawWowMap ? RGB(70, 78, 72) : RGB(33, 46, 65));
   auto oldPen = SelectObject(dc, grid);
   double step = viewSpan > 700 ? 100 : (viewSpan > 250 ? 50 : 20);
-  for (double x = std::floor((centerX - viewSpan) / step) * step;
-       x < centerX + viewSpan; x += step) {
-    auto p = point({static_cast<float>(x), centerY, 0});
-    MoveToEx(dc, 0, p.y, nullptr);
-    LineTo(dc, rc.right, p.y);
-  }
-  for (double y = std::floor((centerY - viewSpan) / step) * step;
-       y < centerY + viewSpan; y += step) {
-    auto p = point({centerX, static_cast<float>(y), 0});
-    MoveToEx(dc, p.x, 0, nullptr);
-    LineTo(dc, p.x, rc.bottom);
+  if (!drawWowMap) {
+    for (double x = std::floor((centerX - viewSpan) / step) * step;
+         x < centerX + viewSpan; x += step) {
+      auto p = point({static_cast<float>(x), centerY, 0});
+      MoveToEx(dc, 0, p.y, nullptr);
+      LineTo(dc, rc.right, p.y);
+    }
+    for (double y = std::floor((centerY - viewSpan) / step) * step;
+         y < centerY + viewSpan; y += step) {
+      auto p = point({centerX, static_cast<float>(y), 0});
+      MoveToEx(dc, p.x, 0, nullptr);
+      LineTo(dc, p.x, rc.bottom);
+    }
   }
   SelectObject(dc, oldPen);
   DeleteObject(grid);
   HPEN polyPen = CreatePen(PS_SOLID, 1, RGB(68, 87, 105));
-  HBRUSH polyBrush = CreateSolidBrush(RGB(36, 53, 65));
+  HBRUSH polyBrush = CreateSolidBrush(drawWowMap ? RGB(36, 53, 65)
+                                                 : RGB(36, 53, 65));
   oldPen = SelectObject(dc, polyPen);
   auto oldBrush = SelectObject(dc, polyBrush);
   prepareVisibleMesh();
-  if (nav.mesh())
+  if ((showNavmesh || !drawWowMap) && nav.mesh())
     for (int i = 0; i < nav.mesh()->getMaxTiles(); ++i) {
       auto *t = nav.mesh()->getTile(i);
       if (!t || !t->header)
@@ -1598,43 +1666,58 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   SelectObject(dc, oldBrush);
   DeleteObject(polyPen);
   DeleteObject(polyBrush);
-  if (patrol.points().size() >= 2) {
-    HPEN loopPen = CreatePen(PS_SOLID, D(2), RGB(120, 220, 120));
-    oldPen = SelectObject(dc, loopPen);
-    auto a = point(patrol.points().front());
+  auto strokePath = [&](const std::vector<Position> &pts, COLORREF color,
+                        int width, bool close) {
+    if (pts.size() < 2)
+      return;
+    HPEN outline = CreatePen(PS_SOLID, D(width + 2), RGB(12, 16, 22));
+    HPEN pen = CreatePen(PS_SOLID, D(width), color);
+    oldPen = SelectObject(dc, outline);
+    auto a = point(pts.front());
     MoveToEx(dc, a.x, a.y, nullptr);
-    for (auto p : patrol.points()) {
+    for (auto p : pts) {
       a = point(p);
       LineTo(dc, a.x, a.y);
     }
-    if (patrol.closed()) {
-      a = point(patrol.points().front());
+    if (close) {
+      a = point(pts.front());
       LineTo(dc, a.x, a.y);
     }
-    SelectObject(dc, oldPen);
-    DeleteObject(loopPen);
-  }
-  if (route.complete && !route.points.empty()) {
-    HPEN pen = CreatePen(PS_SOLID, D(3), CYAN);
-    oldPen = SelectObject(dc, pen);
-    auto a = point(route.points.front());
+    SelectObject(dc, pen);
+    a = point(pts.front());
     MoveToEx(dc, a.x, a.y, nullptr);
-    for (auto p : route.points) {
+    for (auto p : pts) {
       a = point(p);
       LineTo(dc, a.x, a.y);
     }
+    if (close) {
+      a = point(pts.front());
+      LineTo(dc, a.x, a.y);
+    }
     SelectObject(dc, oldPen);
+    DeleteObject(outline);
     DeleteObject(pen);
-  }
+  };
+  strokePath(patrol.points(), RGB(120, 220, 120), 2, patrol.closed());
+  if (route.complete)
+    strokePath(route.points, CYAN, 3, false);
   auto dot = [&](Position p, COLORREF color, int size) {
     auto q = point(p);
+    auto outlinePen = CreatePen(PS_SOLID, 1, RGB(12, 16, 22));
+    auto outlineBr = CreateSolidBrush(RGB(12, 16, 22));
     auto pen = CreatePen(PS_SOLID, 1, color);
     auto br = CreateSolidBrush(color);
-    auto op = SelectObject(dc, pen);
-    auto ob = SelectObject(dc, br);
+    auto op = SelectObject(dc, outlinePen);
+    auto ob = SelectObject(dc, outlineBr);
+    Ellipse(dc, q.x - D(size) - 1, q.y - D(size) - 1, q.x + D(size) + 1,
+            q.y + D(size) + 1);
+    SelectObject(dc, pen);
+    SelectObject(dc, br);
     Ellipse(dc, q.x - D(size), q.y - D(size), q.x + D(size), q.y + D(size));
     SelectObject(dc, op);
     SelectObject(dc, ob);
+    DeleteObject(outlinePen);
+    DeleteObject(outlineBr);
     DeleteObject(pen);
     DeleteObject(br);
   };
@@ -1757,6 +1840,14 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   textAt(dc, 12, 76,
          L"Blue: emitter. Fading blue: estimated trail history. No auto dodge.",
          MUTED, smallFont);
+  if (outdoor && !worldMaps.loaded)
+    textAt(dc, 12, 96, widen(worldMaps.status), RGB(255, 196, 120), smallFont);
+  else if (drawWowMap)
+    textAt(dc, 12, 96,
+           worldMapMode == WorldMapMode::Auto
+               ? L"WoW map: continent + zone artwork. Click to set destination."
+               : L"WoW map: continent artwork. Click to set destination.",
+           RGB(232, 220, 180), smallFont);
   BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
   SelectObject(dc, oldBmp);
   DeleteObject(bmp);
@@ -1804,10 +1895,12 @@ void layout() {
   place(TRAIL_HISTORY, 720, 341, w - 744, 180);
   place(OVERLAY, 350, 376, 260, 27);
   place(OVERLAY_RANGE, 630, 376, w - 654, 180);
-  place(205, 350, 409, w - 374, 22);
+  place(WORLDMAP_MODE, 350, 407, 250, 140);
+  place(SHOW_NAVMESH, 610, 407, 220, 24);
+  place(205, 350, 433, w - 374, 22);
   place(202, 350, h - 43, w - 374, 25);
-  MoveWindow(canvas, D(350), D(437), D(std::max(100, w - 374)),
-             D(std::max(150, h - 494)), TRUE);
+  MoveWindow(canvas, D(350), D(459), D(std::max(100, w - 374)),
+             D(std::max(150, h - 516)), TRUE);
   InvalidateRect(mainWindow, nullptr, TRUE);
 }
 LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1898,6 +1991,17 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                    reinterpret_cast<LPARAM>(label.c_str()));
     }
     SendMessageW(rangeCombo, CB_SETCURSEL, 0, 0);
+    worldMapCombo = child(L"COMBOBOX", L"", WORLDMAP_MODE,
+                          CBS_DROPDOWNLIST | WS_TABSTOP);
+    SendMessageW(worldMapCombo, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(L"WoW map: Auto (Continent + Zone)"));
+    SendMessageW(worldMapCombo, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(L"WoW map: Continent Only"));
+    SendMessageW(worldMapCombo, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(L"WoW map: Off"));
+    SendMessageW(worldMapCombo, CB_SETCURSEL, 0, 0);
+    child(L"BUTTON", L"Show Navmesh Wireframe", SHOW_NAVMESH,
+          BS_AUTOCHECKBOX | WS_TABSTOP);
     fillCoordinates();
     refresh();
     hotkeyReady = RegisterHotKey(h, STOP_HOTKEY, MOD_NOREPEAT, VK_F8);
@@ -1978,6 +2082,19 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   }
   case WM_COMMAND:
     switch (LOWORD(wp)) {
+    case WORLDMAP_MODE:
+      if (HIWORD(wp) == CBN_SELCHANGE) {
+        int i = int(SendMessageW(worldMapCombo, CB_GETCURSEL, 0, 0));
+        if (i >= 0 && i <= 2)
+          worldMapMode = static_cast<WorldMapMode>(i);
+        InvalidateRect(canvas, nullptr, FALSE);
+      }
+      break;
+    case SHOW_NAVMESH:
+      showNavmesh = SendMessageW(GetDlgItem(h, SHOW_NAVMESH), BM_GETCHECK, 0,
+                                 0) == BST_CHECKED;
+      InvalidateRect(canvas, nullptr, FALSE);
+      break;
     case OVERLAY:
       overlayEnabled = SendMessageW(GetDlgItem(h, OVERLAY), BM_GETCHECK, 0,
                                     0) == BST_CHECKED;
@@ -2221,7 +2338,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.11.0  /  WoW 3.3.5a 12340  /  Background WASD + live reroute",
+           L"0.12.0  /  WoW 3.3.5a 12340  /  World map artwork + live reroute",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP  /  click to set destination", MUTED,
            smallFont);
@@ -2234,6 +2351,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_DESTROY:
+    worldMapBitmaps.clear();
     gameOverlay.shutdown();
     KillTimer(h, 3);
     KillTimer(h, 4);
@@ -2291,7 +2409,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator",       L"ICC Navigator 0.11.0 - Background WASD",
+      0, L"ICCNavigator",       L"ICC Navigator 0.12.0 - World map artwork",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(1080), nullptr, nullptr, instance, nullptr);
   if (!window)

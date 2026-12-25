@@ -49,3 +49,15 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/wasd_steering_test.cpp -o .check
 .checks/wasd_steering_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/live_reroute_test.cpp vendor/Detour/Source/*.cpp -o .checks/live_reroute_test
 .checks/live_reroute_test
+MAP_CFLAGS="-std=c++17 -O2 -I vendor/Detour/Include -I vendor/miniz -I vendor/bzip2 -I vendor/blast -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME"
+MAP_CFILES="vendor/miniz/miniz.c vendor/miniz/miniz_tinfl.c vendor/miniz/miniz_tdef.c vendor/blast/blast.c vendor/bzip2/bzlib.c vendor/bzip2/compress.c vendor/bzip2/decompress.c vendor/bzip2/blocksort.c vendor/bzip2/huffman.c vendor/bzip2/crctable.c vendor/bzip2/randtable.c"
+gcc -O2 -I vendor/miniz -I vendor/bzip2 -I vendor/blast -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -c $MAP_CFILES
+mv miniz.o miniz_tinfl.o miniz_tdef.o blast.o bzlib.o compress.o decompress.o blocksort.o huffman.o crctable.o randtable.o .checks/
+g++ $MAP_CFLAGS src/world_maps_test.cpp src/world_map_image.cpp src/world_map_extract.cpp src/mpq_reader.cpp \
+  .checks/miniz.o .checks/miniz_tinfl.o .checks/miniz_tdef.o .checks/blast.o .checks/bzlib.o \
+  .checks/compress.o .checks/decompress.o .checks/blocksort.o .checks/huffman.o .checks/crctable.o .checks/randtable.o -o .checks/world_maps_test
+.checks/world_maps_test
+g++ $MAP_CFLAGS tools/extract_wow_maps.cpp src/world_map_image.cpp src/world_map_extract.cpp src/mpq_reader.cpp \
+  .checks/miniz.o .checks/miniz_tinfl.o .checks/miniz_tdef.o .checks/blast.o .checks/bzlib.o \
+  .checks/compress.o .checks/decompress.o .checks/blocksort.o .checks/huffman.o .checks/crctable.o .checks/randtable.o -o .checks/extract_wow_maps
+.checks/extract_wow_maps >/dev/null || test $? -eq 1

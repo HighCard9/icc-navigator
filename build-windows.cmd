@@ -10,5 +10,13 @@ zig c++ -target x86-windows-gnu -std=c++17 -O2 -DNDEBUG -shared src/bridge_dll.c
 if errorlevel 1 exit /b %errorlevel%
 zig c++ -target x86-windows-gnu -std=c++17 -O2 -DNDEBUG src/bridge_helper.cpp -o ICCInputHost32.exe -municode -luser32 -ladvapi32
 if errorlevel 1 exit /b %errorlevel%
-zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -DNDEBUG -I vendor/Detour/Include src/app.cpp src/navigation.cpp vendor/Detour/Source/DetourAlloc.cpp vendor/Detour/Source/DetourAssert.cpp vendor/Detour/Source/DetourCommon.cpp vendor/Detour/Source/DetourNavMesh.cpp vendor/Detour/Source/DetourNavMeshBuilder.cpp vendor/Detour/Source/DetourNavMeshQuery.cpp vendor/Detour/Source/DetourNode.cpp -o ICCNavigator.exe -municode -Wl,--subsystem,windows -luser32 -lgdi32 -lcomdlg32 -lversion -lgdiplus
+zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -DNDEBUG -I vendor/Detour/Include src/app.cpp src/navigation.cpp src/world_map_image.cpp vendor/Detour/Source/DetourAlloc.cpp vendor/Detour/Source/DetourAssert.cpp vendor/Detour/Source/DetourCommon.cpp vendor/Detour/Source/DetourNavMesh.cpp vendor/Detour/Source/DetourNavMeshBuilder.cpp vendor/Detour/Source/DetourNavMeshQuery.cpp vendor/Detour/Source/DetourNode.cpp -o ICCNavigator.exe -municode -Wl,--subsystem,windows -luser32 -lgdi32 -lcomdlg32 -lversion -lgdiplus
+if errorlevel 1 exit /b %errorlevel%
+for %%f in (vendor\miniz\miniz.c vendor\miniz\miniz_tinfl.c vendor\miniz\miniz_tdef.c vendor\blast\blast.c vendor\bzip2\bzlib.c vendor\bzip2\compress.c vendor\bzip2\decompress.c vendor\bzip2\blocksort.c vendor\bzip2\huffman.c vendor\bzip2\crctable.c vendor\bzip2\randtable.c) do (
+  zig cc -target x86_64-windows-gnu -O2 -DNDEBUG -I vendor/miniz -I vendor/bzip2 -I vendor/blast -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -c %%f -o %%~nf.o
+  if errorlevel 1 exit /b %errorlevel%
+)
+zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -DNDEBUG -I vendor/miniz -I vendor/bzip2 -I vendor/blast -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME tools/extract_wow_maps.cpp src/world_map_image.cpp src/world_map_extract.cpp src/mpq_reader.cpp miniz.o miniz_tinfl.o miniz_tdef.o blast.o bzlib.o compress.o decompress.o blocksort.o huffman.o crctable.o randtable.o -o ExtractWowMaps.exe
+if errorlevel 1 exit /b %errorlevel%
+del miniz.o miniz_tinfl.o miniz_tdef.o blast.o bzlib.o compress.o decompress.o blocksort.o huffman.o crctable.o randtable.o >nul 2>nul
 exit /b %errorlevel%
