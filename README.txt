@@ -1,3 +1,9 @@
+ICC NAVIGATOR 0.12.0 EXPERIMENTAL -- WOW WORLD MAP ARTWORK
+Run ExtractWowMaps.exe on your 3.3.5a Data folder to fill data\worldmaps.
+The outdoor canvas then shows continent and zone maps under routes and markers.
+Auto / Continent Only / Off and Show Navmesh Wireframe are on the map toolbar.
+If worldmaps are missing, the navmesh canvas remains and a hint is shown.
+
 ICC NAVIGATOR 0.11.0 EXPERIMENTAL -- BACKGROUND WASD AND OUTDOOR RECOVERY
 Choose Background WASD (PostMessage) to steer unfocused WoW clients with W/A/D.
 Outdoor trips replan after hill slips. Distant outdoor clicks snap up to 20 yards
@@ -33,7 +39,7 @@ WORLD OVERLAY
 Windows 10/11 x64; exact inspected 32-bit WoW 3.3.5a 12340 client
 
 EXTRACT THE WHOLE ZIP
-Keep ICCNavigator.exe, ICCInputHost32.exe, ICCInput32.dll and data/ together.
+Keep ICCNavigator.exe, ICCInputHost32.exe, ICCInput32.dll, ExtractWowMaps.exe and data/ together.
 Run ICCNavigator.exe, not the helper. Close old Navigator copies first.
 Restart WoW before upgrading this bridge after a previous bridge test.
 CTM is not included or used. Leave CTM disabled in WoW.
