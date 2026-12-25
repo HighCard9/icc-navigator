@@ -28,6 +28,8 @@ struct MovementTickSample {
   int replanCount = 0;
   std::string replanReason;
   std::string vmapHit;
+  std::string turnMethod = "mouse";
+  float facingDelta = 0;
   bool vmapJumpable = false;
   float vmapDistance = 0;
   Position vmapPoint{};
@@ -223,6 +225,8 @@ public:
         << ",\"replans\":" << s.replanCount << ",\"replan_reason\":\""
         << esc(s.replanReason) << "\",\"vmap_hit\":\"" << esc(s.vmapHit)
         << "\",\"vmap_jumpable\":" << (s.vmapJumpable ? "true" : "false")
+        << ",\"turn_method\":\"" << esc(s.turnMethod) << "\",\"facing_delta\":"
+        << s.facingDelta
         << ",\"vmap_distance\":" << s.vmapDistance << ",\"vmap_point\":["
         << s.vmapPoint.x << ',' << s.vmapPoint.y << ',' << s.vmapPoint.z
         << "]}";

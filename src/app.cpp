@@ -111,7 +111,10 @@ float gatherClickX = 0, gatherClickY = 0, gatherCameraFov = 0;
 Position gatherCameraPos{};
 int gatherClickAttempt = 0;
 std::wstring gatherClickDiag = L"gather_click idle";
+std::wstring harvestAttachDiag = L"dll harvest idle";
 bool harvestViaDll = false, harvestBridgeStarted = false;
+const char *lastTurnMethod = "mouse";
+float lastFacingDelta = 0;
 uint64_t dllHarvestAt = 0, dllHarvestGuid = 0;
 int dllHarvestResult = HarvestIdle;
 marrowgar::Driver dpsDriver;
@@ -408,6 +411,8 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.replanCount = moveDiag.replans();
   sample.replanReason = lastMotionCmd.replanReason;
   sample.vmapHit = lastMotionCmd.vmapHit;
+  sample.turnMethod = lastTurnMethod;
+  sample.facingDelta = lastFacingDelta;
   sample.vmapJumpable = lastMotionCmd.vmapJumpable;
   if (vmaps.lastHit().hit) {
     sample.vmapDistance = vmaps.lastHit().distance;
@@ -429,7 +434,8 @@ void recordMovementTick(uint64_t now, const ClientState &state,
        << " face=" << sample.facing << " wp=" << sample.waypoint
        << " err=" << sample.headingError << " W=" << sample.w
        << " A=" << sample.a << " D=" << sample.d
-       << " gate=" << sample.forwardGate
+       << " gate=" << sample.forwardGate << " turn=" << sample.turnMethod
+       << " dface=" << sample.facingDelta
        << " stall=" << sample.stallMs << "/" << sample.stallDisp;
   navigatorLog().write("tick", line.str());
 }
@@ -1165,16 +1171,55 @@ void gatherTick(WowClient &client, uint64_t now) {
     gatherHasGoal = false;
     motion.stop();
   }
-  if (harvestBridgeStarted || (harvestViaDll && backgroundMouse))
+  if (harvestBridgeStarted || (harvestViaDll && backgroundInput.attached()))
     backgroundInput.heartbeat();
+  nav.expireBlocked(now);
+  static uint64_t turnWatchAt = 0;
+  static float turnWatchFacing = 0;
+  static int turnFallback = 0;
+  static float lastFacing = 0;
+  const float facingDelta = RouteFollower::angle(client.state.facing - lastFacing);
+  lastFacing = client.state.facing;
+  const bool turningInPlace =
+      !forward && std::abs(headingError) > 0.18f && !backgroundWasd;
+  if (!turningInPlace) {
+    turnWatchAt = 0;
+    turnFallback = 0;
+  } else if (!turnWatchAt) {
+    turnWatchAt = now;
+    turnWatchFacing = client.state.facing;
+  } else if (now - turnWatchAt >= 500 &&
+             std::abs(RouteFollower::angle(client.state.facing - turnWatchFacing)) <
+                 0.087f) {
+    turnFallback = std::min(turnFallback + 1, 2);
+    turnWatchAt = now;
+    turnWatchFacing = client.state.facing;
+    moveDiag.event(now, "turn",
+                   turnFallback == 1 ? "mouse turn stalled; keyboard turn"
+                                     : "keyboard turn stalled; walk arc");
+  }
+  if (lastMotionCmd.stallMs >= 900.f && lastMotionCmd.stallDisp < 0.5f &&
+      std::abs(headingError) < 0.35f && lastMotionCmd.vmapHit.empty()) {
+    nav.markBlocked(client.state.position, 2.f, now + 20000);
+    moveDiag.event(now, "blocked", "marked stall spot blocked for replan");
+    gatherHasGoal = false;
+    motion.stop();
+  }
   int dx = 0;
-  if (!backgroundWasd) {
+  if (!backgroundWasd && turnFallback == 0) {
     dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
     if (mouseSteering.blocksForward())
       forward = false;
   }
-  commandSteer(forward, dx, client.state.facing, headingError, now,
-               cmd.faceNode);
+  if (turnFallback == 2)
+    forward = true;
+  if (!backgroundWasd && turnFallback > 0)
+    keyboard.commandTurn(forward, headingError > 0 ? 1 : -1);
+  else
+    commandSteer(forward, dx, client.state.facing, headingError, now,
+                 cmd.faceNode);
+  lastTurnMethod = turnFallback == 0 ? "mouse" : turnFallback == 1 ? "keys" : "arc";
+  lastFacingDelta = facingDelta;
   if (cmd.interact) {
     harvestInteract(client, cmd, now);
     moveDiag.event(now, "harvest",
@@ -1453,12 +1498,19 @@ void movementTick() {
     harvestBridgeStarted = false;
     dllHarvestAt = dllHarvestGuid = 0;
     dllHarvestResult = HarvestIdle;
-    if (harvestViaDll && gatherMode && !backgroundMouse) {
-      if (backgroundInput.beginHarvest(*client, inputError))
-        harvestBridgeStarted = true;
-      else
-        log(L"Harvest via DLL did not attach; right-click fallback stays on. " +
-            inputError);
+    harvestAttachDiag = L"dll harvest off";
+    if (harvestViaDll && gatherMode) {
+      const bool already = backgroundMouse && backgroundInput.attached();
+      if (already || backgroundInput.beginHarvest(*client, inputError)) {
+        harvestBridgeStarted = !already;
+        harvestAttachDiag = L"dll harvest attached. " + backgroundInput.attachReport();
+      } else {
+        harvestAttachDiag = L"dll harvest attach failed: " + inputError + L" " +
+                            backgroundInput.attachReport();
+      }
+      log(harvestAttachDiag);
+      moveDiag.event(GetTickCount64(), "harvest", narrow(harvestAttachDiag));
+      SetWindowTextW(movementLabel, harvestAttachDiag.c_str());
     }
     if (!unfocusedMovement() && !keyboard.begin(movementPid)) {
       stopMovement(L"Could not start input control. Release W and mouse "
@@ -1826,6 +1878,7 @@ void exportReport() {
     << ",\n  \"harvest_via_dll\": " << (harvestViaDll ? "true" : "false")
     << ",\n  \"harvest_dll_result\": \""
     << harvestDllResultName(dllHarvestResult) << '"'
+    << ",\n  \"harvest_attach\": \"" << escape(narrow(harvestAttachDiag)) << '"'
     << ",\n  \"tiles\": " << nav.tileCount()
     << ",\n  \"selected_map_id\": " << mapProfiles[selectedMap].id
     << ",\n  \"selected_map_name\": \"" << mapProfiles[selectedMap].name

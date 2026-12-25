@@ -74,6 +74,51 @@ void Navigation::clear() {
   playerMinX_ = playerMaxX_ = playerMinY_ = playerMaxY_ = 0;
   corridorMinX_ = corridorMaxX_ = corridorMinY_ = corridorMaxY_ = 0;
   havePlayerKeep_ = haveCorridorKeep_ = false;
+  blocked_.clear();
+}
+void Navigation::applyQueryFilter(dtQueryFilter &filter) const {
+  filter.setIncludeFlags(1);
+  filter.setExcludeFlags(blocked_.empty() ? 0 : kBlockedFlag);
+}
+void Navigation::expireBlocked(uint64_t now) {
+  if (!mesh_)
+    return;
+  for (auto it = blocked_.begin(); it != blocked_.end();) {
+    if (now < it->untilMs) {
+      ++it;
+      continue;
+    }
+    mesh_->setPolyFlags(it->ref, it->flags);
+    it = blocked_.erase(it);
+  }
+}
+void Navigation::markBlocked(Position at, float radiusYards, uint64_t untilMs) {
+  if (!mesh_ || !query_)
+    return;
+  auto nav = toNav(at);
+  const float ext[3] = {radiusYards, 4.f, radiusYards};
+  dtQueryFilter filter;
+  filter.setIncludeFlags(1);
+  filter.setExcludeFlags(0);
+  dtPolyRef refs[64];
+  int count = 0;
+  query_->queryPolygons(nav.data(), ext, &filter, refs, &count, 64);
+  for (int i = 0; i < count; ++i) {
+    unsigned short flags = 0;
+    if (dtStatusFailed(mesh_->getPolyFlags(refs[i], &flags)))
+      continue;
+    bool known = false;
+    for (auto &blocked : blocked_)
+      if (blocked.ref == refs[i]) {
+        blocked.untilMs = untilMs;
+        known = true;
+        break;
+      }
+    if (known)
+      continue;
+    blocked_.push_back({refs[i], flags, untilMs});
+    mesh_->setPolyFlags(refs[i], flags | kBlockedFlag);
+  }
 }
 bool Navigation::loadIndexedTile(TileIndex &tile, std::string &error) {
   if (tile.loaded)
@@ -85,9 +130,12 @@ bool Navigation::loadIndexedTile(TileIndex &tile, std::string &error) {
   }
   uint32_t fields[4];
   std::memcpy(fields, bytes.data(), 16);
-  if (fields[0] != 0x4d4d4150 || fields[1] != DT_NAVMESH_VERSION ||
-      fields[2] != 5 || fields[3] != bytes.size() - 20) {
-    error = "Unsupported tile format: " + tile.path.filename().string() +
+    // Version 5 is the bundled dataset. Version 15 is the current TrinityCore
+    // 3.3.5 generator output. Both use the same 20-byte header and Detour tile.
+    if (fields[0] != 0x4d4d4150 || fields[1] != DT_NAVMESH_VERSION ||
+        (fields[2] != 5 && fields[2] != 15) ||
+        fields[3] != bytes.size() - 20) {
+      error = "Unsupported tile format: " + tile.path.filename().string() +
             ". Use the bundled dataset.";
     return false;
   }
@@ -326,7 +374,7 @@ bool Navigation::load(const std::filesystem::path &dir, std::string &error,
     uint32_t fields[4];
     std::memcpy(fields, prefixBytes.data(), 16);
     if (fields[0] != 0x4d4d4150 || fields[1] != DT_NAVMESH_VERSION ||
-        fields[2] != 5)
+        (fields[2] != 5 && fields[2] != 15))
       return fail("Unsupported tile format: " + p.filename().string() +
                   ". Use the bundled dataset.");
     dtMeshHeader h{};
@@ -412,7 +460,7 @@ RouteResult Navigation::route(Position start, Position end) {
       }
       auto a = toNav(start), b = toNav(end);
       dtQueryFilter filter;
-      filter.setIncludeFlags(1);
+      applyQueryFilter(filter);
       const float ext[3] = {3.0f, 2.5f, 3.0f};
       float sa[3]{}, sb[3]{};
       dtPolyRef ra = 0, rb = 0;
@@ -435,8 +483,7 @@ RouteResult Navigation::route(Position start, Position end) {
   }
   auto a = toNav(start), b = toNav(end);
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
-  filter.setExcludeFlags(0);
+  applyQueryFilter(filter);
   // Small vertical extent avoids snapping to another floor. Outdoor
   // destinations may already have been snapped onto nearby walkable ground.
   const float startExt[3] = {3.0f, 2.5f, 3.0f};
@@ -608,7 +655,7 @@ bool Navigation::snapDestination(float x, float y, float z, Position &out) {
   if (!outdoor())
     return pick(x, y, z, out);
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
+  applyQueryFilter(filter);
   const float radii[] = {0.5f, 4.0f, 10.0f, 20.0f};
   const float vertical = 400.0f;
   float bestScore = 1e9f;
@@ -664,7 +711,7 @@ bool Navigation::pick(float x, float y, float z, Position &out) {
     return false;
   prepare({x, y, z}, 700.f);
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
+  applyQueryFilter(filter);
   const float vertical = outdoor() ? 400.0f : 8.0f;
   float p[] = {y, z, x}, ext[] = {0.35f, vertical, 0.35f};
   dtPolyRef refs[128];
@@ -690,7 +737,7 @@ bool Navigation::heightAt(float x, float y, float z, float &height) const {
   if (!query_ || !valid({x, y, z}))
     return false;
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
+  applyQueryFilter(filter);
   const float vertical = outdoor() ? 400.0f : 8.0f;
   float p[] = {y, z, x}, ext[] = {0.35f, vertical, 0.35f};
   dtPolyRef refs[128];
@@ -719,7 +766,7 @@ bool Navigation::ground(Position p, dtPolyRef &ref, Position &snapped) const {
   const float vertical = groundVerticalLimit();
   float q[3], ext[3] = {0.3f, vertical, 0.3f};
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
+  applyQueryFilter(filter);
   if (dtStatusFailed(
           query_->findNearestPoly(a.data(), ext, &filter, &ref, q)) ||
       !ref)
@@ -736,7 +783,7 @@ float Navigation::wallClearance(Position p, float radius) const {
   auto a = toNav(on);
   float d, hit[3], normal[3];
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
+  applyQueryFilter(filter);
   const auto status = query_->findDistanceToWall(ref, a.data(), radius, &filter,
                                                  &d, hit, normal);
   return dtStatusFailed(status) || dtStatusDetail(status, DT_OUT_OF_NODES) ? -1
@@ -758,7 +805,7 @@ bool Navigation::walkableSegment(Position start, Position end,
   }
   auto a = toNav(on), b = toNav(target);
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
+  applyQueryFilter(filter);
   float t, normal[3];
   dtPolyRef visited[256];
   int count = 0;
@@ -837,7 +884,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points, float margin,
     }
   }
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
+  applyQueryFilter(filter);
   auto adjust = [&](Position &p) {
     for (int iteration = 0; iteration < 24; ++iteration) {
       dtPolyRef ref;

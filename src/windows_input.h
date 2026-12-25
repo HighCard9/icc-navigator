@@ -14,7 +14,9 @@ class ForegroundInput {
   HWND window_ = nullptr;
   ULONGLONG heartbeat_ = 0;
   unsigned desired_ = 0, held_ = 0;
+  int heldTurn_ = 0;
   int pendingMouse_ = 0;
+  int turnKey_ = 0;
   int interactVk_ = 'G', interactPhase_ = 0, jumpPhase_ = 0;
   int clickPhase_ = 0, clickX_ = 0, clickY_ = 0;
   int fault_ = 0;
@@ -86,6 +88,23 @@ class ForegroundInput {
         enabled_ = false;
         apply(0);
       }
+      const int wantTurn = enabled_ ? turnKey_ : 0;
+      if (heldTurn_ != wantTurn) {
+        auto sendTurn = [](int vk, bool down) {
+          INPUT input{};
+          input.type = INPUT_KEYBOARD;
+          input.ki.wVk = static_cast<WORD>(vk);
+          input.ki.wScan =
+              static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+          input.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP);
+          return SendInput(1, &input, sizeof(input)) == 1;
+        };
+        if (heldTurn_)
+          sendTurn(heldTurn_ > 0 ? VK_LEFT : VK_RIGHT, false);
+        if (wantTurn)
+          sendTurn(wantTurn > 0 ? VK_LEFT : VK_RIGHT, true);
+        heldTurn_ = wantTurn;
+      }
       if (enabled_ && pendingMouse_ && (held_ & 2)) {
         INPUT input{};
         input.type = INPUT_MOUSE;
@@ -96,8 +115,10 @@ class ForegroundInput {
           enabled_ = false;
           apply(0);
         }
+        pendingMouse_ = 0;
+      } else if (!enabled_ || !pendingMouse_) {
+        pendingMouse_ = 0;
       }
-      pendingMouse_ = 0;
       if (enabled_ && clickPhase_ == 1) {
         const bool resumeRight = (desired_ & 2) != 0;
         if (held_ & 2) {
@@ -211,6 +232,15 @@ public:
     ReleaseSRWLockExclusive(&lock_);
     SetEvent(wake_);
   }
+  void commandTurn(bool forward, int turn) {
+    AcquireSRWLockExclusive(&lock_);
+    desired_ = (forward ? 1 : 0) | 2;
+    turnKey_ = turn;
+    pendingMouse_ = 0;
+    heartbeat_ = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock_);
+    SetEvent(wake_);
+  }
   void setInteractVk(int vk) {
     AcquireSRWLockExclusive(&lock_);
     interactVk_ = vk > 0 ? vk : 'G';
@@ -279,6 +309,17 @@ public:
     enabled_ = false;
     desired_ = 0;
     pendingMouse_ = 0;
+    turnKey_ = 0;
+    if (heldTurn_) {
+      INPUT input{};
+      input.type = INPUT_KEYBOARD;
+      input.ki.wVk = static_cast<WORD>(heldTurn_ > 0 ? VK_LEFT : VK_RIGHT);
+      input.ki.wScan = static_cast<WORD>(
+          MapVirtualKeyW(heldTurn_ > 0 ? VK_LEFT : VK_RIGHT, MAPVK_VK_TO_VSC));
+      input.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+      SendInput(1, &input, sizeof(input));
+      heldTurn_ = 0;
+    }
     clickPhase_ = 0;
     if (interactPhase_) {
       INPUT input{};

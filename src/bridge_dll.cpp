@@ -291,7 +291,7 @@ void pulse() {
     requestStop(3);
   else if (!IsWindow(targetWindow) || IsIconic(targetWindow))
     requestStop(1);
-  else if (fg == GetCurrentProcessId())
+  else if (!bridgeRead(ipc->harvestOnly) && fg == GetCurrentProcessId())
     requestStop(5);
   telemetry();
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
@@ -374,8 +374,19 @@ void pulse() {
   InterlockedExchange(&ipc->status, 2);
 }
 void CALLBACK timerProc(HWND, UINT, UINT_PTR, DWORD) { pulse(); }
+void recordSignatures(BridgeShared *s) {
+  ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(0x868d40),
+                    s->queueActual, sizeof(s->queueActual), nullptr);
+  ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(0x86a619),
+                    s->mouseActual, sizeof(s->mouseActual), nullptr);
+  InterlockedExchange(&s->attachSig, verified() ? 1 : 0);
+  InterlockedExchange(&s->attachPrologue, interactCallVerified() ? 1 : 0);
+  InterlockedExchange(
+      &s->attachBase,
+      LONG(reinterpret_cast<uintptr_t>(GetModuleHandleW(L"ICCInput32.dll"))));
+}
 void initialize(DWORD owner, DWORD nonce, HWND window) {
-  if (ipc || !verified())
+  if (ipc)
     return;
   wchar_t name[100];
   bridgeName(name, 100, owner, GetCurrentProcessId());
@@ -391,6 +402,14 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
     CloseHandle(map);
     return;
   }
+  recordSignatures(s);
+  if (!bridgeRead(s->attachSig)) {
+    InterlockedExchange(&s->fault, 4);
+    InterlockedExchange(&s->winError, ERROR_INVALID_DATA);
+    UnmapViewOfFile(s);
+    CloseHandle(map);
+    return;
+  }
   ipc = s;
   mapping = map;
   targetWindow = window;
@@ -401,8 +420,8 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   GetWindowThreadProcessId(GetForegroundWindow(), &fg);
   telemetry();
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
-  if (!ownerProcess || fg == GetCurrentProcessId() || IsIconic(window) ||
-      !GetClientRect(window, &rect) ||
+  if (!ownerProcess || (!harvestOnly && fg == GetCurrentProcessId()) ||
+      IsIconic(window) || !GetClientRect(window, &rect) ||
       (!harvestOnly &&
        (bridgeRead(ipc->mouseMode) != 0 ||
         (bridgeRead(ipc->controlBits) & 0x13) || value(0xb41834) != 0))) {
@@ -444,6 +463,7 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
     finish();
     return;
   }
+  InterlockedExchange(&ipc->attachIpc, 1);
   InterlockedExchange(&ipc->hookReady, 1);
   InterlockedExchange(&ipc->status, 1);
 }

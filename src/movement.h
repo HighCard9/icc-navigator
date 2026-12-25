@@ -333,34 +333,41 @@ public:
       now = clock_ + 50;
     clock_ = now;
     float changed = RouteFollower::angle(facing - previousFacing_);
-    if (previousPixels_) {
+      if (previousPixels_) {
       // Only one unobserved correction at a time. Repeating pulses against
       // stale facing was causing overshoot when the background client lagged.
-      if (changed * previousPixels_ >= -0.00001f)
-        return 0;
-      // A large pulse can be reflected over several game frames. Wait for a
-      // stable facing sample before learning gain or issuing another pulse.
-      if (!responseSeen_ || std::abs(RouteFollower::angle(
-                                facing - lastObservedFacing_)) > .001f) {
-        responseSeen_ = true;
-        lastObservedFacing_ = facing;
-        changedAt_ = now;
-        return 0;
+      // If the pulse never changes facing, do not wait forever: after 250 ms
+      // drop the stale pulse so the next tick can try again.
+      if (changed * previousPixels_ >= -0.00001f) {
+        if (now - issued_ < 250)
+          return 0;
+        previousPixels_ = 0;
+        blocksForward_ = false;
+      } else {
+        // A large pulse can be reflected over several game frames. Wait for a
+        // stable facing sample before learning gain or issuing another pulse.
+        if (!responseSeen_ || std::abs(RouteFollower::angle(
+                                  facing - lastObservedFacing_)) > .001f) {
+          responseSeen_ = true;
+          lastObservedFacing_ = facing;
+          changedAt_ = now;
+          return 0;
+        }
+        if (now - changedAt_ < 40)
+          return 0;
+        float observed = std::abs(changed / previousPixels_);
+        if (observed > 0.0002f && observed < 0.08f) {
+          const float ratio = observed / radiansPerPixel_;
+          if (ratio < .5f || ratio > 2.f) {
+            calibrated_ = false;
+            cleanResponses_ = 0;
+          } else if (++cleanResponses_ >= 2)
+            calibrated_ = true;
+          radiansPerPixel_ = std::clamp(observed, .0005f, .06f);
+        }
+        blocksForward_ = false;
+        previousPixels_ = 0;
       }
-      if (now - changedAt_ < 40)
-        return 0;
-      float observed = std::abs(changed / previousPixels_);
-      if (observed > 0.0002f && observed < 0.08f) {
-        const float ratio = observed / radiansPerPixel_;
-        if (ratio < .5f || ratio > 2.f) {
-          calibrated_ = false;
-          cleanResponses_ = 0;
-        } else if (++cleanResponses_ >= 2)
-          calibrated_ = true;
-        radiansPerPixel_ = std::clamp(observed, .0005f, .06f);
-      }
-      blocksForward_ = false;
-      previousPixels_ = 0;
     }
     if (now - issued_ < 40)
       return 0;

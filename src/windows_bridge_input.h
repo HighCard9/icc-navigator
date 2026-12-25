@@ -37,6 +37,33 @@ public:
     return ok;
   }
   bool attached() const { return shared_ && bridgeRead(shared_->hookReady); }
+  std::wstring attachReport() const {
+    if (!shared_)
+      return L"attach ipc=fail mapping missing";
+    auto hex = [](const unsigned char *bytes) {
+      std::wstring out;
+      const wchar_t *digits = L"0123456789abcdef";
+      for (int i = 0; i < 16; ++i) {
+        if (i)
+          out += L' ';
+        out += digits[bytes[i] >> 4];
+        out += digits[bytes[i] & 15];
+      }
+      return out;
+    };
+    return L"host=" + std::to_wstring(bridgeRead(shared_->attachHost)) +
+           L" inject_err=" + std::to_wstring(bridgeRead(shared_->attachInject)) +
+           L" module_base=" + std::to_wstring(bridgeRead(shared_->attachBase)) +
+           L" hash=" + std::to_wstring(bridgeRead(shared_->attachHash)) +
+           L" sig=" + std::to_wstring(bridgeRead(shared_->attachSig)) +
+           L" queue_actual=" + hex(shared_->queueActual) +
+           L" mouse_actual=" + hex(shared_->mouseActual) +
+           L" prologue=" + std::to_wstring(bridgeRead(shared_->attachPrologue)) +
+           L" ipc=" + std::to_wstring(bridgeRead(shared_->attachIpc)) +
+           L" hook_ready=" + std::to_wstring(bridgeRead(shared_->hookReady)) +
+           L" fault=" + std::to_wstring(bridgeRead(shared_->fault)) +
+           L" win32=" + std::to_wstring(bridgeRead(shared_->winError));
+  }
   void heartbeat() {
     if (shared_)
       InterlockedExchange(&shared_->heartbeat, GetTickCount());
@@ -70,10 +97,17 @@ public:
         reinterpret_cast<LPARAM>(&search));
     DWORD foreground = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
-    if (search.count != 1 || foreground == client.pid ||
-        IsIconic(search.window) || client.base != 0x400000) {
-      error = L"Leave one WoW window open and unminimized, with Navigator in "
-              L"front.";
+    if (search.count != 1 || IsIconic(search.window) ||
+        client.base != 0x400000 ||
+        (!harvestOnlyPending_ && foreground == client.pid)) {
+      error = L"Harvest bridge attach failed: windows=" +
+              std::to_wstring(search.count) + L" foreground_pid=" +
+              std::to_wstring(foreground) + L" wow_pid=" +
+              std::to_wstring(client.pid) + L" iconic=" +
+              std::to_wstring(IsIconic(search.window) ? 1 : 0) + L" base=" +
+              std::to_wstring(client.base) +
+              L". Foreground mouse may keep WoW in front; harvest-only attach "
+              L"allows that.";
       return false;
     }
     wchar_t name[100];
@@ -99,7 +133,7 @@ public:
     QueryPerformanceCounter(&counter);
     DWORD nonce = DWORD(counter.QuadPart) ^ owner ^ GetTickCount();
     *shared_ = {BridgeMagic,
-                3,
+                4,
                 sizeof(BridgeShared),
                 owner,
                 client.pid,
@@ -146,10 +180,12 @@ public:
         break;
     }
     if (!bridgeRead(shared_->hookReady) || bridgeRead(shared_->fault)) {
-      error = L"Input helper did not attach. Windows error " +
+      error = L"Input helper did not attach. fault=" +
+              std::to_wstring(bridgeRead(shared_->fault)) + L" win32_error=" +
               std::to_wstring(bridgeRead(shared_->winError)) +
-              L" (1306 means this wow.exe differs from the inspected file). "
-              L"Export diagnostics.";
+              L" hook_ready=" +
+              std::to_wstring(bridgeRead(shared_->hookReady)) +
+              L" (1306 means this wow.exe hash is not in the allowed list).";
       stop();
       return false;
     }

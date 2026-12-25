@@ -53,6 +53,8 @@ public:
   float wallClearance(Position point, float radius = 3.0f) const;
   bool walkableSegment(Position start, Position end, float margin = 0) const;
   void setVmaps(VmapCollision *vmaps) { vmaps_ = vmaps; }
+  void markBlocked(Position at, float radiusYards, uint64_t untilMs);
+  void expireBlocked(uint64_t now);
   bool outdoor() const;
   int tileCount() const { return tiles_; }
   int indexedTileCount() const { return int(index_.size()); }
@@ -84,6 +86,14 @@ private:
         corridorMaxY_ = 0;
   bool havePlayerKeep_ = false, haveCorridorKeep_ = false;
   VmapCollision *vmaps_ = nullptr;
+  struct BlockedPoly {
+    dtPolyRef ref = 0;
+    unsigned short flags = 0;
+    uint64_t untilMs = 0;
+  };
+  std::vector<BlockedPoly> blocked_;
+  static constexpr unsigned short kBlockedFlag = 0x8000;
+  void applyQueryFilter(dtQueryFilter &filter) const;
   void clear();
   bool loadIndexedTile(TileIndex &tile, std::string &error);
   bool loadWorldBox(float minX, float maxX, float minY, float maxY);

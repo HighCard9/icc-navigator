@@ -1,6 +1,8 @@
 #pragma once
 #include "navigation.h"
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -92,13 +94,39 @@ inline bool mapDatasetPresent(const std::filesystem::path &directory,
          countMapTiles(directory, mapId) > 0;
 }
 
-// Prefer the dataset with the most tiles so a full Eastern Kingdoms drop in
-// data/world supersedes the bundled Stormwind subset in data/mmaps.
+inline bool directoryHasGeneratorV15(const std::filesystem::path &directory,
+                                     int mapId) {
+  const std::string prefix = mapFilePrefix(mapId);
+  std::error_code ec;
+  if (!std::filesystem::is_directory(directory, ec))
+    return false;
+  for (auto it = std::filesystem::directory_iterator(directory, ec);
+       !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+    auto name = it->path().filename().string();
+    if (name.size() != 14 || name.rfind(prefix, 0) != 0 ||
+        it->path().extension() != ".mmtile")
+      continue;
+    std::ifstream in(it->path(), std::ios::binary);
+    uint32_t fields[3]{};
+    in.read(reinterpret_cast<char *>(fields), sizeof(fields));
+    if (in && fields[0] == 0x4d4d4150 && fields[2] == 15)
+      return true;
+  }
+  return false;
+}
+
+// A TrinityCore generator-v15 drop in data/mmaps wins over older tiles.
+// Otherwise prefer the dataset with the most tiles.
 inline std::filesystem::path
 resolveMapDirectory(const std::filesystem::path &root, int mapId) {
   const std::filesystem::path candidates[] = {
       root / "data" / "world", root / "data" / "mmaps", root / "mmaps",
       root / "world"};
+  for (const auto &directory : candidates) {
+    if (mapDatasetPresent(directory, mapId) &&
+        directoryHasGeneratorV15(directory, mapId))
+      return directory;
+  }
   std::filesystem::path best;
   int bestTiles = -1;
   for (const auto &directory : candidates) {

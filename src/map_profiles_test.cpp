@@ -39,6 +39,12 @@ int main() {
   std::ofstream(world / "0012020.mmtile").put('x');
   assert(resolveMapDirectory(root, 0) == world);
   assert(resolveMapDirectory(root, 1) == world);
+  {
+    std::ofstream tile(stormwind / "0003250.mmtile", std::ios::binary);
+    uint32_t fields[3] = {0x4d4d4150, 7, 15};
+    tile.write(reinterpret_cast<char *>(fields), sizeof(fields));
+  }
+  assert(resolveMapDirectory(root, 0) == stormwind);
   assert(resolveMapDirectory(root, 631).empty());
   std::filesystem::remove_all(root);
   std::cout << "PASS: outdoor map profile resolution, directory preference and "

@@ -146,6 +146,10 @@ int main() {
   assert(delayed.step(0, 1, true, 100) == 0);
   assert(delayed.step(0, 1, true, 150) == 0);
   assert(delayed.step(0, 1, true, 200) == 0);
+  // A pulse that never changes facing must not stall the turn forever.
+  assert(delayed.step(0, 1, true, 320) < 0);
+  delayed.reset(0, 0.006f);
+  assert(delayed.step(0, 1, true, 50) < 0);
   assert(delayed.step(-pulse * 0.006f, 0.7f, true, 250) == 0);
   assert(delayed.step(-pulse * 0.006f, 0.7f, true, 300) < 0);
   // Calibrated turns are larger, bounded to the unchanged bridge limit,

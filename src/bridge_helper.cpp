@@ -64,8 +64,12 @@ int wmain(int argc, wchar_t **argv) {
   HANDLE controller = OpenProcess(SYNCHRONIZE, FALSE, owner);
   if (!process || !controller)
     return fail(GetLastError());
-  if (!verifyClient(process))
+  InterlockedExchange(&s->attachHost, 1);
+  if (!verifyClient(process)) {
+    InterlockedExchange(&s->attachHash, 0);
     return fail(ERROR_REVISION_MISMATCH);
+  }
+  InterlockedExchange(&s->attachHash, 1);
   HWND window = reinterpret_cast<HWND>(uintptr_t(s->window));
   DWORD pid = 0, thread = GetWindowThreadProcessId(window, &pid);
   if (!thread || pid != target)
@@ -79,16 +83,22 @@ int wmain(int argc, wchar_t **argv) {
     return fail(ERROR_BAD_PATHNAME);
   wcscpy(slash + 1, L"ICCInput32.dll");
   HMODULE dll = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-  if (!dll)
-    return fail(GetLastError());
+  if (!dll) {
+    InterlockedExchange(&s->attachInject, LONG(GetLastError()));
+    return fail(DWORD(bridgeRead(s->attachInject)));
+  }
+  InterlockedExchange(&s->attachInject, 0);
+  InterlockedExchange(&s->attachBase, LONG(reinterpret_cast<uintptr_t>(dll)));
   auto proc = reinterpret_cast<HOOKPROC>(GetProcAddress(dll, "InputHook"));
   if (!proc)
     proc = reinterpret_cast<HOOKPROC>(GetProcAddress(dll, "InputHook@12"));
   if (!proc)
     return fail(ERROR_PROC_NOT_FOUND);
   HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, proc, dll, thread);
-  if (!hook)
-    return fail(GetLastError());
+  if (!hook) {
+    InterlockedExchange(&s->attachIpc, LONG(GetLastError()));
+    return fail(DWORD(bridgeRead(s->attachIpc)));
+  }
   UINT message = RegisterWindowMessageW(BridgeMessage);
   if (!message || !PostMessageW(window, message, owner, nonce)) {
     UnhookWindowsHookEx(hook);
