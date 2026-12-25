@@ -292,6 +292,10 @@ public:
     return result;
   }
   bool resume() {
+    // SendInput goes to the foreground window. Never re-arm mouse or key
+    // holds while WoW is not in front.
+    if (!foregroundIs(pid_))
+      return false;
     AcquireSRWLockExclusive(&lock_);
     const bool ok = thread_ != nullptr;
     if (ok) {
@@ -304,6 +308,7 @@ public:
       SetEvent(wake_);
     return ok;
   }
+  void releaseHeld() { stop(); }
   void stop() {
     AcquireSRWLockExclusive(&lock_);
     enabled_ = false;

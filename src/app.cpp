@@ -87,6 +87,7 @@ bool wasdInputReady = false, backgroundWasd = false;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
 bool gatherMode = false, drawingLoop = false;
+bool gatherPostSteer = false;
 WorldMapCatalog worldMaps;
 WorldMapBitmaps worldMapBitmaps;
 WorldMapMode worldMapMode = WorldMapMode::Auto;
@@ -164,8 +165,9 @@ const char *movementModeName() {
 }
 RouteFollower follower;
 MouseSteering mouseSteering;
+bool postSteer() { return backgroundWasd || gatherPostSteer; }
 void commandIdle() {
-  if (backgroundWasd)
+  if (postSteer())
     wasdInput.command(false, false, false);
   else if (backgroundMouse)
     backgroundInput.command(false, 0);
@@ -174,7 +176,7 @@ void commandIdle() {
 }
 void commandSteer(bool forward, int mousePixels, float facing, float headingError,
                   uint64_t now, bool faceOnly = false) {
-  if (backgroundWasd) {
+  if (postSteer()) {
     auto keys = wasdSteering.step(facing, headingError, forward, faceOnly, now);
     wasdInput.command(keys.w, keys.a, keys.d);
   } else if (backgroundMouse)
@@ -184,7 +186,7 @@ void commandSteer(bool forward, int mousePixels, float facing, float headingErro
 }
 void log(const std::wstring &s);
 void pulseInteract() {
-  if (backgroundWasd)
+  if (postSteer())
     wasdInput.pulseInteract();
   else if (backgroundMouse)
     backgroundInput.pulseInteract();
@@ -192,14 +194,14 @@ void pulseInteract() {
     keyboard.pulseInteract();
 }
 bool pulseRightClick(int clientX, int clientY) {
-  if (backgroundWasd)
+  if (postSteer())
     return wasdInput.pulseRightClick(clientX, clientY);
   if (backgroundMouse)
     return backgroundInput.pulseRightClick(clientX, clientY);
   return keyboard.pulseRightClick(clientX, clientY);
 }
 HWND gatherGameWindow(DWORD pid) {
-  if (backgroundWasd) {
+  if (postSteer()) {
     if (HWND h = wasdInput.window())
       return h;
   } else if (backgroundMouse) {
@@ -383,13 +385,13 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     pulseInteract();
 }
 void pulseJump() {
-  if (backgroundWasd)
+  if (postSteer())
     wasdInput.pulseJump();
   else if (!backgroundMouse)
     keyboard.pulseJump();
 }
 int currentFault() {
-  if (backgroundWasd)
+  if (backgroundWasd || gatherPostSteer)
     return wasdInput.fault();
   return backgroundMouse ? backgroundInput.fault() : keyboard.fault();
 }
@@ -626,6 +628,7 @@ void stopMovement(const std::wstring &reason) {
   keyboard.stop();
   bool backgroundStopped = backgroundInput.stop();
   bool wasdStopped = wasdInput.stop();
+  gatherPostSteer = false;
   wasdSteering.stop();
   if (backgroundMouse || harvestBridgeStarted)
     log(backgroundInput.diagnostics());
@@ -1178,7 +1181,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     route.complete = points.size() >= 2;
     motion.begin(points, client.state, now);
     motion.setOutdoor(true);
-    motion.setKeyboardTurns(backgroundWasd);
+    motion.setKeyboardTurns(postSteer());
     liveReroute.reset(now, client.state.position);
     gatherHasGoal = route.complete;
   };
@@ -1251,6 +1254,8 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   if (harvestBridgeStarted || (harvestViaDll && backgroundInput.attached()))
     backgroundInput.heartbeat();
+  if (backgroundWasd)
+    wasdInput.heartbeat();
   nav.expireBlocked(now);
   static uint64_t turnWatchAt = 0;
   static float turnWatchFacing = 0;
@@ -1259,7 +1264,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   const float facingDelta = RouteFollower::angle(client.state.facing - lastFacing);
   lastFacing = client.state.facing;
   const bool turningInPlace =
-      !forward && std::abs(headingError) > 0.18f && !backgroundWasd;
+      !forward && std::abs(headingError) > 0.18f && !postSteer();
   if (!turningInPlace) {
     turnWatchAt = 0;
     turnFallback = 0;
@@ -1320,7 +1325,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     }
   }
   int dx = 0;
-  if (!backgroundWasd && turnFallback == 0) {
+  if (!postSteer() && turnFallback == 0) {
     dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
     if (mouseSteering.blocksForward())
       forward = false;
@@ -1335,7 +1340,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (!cmd.faceNode)
       headingError = 0;
   }
-  if (!backgroundWasd && turnFallback > 0 && !harvestHold)
+  if (!postSteer() && turnFallback > 0 && !harvestHold)
     keyboard.commandTurn(forward, headingError > 0 ? 1 : -1);
   else
     commandSteer(forward, dx, client.state.facing, headingError, now,
@@ -1685,7 +1690,10 @@ void movementTick() {
         if (fault != 1)
           wasdInput.resume();
       } else if (!backgroundMouse) {
-        keyboard.resume();
+        if (gatherPostSteer)
+          wasdInput.resume();
+        else
+          keyboard.resume();
       }
     } else if (backgroundWasd) {
       const wchar_t *reasons[] = {
@@ -1824,6 +1832,62 @@ void movementTick() {
     return;
   }
   if (gatherMode) {
+    if (backgroundWasd) {
+      static bool wasdLoggedUnfocused = false;
+      const bool focused = ForegroundInput::foregroundIs(movementPid);
+      if (!focused && !wasdLoggedUnfocused) {
+        wasdLoggedUnfocused = true;
+        log(L"WoW is unfocused. Background WASD and DLL harvest keep running.");
+        moveDiag.event(now, "focus",
+                       "WoW unfocused; Background WASD and DLL harvest continue");
+      } else if (focused && wasdLoggedUnfocused) {
+        wasdLoggedUnfocused = false;
+        log(L"WoW regained focus. Background WASD and DLL harvest continue.");
+        moveDiag.event(now, "focus",
+                       "WoW focused; Background WASD and DLL harvest continue");
+      }
+    } else if (!unfocusedMovement()) {
+      const bool focused = ForegroundInput::foregroundIs(movementPid);
+      if (!focused && !gatherPostSteer) {
+        keyboard.releaseHeld();
+        std::wstring switchError;
+        if (wasdInput.begin(*client, switchError)) {
+          gatherPostSteer = true;
+          motion.setKeyboardTurns(true);
+          log(L"WoW lost focus. Released mouse and keys, switched gather "
+              L"steering to PostMessage WASD. DLL harvest stays attached.");
+          moveDiag.event(now, "focus",
+                         "lost focus; released mouse/keys; switched to "
+                         "PostMessage WASD");
+        } else {
+          log(L"WoW lost focus. Released mouse and keys. PostMessage switch "
+              L"failed: " +
+              switchError);
+          moveDiag.event(now, "focus",
+                         "lost focus; released mouse/keys; movement paused");
+        }
+      } else if (focused && gatherPostSteer) {
+        wasdInput.command(false, false, false);
+        wasdInput.stop();
+        if (keyboard.begin(movementPid)) {
+          gatherPostSteer = false;
+          motion.setKeyboardTurns(false);
+          log(L"WoW regained focus. Switched gather steering back to mouse.");
+          moveDiag.event(now, "focus",
+                         "regained focus; switched back to mouse steering");
+        } else {
+          std::wstring stayError;
+          wasdInput.begin(*client, stayError);
+          log(L"WoW regained focus, but mouse steering could not restart. "
+              L"Staying on PostMessage WASD.");
+          moveDiag.event(now, "focus",
+                         "regained focus; mouse restart failed; staying on "
+                         "PostMessage WASD");
+        }
+      } else if (!focused && gatherPostSteer) {
+        wasdInput.heartbeat();
+      }
+    }
     gatherTick(*client, now);
     return;
   }

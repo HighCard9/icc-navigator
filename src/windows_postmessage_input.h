@@ -233,7 +233,12 @@ public:
     ReleaseSRWLockExclusive(&lock_);
     if (!window)
       return false;
-    const bool clicked = postGatherCursorRightClick(window, clientX, clientY);
+    // While WoW is in the background, post the click to that window only.
+    // Do not move the shared cursor or raise WoW over the window the user
+    // is using. DLL harvest does not need this click.
+    const bool clicked = GetForegroundWindow() == window
+                             ? postGatherCursorRightClick(window, clientX, clientY)
+                             : postBackgroundRightClick(window, clientX, clientY);
     AcquireSRWLockExclusive(&lock_);
     if (enabled_)
       heartbeat_ = GetTickCount64();
