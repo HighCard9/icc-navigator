@@ -1,6 +1,7 @@
 ICC NAVIGATOR 0.12.0 EXPERIMENTAL -- WOW WORLD MAP ARTWORK
 Run ExtractWowMaps.exe on your 3.3.5a Data folder to fill data\worldmaps.
-The outdoor canvas then shows continent and zone maps under routes and markers.
+The outdoor canvas then shows continent maps, plus the single best zone map,
+under routes and markers. North is up and west is left.
 Auto / Continent Only / Off and Show Navmesh Wireframe are on the map toolbar.
 If worldmaps are missing, the navmesh canvas remains and a hint is shown.
 

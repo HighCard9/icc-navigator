@@ -145,10 +145,9 @@ static void expectLandmark(const WorldMapLayer &layer, float x, float y,
   WorldMapScreenRect rect;
   assert(worldMapToScreenRect(view.centerX, view.centerY, view.viewSpan, layer,
                               width, height, rect));
-  assert(rect.flipX);
-  const float px = rect.flipX ? rect.right - u * (rect.right - rect.left)
-                              : rect.left + u * (rect.right - rect.left);
-  const float py = rect.top + v * (rect.bottom - rect.top);
+  assert(!rect.flipX);
+  const float px = float(rect.left + u * (rect.right - rect.left));
+  const float py = float(rect.top + v * (rect.bottom - rect.top));
   assert(std::abs(px - sx) < 2.0f);
   assert(std::abs(py - sy) < 2.0f);
   Position north{x + 40, y, 0};
@@ -158,7 +157,7 @@ static void expectLandmark(const WorldMapLayer &layer, float x, float y,
   Position west{x, y + 40, 0};
   int wx, wy;
   worldToScreen(view, west, width, height, wx, wy);
-  assert(wx > sx);
+  assert(wx < sx);
   std::cout << "  landmark " << label << " uv=(" << u << "," << v << ")\n";
 }
 
@@ -261,14 +260,56 @@ int main() {
   assert(findContinentLayer(catalog, 571)->name == "Northrend");
   auto zones = zonesForViewport(catalog, 0, -9500, -9000, -2500, -2000, -9277,
                                 -2285, 800, WorldMapMode::Auto);
-  assert(!zones.empty());
-  bool sawRedridge = false;
-  for (auto *z : zones)
-    sawRedridge |= z->areaId == 44;
-  assert(sawRedridge);
+  assert(zones.size() == 1);
+  assert(zones.front()->areaId == 44);
   auto none = zonesForViewport(catalog, 0, -9500, -9000, -2500, -2000, -9277,
                                -2285, 800, WorldMapMode::ContinentOnly);
   assert(none.empty());
+
+  WorldMapLayer stormwindCity{0, 1519, -1, "Stormwind City",
+                              "map0_StormwindCity.png", 1200.0f, 200.0f,
+                              -8200.0f, -9200.0f};
+  WorldMapLayer elwynn{0, 12, -1, "Elwynn Forest", "map0_Elwynn.png", 1800.0f,
+                       -400.0f, -7800.0f, -9800.0f};
+  catalog.layers.push_back(elwynn);
+  catalog.layers.push_back(stormwindCity);
+  auto nested = zonesForViewport(catalog, 0, -9000, -8600, 400, 800, -8833.38f,
+                                 628.628f, 400, WorldMapMode::Auto);
+  assert(nested.size() == 1);
+  assert(nested.front()->areaId == 1519);
+
+  const int canvasW = 800, canvasH = 600;
+  const int bmpW = 1002, bmpH = 668;
+  WorldMapScreenRect deep;
+  assert(worldMapToScreenRect(-8913.23f, 554.63f, 120.0, ek, canvasW, canvasH,
+                              deep));
+  assert(!deep.flipX);
+  assert(deep.right - deep.left > canvasW * 8);
+  WorldMapBlitRect clipped;
+  assert(clipWorldMapBlit(deep, canvasW, canvasH, bmpW, bmpH, clipped));
+  assert(clipped.dstLeft >= 0 && clipped.dstTop >= 0);
+  assert(clipped.dstLeft + clipped.dstW <= canvasW);
+  assert(clipped.dstTop + clipped.dstH <= canvasH);
+  assert(clipped.dstW > 0 && clipped.dstH > 0);
+  assert(clipped.srcX >= 0 && clipped.srcY >= 0);
+  assert(clipped.srcX + clipped.srcW <= bmpW);
+  assert(clipped.srcY + clipped.srcH <= bmpH);
+  assert(clipped.srcW > 0 && clipped.srcH > 0);
+  assert(clipped.srcW < bmpW && clipped.srcH < bmpH);
+
+  WorldMapScreenRect zoomedOut;
+  assert(worldMapToScreenRect(-8913.23f, 554.63f, 50000.0, ek, canvasW, canvasH,
+                              zoomedOut));
+  assert(!zoomedOut.flipX);
+  WorldMapBlitRect full;
+  if (clipWorldMapBlit(zoomedOut, canvasW, canvasH, bmpW, bmpH, full)) {
+    assert(full.dstLeft >= 0 && full.dstTop >= 0);
+    assert(full.dstLeft + full.dstW <= canvasW);
+    assert(full.dstTop + full.dstH <= canvasH);
+    assert(full.srcX >= 0 && full.srcY >= 0);
+    assert(full.srcX + full.srcW <= bmpW);
+    assert(full.srcY + full.srcH <= bmpH);
+  }
   BlpImage loadedPng;
   assert(loadWorldMapImage(mapsDir / "map0_Azeroth.png", loadedPng, error));
   assert(loadedPng.width == 1002 && loadedPng.height == 668);
@@ -285,5 +326,5 @@ int main() {
 
   fs::remove_all(root);
   std::cout << "PASS: WorldMapArea WDBC, UV/screen landmarks, BLP2 stitch, "
-               "worldmaps.json fallback, synthetic MPQ\n";
+               "worldmaps.json fallback, synthetic MPQ, viewport clip\n";
 }

@@ -61,18 +61,14 @@ public:
   }
 };
 
-inline void drawWorldMapLayer(HDC dc, HDC src, HBITMAP bitmap, int srcW,
-                              int srcH, const WorldMapScreenRect &rect) {
+inline void drawWorldMapLayer(HDC dc, HDC src, HBITMAP bitmap,
+                              const WorldMapBlitRect &blit) {
+  if (blit.dstW <= 0 || blit.dstH <= 0 || blit.srcW <= 0 || blit.srcH <= 0)
+    return;
   auto old = SelectObject(src, bitmap);
-  const int destW = rect.right - rect.left;
-  const int destH = rect.bottom - rect.top;
   SetStretchBltMode(dc, HALFTONE);
   SetBrushOrgEx(dc, 0, 0, nullptr);
-  if (rect.flipX)
-    StretchBlt(dc, rect.right, rect.top, -destW, destH, src, 0, 0, srcW, srcH,
-               SRCCOPY);
-  else
-    StretchBlt(dc, rect.left, rect.top, destW, destH, src, 0, 0, srcW, srcH,
-               SRCCOPY);
+  StretchBlt(dc, blit.dstLeft, blit.dstTop, blit.dstW, blit.dstH, src, blit.srcX,
+             blit.srcY, blit.srcW, blit.srcH, SRCCOPY);
   SelectObject(src, old);
 }

@@ -5,7 +5,7 @@ Version **0.12.0 experimental** draws extracted WoW 3.3.5a continent and zone ma
 
 ## WoW world map artwork in 0.12.0
 
-Run `ExtractWowMaps.exe` against a 3.3.5a `Data` folder to stitch the client's world-map BLP tiles into `data/worldmaps/`. Navigator then draws the active continent map first and, when zoomed in or the player is inside a zone, overlays the matching zone maps using `WorldMapArea.dbc` bounds. The existing canvas still puts north (`+X`) up and west (`+Y`) right, so the artwork is mirrored to keep Stormwind, Tarren Mill, Orgrimmar, Shattrath, Dalaran, routes, and gather nodes aligned with clicks.
+Run `ExtractWowMaps.exe` against a 3.3.5a `Data` folder to stitch the client's world-map BLP tiles into `data/worldmaps/`. Navigator then draws the active continent map first and, in Auto mode, overlays the single best matching zone map using `WorldMapArea.dbc` bounds. The canvas uses standard WoW compass orientation: north (`+X`) up, west (`+Y`) left, and east (`-Y`) right, so Stormwind, Tarren Mill, Orgrimmar, Shattrath, Dalaran, routes, and gather nodes stay aligned with clicks. Zoomed-in map blits are clipped to the canvas so GDI never receives off-viewport `StretchBlt` coordinates.
 
 Use **WoW map: Auto (Continent + Zone)**, **Continent Only**, or **Off**, and **Show Navmesh Wireframe** to keep or hide the gray mesh. If `data/worldmaps/` is missing, the navmesh canvas stays available and a status hint is shown. Click-to-move and patrol loops still convert screen coordinates through the same world transform.
 

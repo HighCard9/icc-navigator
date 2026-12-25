@@ -19,7 +19,27 @@ int main() {
   assert(sy < height / 2);
   Position west{stormwind.x, stormwind.y + 40, stormwind.z};
   worldToScreen(view, west, width, height, sx, sy);
+  assert(sx < width / 2);
+  Position east{stormwind.x, stormwind.y - 40, stormwind.z};
+  worldToScreen(view, east, width, height, sx, sy);
   assert(sx > width / 2);
+
+  const double pixels = mapPixelsPerYard(width, height, view.viewSpan);
+  auto clickWest = screenToWorld(view, width / 2 - int(std::lround(40 * pixels)),
+                                 height / 2, width, height);
+  assert(clickWest.y > stormwind.y);
+  auto clickNorth = screenToWorld(view, width / 2,
+                                  height / 2 - int(std::lround(40 * pixels)),
+                                  width, height);
+  assert(clickNorth.x > stormwind.x);
+
+  double dx = 0, dy = 0;
+  facingToScreenDir(0.f, dx, dy);
+  assert(std::abs(dx) < 1e-6 && dy < -0.99);
+  facingToScreenDir(float(std::acos(-1.0) / 2), dx, dy);
+  assert(dx < -0.99 && std::abs(dy) < 1e-6);
+  facingToScreenDir(float(-std::acos(-1.0) / 2), dx, dy);
+  assert(dx > 0.99 && std::abs(dy) < 1e-6);
 
   Position kalimdor{9848.37f, 966.953f, 1306.38f};
   view = {kalimdor.x, kalimdor.y, kalimdor.z, 260};
@@ -28,7 +48,7 @@ int main() {
   assert(std::hypot(back.x - kalimdor.x, back.y - kalimdor.y) < 0.05f);
 
   panMapView(view, 40, -20, width, height);
-  assert(view.centerY < kalimdor.y);
+  assert(view.centerY > kalimdor.y);
   assert(view.centerX < kalimdor.x);
   std::cout << "PASS: outdoor map click/world coordinate round-trip and pan\n";
 }

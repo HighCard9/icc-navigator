@@ -66,28 +66,33 @@ inline bool mapUvToWorld(const WorldMapLayer &layer, float u, float v,
   return true;
 }
 
-// Destination rectangle on the outdoor canvas. The existing canvas puts west
-// (+Y / locLeft) on the right, so the bitmap is mirrored horizontally.
+// Destination rectangle on the outdoor canvas. North (+X) is up and west
+// (+Y / locLeft) is left, matching the extracted PNG orientation.
 struct WorldMapScreenRect {
-  int left = 0, top = 0, right = 0, bottom = 0;
-  bool flipX = true;
+  double left = 0, top = 0, right = 0, bottom = 0;
+  bool flipX = false;
+};
+
+struct WorldMapBlitRect {
+  int dstLeft = 0, dstTop = 0, dstW = 0, dstH = 0;
+  int srcX = 0, srcY = 0, srcW = 0, srcH = 0;
 };
 
 inline void worldMapCornerToScreen(float centerX, float centerY, double viewSpan,
                                    float worldX, float worldY, int width,
-                                   int height, int &sx, int &sy) {
+                                   int height, double &sx, double &sy) {
   const double pixels =
       (width < 1 || height < 1 || viewSpan <= 0)
           ? 0
           : std::min(width, height) / viewSpan;
-  sx = int(std::lround(width / 2.0 + (worldY - centerY) * pixels));
-  sy = int(std::lround(height / 2.0 - (worldX - centerX) * pixels));
+  sx = width / 2.0 - (worldY - centerY) * pixels;
+  sy = height / 2.0 - (worldX - centerX) * pixels;
 }
 
 inline bool worldMapToScreenRect(float centerX, float centerY, double viewSpan,
                                  const WorldMapLayer &layer, int width,
                                  int height, WorldMapScreenRect &out) {
-  int x0, y0, x1, y1, x2, y2, x3, y3;
+  double x0, y0, x1, y1, x2, y2, x3, y3;
   worldMapCornerToScreen(centerX, centerY, viewSpan, layer.locTop, layer.locLeft,
                          width, height, x0, y0);
   worldMapCornerToScreen(centerX, centerY, viewSpan, layer.locTop,
@@ -100,8 +105,70 @@ inline bool worldMapToScreenRect(float centerX, float centerY, double viewSpan,
   out.right = std::max(std::max(x0, x1), std::max(x2, x3));
   out.top = std::min(std::min(y0, y1), std::min(y2, y3));
   out.bottom = std::max(std::max(y0, y1), std::max(y2, y3));
-  out.flipX = x0 > x1; // west (image left) lands to the right of east
+  out.flipX = x0 > x1; // west (image left) should land left of east
   return out.right > out.left && out.bottom > out.top;
+}
+
+inline int clampInt(int value, int lo, int hi) {
+  return std::max(lo, std::min(hi, value));
+}
+
+// Clip an unclipped map blit to the canvas and compute the matching source crop.
+// StretchBlt must never receive negative sizes or coordinates outside the
+// viewport; GDI overflows 16-bit coordinates when a zoomed continent spans tens
+// of thousands of pixels.
+inline bool clipWorldMapBlit(const WorldMapScreenRect &unclipped, int canvasW,
+                             int canvasH, int bmpW, int bmpH,
+                             WorldMapBlitRect &out) {
+  out = {};
+  if (canvasW < 1 || canvasH < 1 || bmpW < 1 || bmpH < 1)
+    return false;
+  const double destW = unclipped.right - unclipped.left;
+  const double destH = unclipped.bottom - unclipped.top;
+  if (!(destW > 0.0) || !(destH > 0.0))
+    return false;
+  const double clipL = std::max(0.0, unclipped.left);
+  const double clipT = std::max(0.0, unclipped.top);
+  const double clipR = std::min(double(canvasW), unclipped.right);
+  const double clipB = std::min(double(canvasH), unclipped.bottom);
+  if (!(clipR > clipL) || !(clipB > clipT))
+    return false;
+
+  int dstLeft = clampInt(int(std::floor(clipL)), 0, canvasW);
+  int dstTop = clampInt(int(std::floor(clipT)), 0, canvasH);
+  int dstRight = clampInt(int(std::ceil(clipR)), 0, canvasW);
+  int dstBottom = clampInt(int(std::ceil(clipB)), 0, canvasH);
+  if (dstRight <= dstLeft || dstBottom <= dstTop)
+    return false;
+
+  const double u0 = (dstLeft - unclipped.left) / destW;
+  const double v0 = (dstTop - unclipped.top) / destH;
+  const double u1 = (dstRight - unclipped.left) / destW;
+  const double v1 = (dstBottom - unclipped.top) / destH;
+  int srcX = clampInt(int(std::floor(u0 * bmpW)), 0, bmpW);
+  int srcY = clampInt(int(std::floor(v0 * bmpH)), 0, bmpH);
+  int srcR = clampInt(int(std::ceil(u1 * bmpW)), 0, bmpW);
+  int srcB = clampInt(int(std::ceil(v1 * bmpH)), 0, bmpH);
+  if (srcR <= srcX)
+    srcR = std::min(bmpW, srcX + 1);
+  if (srcB <= srcY)
+    srcB = std::min(bmpH, srcY + 1);
+  if (srcX >= bmpW || srcY >= bmpH || srcR <= srcX || srcB <= srcY)
+    return false;
+
+  out.dstLeft = dstLeft;
+  out.dstTop = dstTop;
+  out.dstW = dstRight - dstLeft;
+  out.dstH = dstBottom - dstTop;
+  out.srcX = srcX;
+  out.srcY = srcY;
+  out.srcW = srcR - srcX;
+  out.srcH = srcB - srcY;
+  return out.dstW > 0 && out.dstH > 0 && out.srcW > 0 && out.srcH > 0 &&
+         out.dstLeft >= 0 && out.dstTop >= 0 &&
+         out.dstLeft + out.dstW <= canvasW &&
+         out.dstTop + out.dstH <= canvasH && out.srcX >= 0 && out.srcY >= 0 &&
+         out.srcX + out.srcW <= bmpW && out.srcY + out.srcH <= bmpH;
 }
 
 inline const WorldMapLayer *findContinentLayer(const WorldMapCatalog &catalog,
@@ -112,6 +179,18 @@ inline const WorldMapLayer *findContinentLayer(const WorldMapCatalog &catalog,
   return nullptr;
 }
 
+inline bool worldMapLayerOverlaps(const WorldMapLayer &layer, float minX,
+                                 float maxX, float minY, float maxY) {
+  const float yMin = std::min(layer.locLeft, layer.locRight);
+  const float yMax = std::max(layer.locLeft, layer.locRight);
+  const float xMin = std::min(layer.locTop, layer.locBottom);
+  const float xMax = std::max(layer.locTop, layer.locBottom);
+  return !(xMax < minX || xMin > maxX || yMax < minY || yMin > maxY);
+}
+
+// Zone PNGs have opaque parchment borders, so Auto mode draws only the single
+// best zone: the smallest layer containing the focus, otherwise the smallest
+// overlapping layer when zoomed in.
 inline std::vector<const WorldMapLayer *>
 zonesForViewport(const WorldMapCatalog &catalog, int mapId, float minX,
                  float maxX, float minY, float maxY, float focusX, float focusY,
@@ -120,30 +199,25 @@ zonesForViewport(const WorldMapCatalog &catalog, int mapId, float minX,
   if (mode != WorldMapMode::Auto)
     return zones;
   const bool zoomedIn = viewSpan <= 2800.0;
-  bool focusInZone = false;
+  const WorldMapLayer *bestContaining = nullptr;
+  const WorldMapLayer *bestOverlap = nullptr;
   for (const auto &layer : catalog.layers) {
     if (layer.continent() || layer.displayContinent() != mapId)
       continue;
-    if (layer.contains(focusX, focusY))
-      focusInZone = true;
-  }
-  if (!zoomedIn && !focusInZone)
-    return zones;
-  for (const auto &layer : catalog.layers) {
-    if (layer.continent() || layer.displayContinent() != mapId)
+    if (!worldMapLayerOverlaps(layer, minX, maxX, minY, maxY) &&
+        !layer.contains(focusX, focusY))
       continue;
-    const float yMin = std::min(layer.locLeft, layer.locRight);
-    const float yMax = std::max(layer.locLeft, layer.locRight);
-    const float xMin = std::min(layer.locTop, layer.locBottom);
-    const float xMax = std::max(layer.locTop, layer.locBottom);
-    if (xMax < minX || xMin > maxX || yMax < minY || yMin > maxY)
-      continue;
-    zones.push_back(&layer);
+    if (layer.contains(focusX, focusY) &&
+        (!bestContaining || layer.areaYards() < bestContaining->areaYards()))
+      bestContaining = &layer;
+    if (worldMapLayerOverlaps(layer, minX, maxX, minY, maxY) &&
+        (!bestOverlap || layer.areaYards() < bestOverlap->areaYards()))
+      bestOverlap = &layer;
   }
-  std::sort(zones.begin(), zones.end(),
-            [](const WorldMapLayer *a, const WorldMapLayer *b) {
-              return a->areaYards() > b->areaYards();
-            });
+  if (bestContaining)
+    zones.push_back(bestContaining);
+  else if (zoomedIn && bestOverlap)
+    zones.push_back(bestOverlap);
   return zones;
 }
 

@@ -1565,12 +1565,13 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   auto oldBmp = SelectObject(dc, bmp);
   FillRect(dc, &rc, panelBrush);
   double pixels = std::min(rc.right, rc.bottom) / viewSpan;
+  MapView canvasView{centerX, centerY, floorZ, viewSpan};
   auto point = [&](Position p) {
-    return POINT{static_cast<LONG>(rc.right / 2 + (p.y - centerY) * pixels),
-                 static_cast<LONG>(rc.bottom / 2 - (p.x - centerX) * pixels)};
+    int sx = 0, sy = 0;
+    worldToScreen(canvasView, p, rc.right, rc.bottom, sx, sy);
+    return POINT{sx, sy};
   };
-  // North (world +X) up; west (world +Y) right, matching a top-down Y/X
-  // projection.
+  // North (world +X) up; west (world +Y) left; east (-Y) right.
   const int mapId = mapProfiles[selectedMap].id;
   const bool outdoor = outdoorMapId(mapId);
   const bool drawWowMap = outdoor && worldMaps.loaded &&
@@ -1585,9 +1586,14 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return;
       WorldMapScreenRect dest;
       if (!worldMapToScreenRect(centerX, centerY, viewSpan, *layer, rc.right,
-                                rc.bottom, dest))
+                                rc.bottom, dest) ||
+          dest.flipX)
         return;
-      drawWorldMapLayer(dc, src, bmp->bitmap, bmp->width, bmp->height, dest);
+      WorldMapBlitRect blit;
+      if (!clipWorldMapBlit(dest, rc.right, rc.bottom, bmp->width, bmp->height,
+                            blit))
+        return;
+      drawWorldMapLayer(dc, src, bmp->bitmap, blit);
     };
     drawLayer(findContinentLayer(worldMaps, mapId));
     if (worldMapMode == WorldMapMode::Auto && pixels > 0) {
@@ -1597,8 +1603,11 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       int selectedLive = selectedClient();
       if (selectedLive >= 0 && selectedLive < static_cast<int>(clients.size()) &&
           clients[selectedLive]->state.valid) {
-        focusX = clients[selectedLive]->state.position.x;
-        focusY = clients[selectedLive]->state.position.y;
+        const auto &player = clients[selectedLive]->state.position;
+        if (std::hypot(player.x - centerX, player.y - centerY) <= 2.0f) {
+          focusX = player.x;
+          focusY = player.y;
+        }
       }
       auto zones = zonesForViewport(worldMaps, mapId, centerX - halfH,
                                     centerX + halfH, centerY - halfW,
@@ -1726,8 +1735,20 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   for (auto p : patrol.points())
     dot(p, RGB(120, 220, 120), 4);
   for (auto &c : clients)
-    if (c->state.valid && std::abs(c->state.position.z - floorZ) < 8)
+    if (c->state.valid && std::abs(c->state.position.z - floorZ) < 8) {
       dot(c->state.position, RGB(232, 235, 255), 3);
+      auto origin = point(c->state.position);
+      double dirX = 0, dirY = 0;
+      facingToScreenDir(c->state.facing, dirX, dirY);
+      const int len = D(12);
+      auto pen = CreatePen(PS_SOLID, D(2), RGB(232, 235, 255));
+      auto previous = SelectObject(dc, pen);
+      MoveToEx(dc, origin.x, origin.y, nullptr);
+      LineTo(dc, origin.x + int(std::lround(dirX * len)),
+             origin.y + int(std::lround(dirY * len)));
+      SelectObject(dc, previous);
+      DeleteObject(pen);
+    }
   int selected = selectedClient();
   const NearbySnapshot *observations = nullptr;
   if (selected >= 0 && selected < static_cast<int>(clients.size()) &&
