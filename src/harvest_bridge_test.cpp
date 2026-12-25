@@ -46,6 +46,14 @@ int main() {
   assert(mismatch.usedRightClick && mismatch.fallback);
   assert(mismatch.result.find("prologue") != std::string::npos);
 
+  auto timedOut =
+      chooseHarvestMethod(true, true, HarvestTimeout, false, false);
+  assert(timedOut.usedRightClick && timedOut.fallback);
+  assert(timedOut.result.find("timed out") != std::string::npos);
+  assert(std::string(harvestDllStepName(HarvestStepThread)) == "wrong thread");
+  assert(std::string(harvestDllStepName(HarvestStepLookup)) == "lookup");
+  assert(std::string(harvestDllStepName(HarvestStepCalled)) == "called");
+
   assert(clientHashAllowed(kAllowedClientHashes[0]));
   assert(clientHashAllowed(kAllowedClientHashes[1]));
   uint8_t other[32]{};

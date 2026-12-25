@@ -17,9 +17,13 @@ struct BridgeShared {
   volatile LONG attachHost, attachInject, attachBase, attachHash, attachSig;
   volatile LONG attachPrologue, attachIpc;
   unsigned char queueActual[16], mouseActual[16];
+  volatile LONG harvestStep, harvestWalkPtr, harvestLookupPtr, harvestLiveType;
+  volatile LONG harvestThreadOk, harvestLookupMask;
+  unsigned char harvestRightClickLive[32], harvestObjectPtrLive[32];
 };
-static_assert(sizeof(BridgeShared) == 176, "IPC layout");
+static_assert(sizeof(BridgeShared) == 264, "IPC layout");
 constexpr uint32_t BridgeMagic = 0x49434342;
+constexpr uint32_t BridgeVersion = 5;
 constexpr const wchar_t *BridgeMessage = L"ICCNavigator.InputBridge.2";
 inline LONG bridgeRead(volatile LONG &v) {
   return InterlockedCompareExchange(&v, 0, 0);
@@ -29,6 +33,7 @@ inline void bridgeName(wchar_t *out, size_t n, DWORD owner, DWORD target) {
 }
 inline bool bridgeValid(const BridgeShared &s, DWORD owner, DWORD target,
                         DWORD nonce) {
-  return s.magic == BridgeMagic && s.version == 4 && s.bytes == sizeof(s) &&
+  return s.magic == BridgeMagic && s.version == BridgeVersion &&
+         s.bytes == sizeof(s) &&
          s.owner == owner && s.target == target && s.nonce == nonce;
 }

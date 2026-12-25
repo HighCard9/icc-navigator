@@ -152,51 +152,79 @@ bool pointerOk(uint32_t p) {
 // Object-manager walk uses the same 12340 offsets Navigator already reads.
 // The interact call runs only when the live prologues match the bytes read
 // from the owner's Wow.exe.
-bool interactCallVerified() {
-  uint8_t rightClick[sizeof(kOnRightClickPrologue)];
-  uint8_t objectPtr[sizeof(kObjectPtrPrologue)];
-  return readable(0x711140, rightClick, sizeof(rightClick)) &&
-         readable(0x4d4db0, objectPtr, sizeof(objectPtr)) &&
-         prologueMatches(rightClick, kOnRightClickPrologue,
-                         sizeof(kOnRightClickPrologue)) &&
-         prologueMatches(objectPtr, kObjectPtrPrologue, sizeof(kObjectPtrPrologue));
+void recordHarvestPrologues() {
+  if (!ipc)
+    return;
+  ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(0x711140),
+                    ipc->harvestRightClickLive, sizeof(ipc->harvestRightClickLive),
+                    nullptr);
+  ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(0x4d4db0),
+                    ipc->harvestObjectPtrLive, sizeof(ipc->harvestObjectPtrLive),
+                    nullptr);
 }
-bool callGameObjectRightClick(uint64_t guid) {
-  if (GetCurrentThreadId() != inputThread)
-    return false;
-  using ObjectPtr = void *(__cdecl *)(uint64_t, int);
+bool prologuesMatch(const unsigned char *rightClick,
+                    const unsigned char *objectPtr) {
+  return prologueMatches(rightClick, kOnRightClickPrologue,
+                         sizeof(kOnRightClickPrologue)) &&
+         prologueMatches(objectPtr, kObjectPtrPrologue,
+                         sizeof(kObjectPtrPrologue));
+}
+bool interactCallVerified() {
+  recordHarvestPrologues();
+  return ipc && prologuesMatch(ipc->harvestRightClickLive,
+                               ipc->harvestObjectPtrLive);
+}
+void noteHarvest(int step, uint32_t walkPtr, uint32_t lookupPtr, uint32_t type,
+                 int threadOk) {
+  InterlockedExchange(&ipc->harvestStep, step);
+  InterlockedExchange(&ipc->harvestWalkPtr, LONG(walkPtr));
+  InterlockedExchange(&ipc->harvestLookupPtr, LONG(lookupPtr));
+  InterlockedExchange(&ipc->harvestLiveType, LONG(type));
+  InterlockedExchange(&ipc->harvestThreadOk, threadOk);
+}
+// 12340 ClntObjMgrObjectPtr is cdecl(guid, typemask, file, line). Callers in
+// this client push 0x14 bytes. The reconstructed body does not read file or
+// line, but the live call still passes both so the stack matches those sites.
+void *lookupGameObject(uint64_t guid) {
+  using ObjectPtr = void *(__cdecl *)(uint64_t, int, const char *, int);
+  return reinterpret_cast<ObjectPtr>(0x4d4db0)(guid, 0x20, "ICCInput32.dll", 1);
+}
+bool callGameObjectRightClick(uint32_t object) {
   using OnRightClick = void(__thiscall *)(void *);
-  // 0x20 is TYPEMASK_GAMEOBJECT. The 12340 lookup is cdecl(guid, typemask).
-  void *object = reinterpret_cast<ObjectPtr>(0x4d4db0)(guid, 0x20);
-  if (!object)
-    return false;
-  uint32_t type = 0;
-  uint64_t objectGuid = 0;
-  if (!readable(reinterpret_cast<uintptr_t>(object) + 0x14, &type, 4) ||
-      !readable(reinterpret_cast<uintptr_t>(object) + 0x30, &objectGuid, 8) ||
-      type != 5 || objectGuid != guid)
-    return false;
-  reinterpret_cast<OnRightClick>(0x711140)(object);
+  reinterpret_cast<OnRightClick>(0x711140)(reinterpret_cast<void *>(object));
   return true;
 }
 int harvestObject(uint64_t guid) {
+  const int threadOk = GetCurrentThreadId() == inputThread ? 1 : 0;
+  noteHarvest(HarvestStepNone, 0, 0, 0, threadOk);
+  recordHarvestPrologues();
+  if (!threadOk) {
+    noteHarvest(HarvestStepThread, 0, 0, 0, 0);
+    return HarvestFailed;
+  }
   uint32_t connection = 0, manager = 0, current = 0;
   if (!readable(0xc79ce0, &connection, 4) || !pointerOk(connection) ||
       !readable(connection + 0x2ed0, &manager, 4) || !pointerOk(manager) ||
-      !readable(manager + 0xac, &current, 4))
+      !readable(manager + 0xac, &current, 4)) {
+    noteHarvest(HarvestStepWalk, 0, 0, 0, threadOk);
     return HarvestMissing;
+  }
   uint64_t playerGuid = 0;
   float px = 0, py = 0, pz = 0;
   bool havePlayer = false;
-  if (!readable(manager + 0xc0, &playerGuid, 8) || !playerGuid)
+  if (!readable(manager + 0xc0, &playerGuid, 8) || !playerGuid) {
+    noteHarvest(HarvestStepWalk, 0, 0, 0, threadOk);
     return HarvestMissing;
+  }
   uint32_t scan = current;
   for (int n = 0; pointerOk(scan) && !(scan & 1) && n < 5000; ++n) {
     uint32_t next = 0, type = 0;
     uint64_t objectGuid = 0;
     if (!readable(scan + 0x3c, &next, 4) || !readable(scan + 0x14, &type, 4) ||
-        !readable(scan + 0x30, &objectGuid, 8))
+        !readable(scan + 0x30, &objectGuid, 8)) {
+      noteHarvest(HarvestStepWalk, 0, 0, 0, threadOk);
       return HarvestMissing;
+    }
     if (type == 4 && objectGuid == playerGuid &&
         readable(scan + 0x798, &px, 4) && readable(scan + 0x79c, &py, 4) &&
         readable(scan + 0x7a0, &pz, 4)) {
@@ -205,37 +233,70 @@ int harvestObject(uint64_t guid) {
     }
     scan = next;
   }
-  if (!havePlayer)
+  if (!havePlayer) {
+    noteHarvest(HarvestStepWalk, 0, 0, 0, threadOk);
     return HarvestMissing;
+  }
   for (int n = 0; pointerOk(current) && !(current & 1) && n < 5000; ++n) {
     uint32_t next = 0, type = 0;
     uint64_t objectGuid = 0;
     if (!readable(current + 0x3c, &next, 4) ||
         !readable(current + 0x14, &type, 4) ||
-        !readable(current + 0x30, &objectGuid, 8))
+        !readable(current + 0x30, &objectGuid, 8)) {
+      noteHarvest(HarvestStepWalk, current, 0, 0, threadOk);
       return HarvestMissing;
+    }
     if (objectGuid == guid) {
       HarvestObjectView view;
       view.found = true;
       view.type = type;
-      if (type == 5) {
-        float x = 0, y = 0, z = 0;
-        if (!readable(current + 0xe8, &x, 4) ||
-            !readable(current + 0xec, &y, 4) ||
-            !readable(current + 0xf0, &z, 4))
-          return HarvestMissing;
-        const float dx = x - px, dy = y - py, dz = z - pz;
-        view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+      noteHarvest(HarvestStepWalk, current, 0, type, threadOk);
+      if (type != 5) {
+        noteHarvest(HarvestStepType, current, 0, type, threadOk);
+        return HarvestWrongType;
       }
+      float x = 0, y = 0, z = 0;
+      if (!readable(current + 0xe8, &x, 4) ||
+          !readable(current + 0xec, &y, 4) ||
+          !readable(current + 0xf0, &z, 4)) {
+        noteHarvest(HarvestStepWalk, current, 0, type, threadOk);
+        return HarvestMissing;
+      }
+      const float dx = x - px, dy = y - py, dz = z - pz;
+      view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
       const int checked = validateHarvestTarget(view);
-      if (checked != HarvestOk)
+      if (checked != HarvestOk) {
+        noteHarvest(HarvestStepWalk, current, 0, type, threadOk);
         return checked;
-      if (!interactCallVerified())
+      }
+      if (!interactCallVerified()) {
+        noteHarvest(HarvestStepPrologue, current, 0, type, threadOk);
         return HarvestPrologueMismatch;
-      return callGameObjectRightClick(guid) ? HarvestOk : HarvestFailed;
+      }
+      // Log the official lookup, then interact with the pointer the walk
+      // already proved is this type-5 GUID. A null lookup no longer blocks
+      // the call.
+      const uint32_t lookup =
+          uint32_t(reinterpret_cast<uintptr_t>(lookupGameObject(guid)));
+      InterlockedExchange(&ipc->harvestLookupMask, 0x20);
+      noteHarvest(HarvestStepLookup, current, lookup, type, threadOk);
+      uint32_t liveType = 0;
+      uint64_t liveGuid = 0;
+      if (!readable(current + 0x14, &liveType, 4) || liveType != 5) {
+        noteHarvest(HarvestStepType, current, lookup, liveType, threadOk);
+        return HarvestFailed;
+      }
+      if (!readable(current + 0x30, &liveGuid, 8) || liveGuid != guid) {
+        noteHarvest(HarvestStepGuid, current, lookup, liveType, threadOk);
+        return HarvestFailed;
+      }
+      callGameObjectRightClick(current);
+      noteHarvest(HarvestStepCalled, current, lookup, liveType, threadOk);
+      return HarvestOk;
     }
     current = next;
   }
+  noteHarvest(HarvestStepWalk, 0, 0, 0, threadOk);
   return HarvestMissing;
 }
 void serviceHarvest() {
@@ -292,6 +353,8 @@ void pulse() {
   else if (!IsWindow(targetWindow) || IsIconic(targetWindow))
     requestStop(1);
   else if (!bridgeRead(ipc->harvestOnly) && fg == GetCurrentProcessId())
+    // fault 5: WoW is foreground. Harvest-only stays attached so DLL harvest
+    // can run in foreground mouse mode and while the player focuses WoW.
     requestStop(5);
   telemetry();
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
@@ -379,8 +442,18 @@ void recordSignatures(BridgeShared *s) {
                     s->queueActual, sizeof(s->queueActual), nullptr);
   ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(0x86a619),
                     s->mouseActual, sizeof(s->mouseActual), nullptr);
+  ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(0x711140),
+                    s->harvestRightClickLive, sizeof(s->harvestRightClickLive),
+                    nullptr);
+  ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(0x4d4db0),
+                    s->harvestObjectPtrLive, sizeof(s->harvestObjectPtrLive),
+                    nullptr);
   InterlockedExchange(&s->attachSig, verified() ? 1 : 0);
-  InterlockedExchange(&s->attachPrologue, interactCallVerified() ? 1 : 0);
+  InterlockedExchange(&s->attachPrologue,
+                      prologuesMatch(s->harvestRightClickLive,
+                                     s->harvestObjectPtrLive)
+                          ? 1
+                          : 0);
   InterlockedExchange(
       &s->attachBase,
       LONG(reinterpret_cast<uintptr_t>(GetModuleHandleW(L"ICCInput32.dll"))));

@@ -113,6 +113,7 @@ int gatherClickAttempt = 0;
 std::wstring gatherClickDiag = L"gather_click idle";
 std::wstring harvestAttachDiag = L"dll harvest idle";
 bool harvestViaDll = false, harvestBridgeStarted = false;
+std::string narrow(const std::wstring &s);
 const char *lastTurnMethod = "mouse";
 float lastFacingDelta = 0;
 uint64_t dllHarvestAt = 0, dllHarvestGuid = 0;
@@ -283,6 +284,7 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     moveDiag.event(now, "harvest",
                    std::string("method dll guid ") + std::to_string(guid) +
                        " result " + harvestDllResultName(dllHarvestResult) +
+                       " " + narrow(backgroundInput.harvestDetail()) +
                        (dllHarvestResult == HarvestOk
                             ? " path dll"
                             : " path right_click fallback"));
@@ -1878,6 +1880,8 @@ void exportReport() {
     << ",\n  \"harvest_via_dll\": " << (harvestViaDll ? "true" : "false")
     << ",\n  \"harvest_dll_result\": \""
     << harvestDllResultName(dllHarvestResult) << '"'
+    << ",\n  \"harvest_dll_detail\": \""
+    << escape(narrow(backgroundInput.harvestDetail())) << '"'
     << ",\n  \"harvest_attach\": \"" << escape(narrow(harvestAttachDiag)) << '"'
     << ",\n  \"tiles\": " << nav.tileCount()
     << ",\n  \"selected_map_id\": " << mapProfiles[selectedMap].id

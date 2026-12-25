@@ -1,6 +1,7 @@
 #pragma once
 #include "windows_client.h"
 #include "bridge_protocol.h"
+#include "harvest_bridge.h"
 #include "windows_right_click.h"
 
 class BackgroundInput {
@@ -36,7 +37,10 @@ public:
     harvestOnlyPending_ = false;
     return ok;
   }
-  bool attached() const { return shared_ && bridgeRead(shared_->hookReady); }
+  bool attached() const {
+    return shared_ && bridgeRead(shared_->hookReady) &&
+           bridgeRead(shared_->run) && bridgeRead(shared_->status) != 4;
+  }
   std::wstring attachReport() const {
     if (!shared_)
       return L"attach ipc=fail mapping missing";
@@ -133,7 +137,7 @@ public:
     QueryPerformanceCounter(&counter);
     DWORD nonce = DWORD(counter.QuadPart) ^ owner ^ GetTickCount();
     *shared_ = {BridgeMagic,
-                4,
+                BridgeVersion,
                 sizeof(BridgeShared),
                 owner,
                 client.pid,
@@ -210,7 +214,7 @@ public:
   }
   bool harvestGuid(uint64_t guid, int &result) {
     result = 0;
-    if (!shared_ || !bridgeRead(shared_->run) || !bridgeRead(shared_->hookReady))
+    if (!attached())
       return false;
     InterlockedExchange(&shared_->harvestGuidLo, LONG(guid & 0xffffffffu));
     InterlockedExchange(&shared_->harvestGuidHi, LONG(guid >> 32));
@@ -226,8 +230,44 @@ public:
       }
       Sleep(10);
     }
-    result = 6;
+    result = HarvestTimeout;
+    if (shared_)
+      InterlockedExchange(&shared_->harvestStep, HarvestStepTimeout);
     return false;
+  }
+  static std::wstring widenStep(const char *text) {
+    std::wstring out;
+    for (; text && *text; ++text)
+      out += wchar_t(static_cast<unsigned char>(*text));
+    return out;
+  }
+  std::wstring harvestDetail() const {
+    if (!shared_)
+      return L"harvest detail unavailable";
+    auto hex = [](const unsigned char *bytes, int n) {
+      std::wstring out;
+      const wchar_t *digits = L"0123456789abcdef";
+      for (int i = 0; i < n; ++i) {
+        if (i)
+          out += L' ';
+        out += digits[bytes[i] >> 4];
+        out += digits[bytes[i] & 15];
+      }
+      return out;
+    };
+    const uint64_t guid =
+        (uint64_t(uint32_t(bridgeRead(shared_->harvestGuidHi))) << 32) |
+        uint32_t(bridgeRead(shared_->harvestGuidLo));
+    return L"harvest guid=" + std::to_wstring(guid) + L" walk_ptr=" +
+           std::to_wstring(uint32_t(bridgeRead(shared_->harvestWalkPtr))) +
+           L" lookup_ptr=" +
+           std::to_wstring(uint32_t(bridgeRead(shared_->harvestLookupPtr))) +
+           L" type=" + std::to_wstring(bridgeRead(shared_->harvestLiveType)) +
+           L" thread_ok=" +
+           std::to_wstring(bridgeRead(shared_->harvestThreadOk)) + L" step=" +
+           widenStep(harvestDllStepName(int(bridgeRead(shared_->harvestStep)))) +
+           L" right_click_live=" + hex(shared_->harvestRightClickLive, 32) +
+           L" object_ptr_live=" + hex(shared_->harvestObjectPtrLive, 32);
   }
   void pulseInteract() {
     if (!shared_ || !bridgeRead(shared_->run))
@@ -271,7 +311,8 @@ public:
            std::to_wstring(bridgeRead(shared_->controlBits)) + L" mouse_mode=" +
            std::to_wstring(bridgeRead(shared_->mouseMode)) +
            L" release_pending=" +
-           std::to_wstring(bridgeRead(shared_->releases));
+           std::to_wstring(bridgeRead(shared_->releases)) + L" " +
+           harvestDetail();
   }
   bool stop() {
     if (!shared_)

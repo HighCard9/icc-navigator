@@ -12,7 +12,20 @@ enum HarvestDllResult {
   HarvestOutOfRange = 4,
   HarvestUnverified = 5,
   HarvestFailed = 6,
-  HarvestPrologueMismatch = 7
+  HarvestPrologueMismatch = 7,
+  HarvestTimeout = 8
+};
+
+enum HarvestDllStep {
+  HarvestStepNone = 0,
+  HarvestStepThread = 1,
+  HarvestStepWalk = 2,
+  HarvestStepPrologue = 3,
+  HarvestStepLookup = 4,
+  HarvestStepType = 5,
+  HarvestStepGuid = 6,
+  HarvestStepCalled = 7,
+  HarvestStepTimeout = 8
 };
 
 inline const char *harvestDllResultName(int result) {
@@ -31,8 +44,33 @@ inline const char *harvestDllResultName(int result) {
     return "interact call failed";
   case HarvestPrologueMismatch:
     return "live prologue did not match";
+  case HarvestTimeout:
+    return "interact call timed out";
   default:
     return "idle";
+  }
+}
+
+inline const char *harvestDllStepName(int step) {
+  switch (step) {
+  case HarvestStepThread:
+    return "wrong thread";
+  case HarvestStepWalk:
+    return "object walk";
+  case HarvestStepPrologue:
+    return "prologue";
+  case HarvestStepLookup:
+    return "lookup";
+  case HarvestStepType:
+    return "type";
+  case HarvestStepGuid:
+    return "guid";
+  case HarvestStepCalled:
+    return "called";
+  case HarvestStepTimeout:
+    return "timeout";
+  default:
+    return "none";
   }
 }
 
