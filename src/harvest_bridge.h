@@ -35,7 +35,7 @@ inline const char *harvestDllResultName(int result) {
   case HarvestMissing:
     return "guid missing";
   case HarvestWrongType:
-    return "not a type 5 GameObject";
+    return "not a harvest target";
   case HarvestOutOfRange:
     return "outside interact range";
   case HarvestUnverified:
@@ -84,7 +84,7 @@ inline int validateHarvestTarget(const HarvestObjectView &object,
                                  float rangeYards = 5.5f) {
   if (!object.found)
     return HarvestMissing;
-  if (object.type != 5)
+  if (object.type != 5 && object.type != 3)
     return HarvestWrongType;
   if (!std::isfinite(object.distance) || object.distance > rangeYards)
     return HarvestOutOfRange;

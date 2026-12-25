@@ -18,6 +18,8 @@ struct ClientState {
   int mapId = -1;
   bool mapIdValid = false, gatherValid = false, inCombat = false,
        mounted = false, lootReadable = false, lootOpen = false;
+  bool skillsReadable = false;
+  int herbalism = 0, mining = 0, skinning = 0;
   std::string message = "Waiting for an in-world character.";
 };
 inline bool supportedClientMapId(int id) {
@@ -127,6 +129,25 @@ inline ClientState readClientState(const MemoryRead &read, uint32_t imageBase,
     s.inCombat = (flags & 0x80000) != 0;
     s.mounted = mount != 0;
     s.gatherValid = true;
+  }
+  // PLAYER_SKILL_INFO_1_1 is private to the local player. A failed read leaves
+  // gathering filtered by the GUI toggles only.
+  uint32_t skillBlock[128 * 3]{};
+  bool skillsOk = true;
+  for (int i = 0; i < 128 * 3 && skillsOk; ++i)
+    skillsOk = get(fields + 0x9f0 + uint32_t(i) * 4, skillBlock[i]);
+  if (skillsOk) {
+    s.skillsReadable = true;
+    for (int i = 0; i < 128; ++i) {
+      const uint32_t id = skillBlock[i * 3] & 0xffffu;
+      const int value = int(skillBlock[i * 3 + 1] & 0xffffu);
+      if (id == 182)
+        s.herbalism = value;
+      else if (id == 186)
+        s.mining = value;
+      else if (id == 393)
+        s.skinning = value;
+    }
   }
   if (get(manager + 0xcc, mapId) && supportedClientMapId(int(mapId))) {
     s.mapId = int(mapId);

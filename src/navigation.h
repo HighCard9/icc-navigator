@@ -34,6 +34,14 @@ struct RouteResult {
   std::string partialReason;
   int fenceCrossingsFound = 0;
   int fenceCrossingsAvoided = 0;
+  int mobsAvoided = 0;
+  float mobDetourYards = 0;
+};
+struct MobThreat {
+  uint64_t guid = 0;
+  Position position{};
+  float radius = 20.f;
+  int level = 0;
 };
 class VmapCollision;
 class Navigation {
@@ -71,6 +79,7 @@ public:
   float wallClearance(Position point, float radius = 3.0f) const;
   bool walkableSegment(Position start, Position end, float margin = 0) const;
   void setVmaps(VmapCollision *vmaps) { vmaps_ = vmaps; }
+  void setMobThreats(const std::vector<MobThreat> &mobs, bool enabled);
   void markBlocked(Position at, float radiusYards, uint64_t untilMs);
   void expireBlocked(uint64_t now);
   bool outdoor() const;
@@ -106,6 +115,9 @@ private:
   bool havePlayerKeep_ = false, haveCorridorKeep_ = false;
   VmapCollision *vmaps_ = nullptr;
   bool fencePass_ = false;
+  bool mobPass_ = false;
+  bool mobAvoid_ = false;
+  std::vector<MobThreat> mobs_;
   struct BlockedPoly {
     dtPolyRef ref = 0;
     unsigned short flags = 0;
@@ -131,12 +143,15 @@ private:
   static constexpr unsigned char kAreaFence = 15;
   static constexpr float kFenceAreaCost = 28.0f;
   static constexpr float kFenceDetourLimit = 3.0f;
+  static constexpr unsigned char kAreaMob = 16;
+  static constexpr float kMobAreaCost = 18.0f;
   void applyQueryFilter(dtQueryFilter &filter) const;
   bool segmentCrossesLowObstacle(Position a, Position b) const;
   int countFenceCrossings(const std::vector<Position> &points) const;
   void collectFencePolys(const std::vector<Position> &points,
                          std::vector<dtPolyRef> &refs) const;
   void avoidFenceCrossings(Position start, Position end, RouteResult &route);
+  void avoidMobs(Position start, Position end, RouteResult &route);
   void clear();
   bool loadIndexedTile(TileIndex &tile, std::string &error);
   bool loadWorldBox(float minX, float maxX, float minY, float maxY);

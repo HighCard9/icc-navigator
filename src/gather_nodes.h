@@ -8,7 +8,32 @@
 // GameObject type 3 (Chest). Alternate spawn IDs used by the same node are
 // included so private-server databases still match.
 enum class GatherProfession { Herbalism = 0, Mining = 1, Both = 2 };
-enum class NodeKind { None = 0, Herb = 1, Vein = 2 };
+enum class NodeKind { None = 0, Herb = 1, Vein = 2, Chest = 3, Skin = 4 };
+
+struct GatherFilter {
+  bool herbs = true;
+  bool mining = true;
+  bool chests = false;
+  bool skinning = false;
+};
+
+struct GatherSkills {
+  bool readable = false;
+  int herbalism = 0;
+  int mining = 0;
+  int skinning = 0;
+};
+
+inline GatherFilter filterFromProfession(GatherProfession profession) {
+  GatherFilter filter;
+  filter.herbs = profession == GatherProfession::Herbalism ||
+                 profession == GatherProfession::Both;
+  filter.mining = profession == GatherProfession::Mining ||
+                  profession == GatherProfession::Both;
+  filter.chests = false;
+  filter.skinning = false;
+  return filter;
+}
 
 struct GatherNodeInfo {
   uint32_t entry = 0;
@@ -260,6 +285,214 @@ inline bool professionAllows(GatherProfession profession, NodeKind kind) {
   return false;
 }
 
+inline bool filterAllows(const GatherFilter &filter, NodeKind kind) {
+  if (kind == NodeKind::Herb)
+    return filter.herbs;
+  if (kind == NodeKind::Vein)
+    return filter.mining;
+  if (kind == NodeKind::Chest)
+    return filter.chests;
+  if (kind == NodeKind::Skin)
+    return filter.skinning;
+  return false;
+}
+
+// Minimum skill to gather. Unknown entries return 1 so a readable skill of 0
+// still rejects them only when the profession itself is missing.
+inline int herbRequiredSkill(uint32_t entry) {
+  switch (entry) {
+  case 1617:
+  case 1618:
+  case 3724:
+  case 3725:
+    return 1;
+  case 1619:
+  case 3726:
+    return 15;
+  case 1620:
+  case 3727:
+    return 50;
+  case 1621:
+  case 3729:
+    return 70;
+  case 2045:
+    return 85;
+  case 1622:
+  case 3730:
+    return 100;
+  case 1623:
+    return 115;
+  case 1628:
+    return 120;
+  case 1624:
+    return 125;
+  case 2041:
+    return 150;
+  case 2042:
+    return 160;
+  case 2046:
+    return 170;
+  case 2043:
+    return 185;
+  case 2044:
+    return 195;
+  case 2866:
+    return 205;
+  case 142140:
+    return 210;
+  case 142141:
+  case 176642:
+    return 220;
+  case 142142:
+  case 176636:
+    return 230;
+  case 142143:
+  case 183046:
+    return 235;
+  case 142144:
+    return 245;
+  case 142145:
+  case 176637:
+    return 250;
+  case 176583:
+  case 176638:
+    return 260;
+  case 176584:
+  case 176639:
+    return 270;
+  case 176586:
+  case 176640:
+    return 280;
+  case 176587:
+  case 176641:
+    return 285;
+  case 176588:
+    return 290;
+  case 176589:
+  case 181270:
+  case 183044:
+  case 181166:
+    return 300;
+  case 181271:
+  case 183045:
+    return 315;
+  case 181275:
+  case 181276:
+  case 183043:
+    return 325;
+  case 181277:
+    return 325;
+  case 181278:
+    return 340;
+  case 181279:
+  case 189973:
+    return 350;
+  case 181280:
+    return 365;
+  case 181281:
+  case 190169:
+    return 375;
+  case 190170:
+    return 385;
+  case 191019:
+    return 400;
+  case 190171:
+    return 400;
+  case 190172:
+    return 435;
+  case 190176:
+    return 450;
+  case 191303:
+    return 360;
+  default:
+    return 1;
+  }
+}
+
+inline int veinRequiredSkill(uint32_t entry) {
+  switch (entry) {
+  case 1731:
+  case 2055:
+  case 3763:
+  case 103713:
+  case 181248:
+    return 1;
+  case 1732:
+  case 2054:
+  case 3764:
+  case 103711:
+  case 181249:
+    return 65;
+  case 1733:
+  case 73940:
+    return 75;
+  case 1735:
+    return 125;
+  case 1734:
+  case 73941:
+  case 150080:
+    return 155;
+  case 2040:
+  case 123310:
+    return 175;
+  case 2047:
+  case 123309:
+  case 150081:
+  case 165658:
+    return 230;
+  case 324:
+  case 150082:
+  case 176643:
+  case 123848:
+  case 177388:
+    return 245;
+  case 175404:
+  case 180215:
+    return 275;
+  case 181555:
+    return 300;
+  case 181556:
+    return 325;
+  case 181569:
+  case 189978:
+    return 350;
+  case 181557:
+    return 375;
+  case 189979:
+    return 375;
+  case 189980:
+    return 400;
+  case 189981:
+    return 425;
+  case 191133:
+    return 450;
+  default:
+    return 1;
+  }
+}
+
+inline int skinningRequiredSkill(int level) {
+  if (level <= 10)
+    return 1;
+  if (level <= 20)
+    return (level - 10) * 10;
+  return level * 5;
+}
+
+inline bool skillAllows(const GatherSkills &skills, NodeKind kind, uint32_t entry,
+                        int unitLevel) {
+  if (!skills.readable)
+    return true;
+  if (kind == NodeKind::Herb)
+    return skills.herbalism > 0 && skills.herbalism >= herbRequiredSkill(entry);
+  if (kind == NodeKind::Vein)
+    return skills.mining > 0 && skills.mining >= veinRequiredSkill(entry);
+  if (kind == NodeKind::Skin)
+    return skills.skinning > 0 &&
+           skills.skinning >= skinningRequiredSkill(unitLevel);
+  return true;
+}
+
 inline bool isHarvestSpell(uint32_t spell) {
   switch (spell) {
   case 2366:
@@ -274,6 +507,12 @@ inline bool isHarvestSpell(uint32_t spell) {
   case 10248:
   case 29354:
   case 50310:
+  case 8613:
+  case 8617:
+  case 8618:
+  case 10768:
+  case 32678:
+  case 50305:
     return true;
   default:
     return false;
@@ -287,6 +526,11 @@ constexpr uint32_t goFlagNotSelectable = 0x10;
 constexpr uint32_t goDynNoInteract = 0x4;
 constexpr uint8_t goStateReady = 1;
 constexpr uint8_t goTypeChest = 3;
+constexpr uint32_t unitFlagSkinnable = 0x04000000;
+constexpr uint32_t unitDynLootable = 0x0001;
+constexpr uint32_t unitDynTapped = 0x0004;
+constexpr uint32_t unitDynTappedByPlayer = 0x0008;
+constexpr uint32_t unitDynDead = 0x0020;
 
 struct GameObjectView {
   uint32_t type = 0, entry = 0, displayId = 0, flags = 0, dynamicFlags = 0;
@@ -296,23 +540,37 @@ struct GameObjectView {
   bool positioned = false;
 };
 
-inline bool gameObjectHarvestable(const GameObjectView &o,
-                                  GatherProfession profession) {
+inline bool gameObjectReady(const GameObjectView &o) {
   if (o.type != 5 || !o.guid || !o.positioned || o.transportGuid)
     return false;
   if (o.goType != goTypeChest)
-    return false;
-  auto info = lookupGatherNode(o.entry);
-  if (!professionAllows(profession, info.kind))
     return false;
   if (o.flags & (goFlagNotSelectable | goFlagLocked | goFlagInUse))
     return false;
   if (o.dynamicFlags & goDynNoInteract)
     return false;
   // Ready chests are harvestable. A zero state is treated as spent.
-  if (o.state != goStateReady)
+  return o.state == goStateReady;
+}
+
+inline bool gameObjectHarvestable(const GameObjectView &o,
+                                  GatherProfession profession) {
+  if (!gameObjectReady(o))
     return false;
-  return true;
+  auto info = lookupGatherNode(o.entry);
+  return professionAllows(profession, info.kind);
+}
+
+inline NodeKind gameObjectKind(const GameObjectView &o,
+                               const GatherFilter &filter) {
+  if (!gameObjectReady(o))
+    return NodeKind::None;
+  auto info = lookupGatherNode(o.entry);
+  if (info.kind == NodeKind::Herb || info.kind == NodeKind::Vein)
+    return filterAllows(filter, info.kind) ? info.kind : NodeKind::None;
+  if (filter.chests)
+    return NodeKind::Chest;
+  return NodeKind::None;
 }
 
 inline float gatherHorizontal(Position a, Position b) {

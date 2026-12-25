@@ -9,7 +9,9 @@ int main() {
   assert(validateHarvestTarget(missing) == HarvestMissing);
 
   HarvestObjectView unit{true, 3, 2.f};
-  assert(validateHarvestTarget(unit) == HarvestWrongType);
+  assert(validateHarvestTarget(unit) == HarvestOk);
+  HarvestObjectView item{true, 1, 2.f};
+  assert(validateHarvestTarget(item) == HarvestWrongType);
 
   HarvestObjectView farNode{true, 5, 8.f};
   assert(validateHarvestTarget(farNode) == HarvestOutOfRange);

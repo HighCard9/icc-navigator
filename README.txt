@@ -1,3 +1,10 @@
+ICC NAVIGATOR 0.15.0 EXPERIMENTAL -- GATHER TYPES AND MOB AVOIDANCE
+Herbs, mining, treasure chests, and skinning each have a toggle. Nodes and
+corpses are filtered by Herbalism, Mining, and Skinning when those skills can
+be read. Avoid mobs is on by default: hostile or neutral units raise the cost
+of nearby ground, the map draws their aggro circles, and a detour is kept only
+when it stays within 1.6x the direct path or 60 extra yards.
+
 ICC NAVIGATOR 0.14.0 EXPERIMENTAL -- FENCES, LOOP POINTS, AND IN-GAME PATH
 In-game path discovery runs off the harvest thread and backs off instead of
 rescanning every pulse. Harvest steps are written to navigator.log. A patrol

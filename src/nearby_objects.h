@@ -21,6 +21,9 @@ struct NearbyObject {
   float combatReach = 0;
   uint32_t displayId = 0, flags = 0, dynamicFlags = 0;
   uint8_t goState = 0, goType = 0;
+  uint32_t level = 0, faction = 0, npcFlags = 0;
+  uint64_t summonedBy = 0;
+  bool unitMetaValid = false;
   std::vector<uint32_t> auras;
   bool coldflame() const { return type == 3 && entry == 36672; }
   bool gameObject() const { return type == 5; }
@@ -29,6 +32,8 @@ struct NearbySnapshot {
   bool valid = false, complete = false, unitsComplete = false,
        encounterComplete = false;
   uint64_t playerGuid = 0, timeMs = 0;
+  uint32_t playerFaction = 0;
+  bool playerFactionValid = false;
   Position origin{};
   uint32_t visited = 0, skipped = 0, omitted = 0, outOfRange = 0;
   std::vector<std::string> readIssues;
@@ -103,6 +108,15 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
     current = next;
     if (o.type < s.types.size())
       ++s.types[o.type];
+    if (o.type == 4 && o.guid == player.guid) {
+      uint32_t playerFields = 0, faction = 0;
+      if (get(address + 8, playerFields) && pointerOK(playerFields) &&
+          get(uint64_t(playerFields) + 0xdc, faction) && faction) {
+        s.playerFaction = faction;
+        s.playerFactionValid = true;
+      }
+      continue;
+    }
     if (o.type != 3 && o.type != 5 && o.type != 6)
       continue;
     if (!o.guid || !get(address + 8, fields) || !pointerOK(fields)) {
@@ -136,6 +150,29 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
         if (get(uint64_t(fields) + 0x108, reach) && std::isfinite(reach) &&
             reach > 0 && reach < 50)
           o.combatReach = reach;
+      }
+      // Optional combat metadata. A missing read leaves the unit visible but
+      // excludes it from mob avoidance and skinning.
+      if (ok) {
+        uint32_t health = 0, level = 0, faction = 0, flags = 0, dyn = 0,
+                 npc = 0;
+        uint64_t summoned = 0;
+        if (get(uint64_t(fields) + 0x60, health) &&
+            get(uint64_t(fields) + 0xd8, level) &&
+            get(uint64_t(fields) + 0xdc, faction) &&
+            get(uint64_t(fields) + 0xec, flags) &&
+            get(uint64_t(fields) + 0x13c, dyn) &&
+            get(uint64_t(fields) + 0x38, summoned) &&
+            get(uint64_t(fields) + 0x148, npc) && level >= 1 && level <= 83) {
+          o.health = health;
+          o.level = level;
+          o.faction = faction;
+          o.unitFlags = flags;
+          o.dynamicFlags = dyn;
+          o.summonedBy = summoned;
+          o.npcFlags = npc;
+          o.unitMetaValid = true;
+        }
       }
       if (ok && o.entry == 36612) {
         auto auras = readUnitAuras(read, uint32_t(address));

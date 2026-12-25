@@ -29,6 +29,7 @@
 #include "movement_diag.h"
 #include "build_info.h"
 #include "vmap_collision.h"
+#include "mob_avoid.h"
 #include "stop_hotkey.h"
 #include <algorithm>
 #include <cmath>
@@ -54,7 +55,8 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               LOOP_SAVE = 142, LOOP_LOAD = 143, HILLSBRAD = 144,
               PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
               SHOW_NAVMESH = 148, HARVEST_DLL = 149, ADVANCED = 150,
-              INGAME_PATH = 151;
+              INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
+              TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -70,6 +72,9 @@ constexpr uint64_t trailDurations[] = {0, 3000, 5000, 8000, 12000, 20000};
 uint64_t trailHistoryMs = 5000;
 DWORD nearbyPid = 0;
 bool showNpcs = false, overlayEnabled = false, ingamePathEnabled = true;
+bool avoidMobs = true;
+uint64_t mobRefreshAt = 0, lastMobReplanAt = 0;
+std::vector<MobThreat> mobThreats;
 GameOverlay gameOverlay;
 float overlayRange = 5;
 constexpr float overlayRanges[] = {5, 8, 10, 20, 30, 40};
@@ -712,6 +717,8 @@ void stopMovement(const std::wstring &reason) {
   lastGatherPhase = GatherPhase::Idle;
   movementControls();
 }
+void refreshMobThreats(uint64_t now);
+bool maybeReplanForMobs(WowClient &client, Position dest, uint64_t now);
 void plan() {
   route = {};
   if (readCoordinates()) {
@@ -724,6 +731,7 @@ void plan() {
       if (nav.snapDestination(goal.x, goal.y, goal.z, snapped))
         goal = snapped;
     }
+    refreshMobThreats(GetTickCount64());
     route = nav.route(start, goal);
     moveDiag.route(GetTickCount64(), "plan", route);
     navigatorLog().write("route", route.message);
@@ -877,7 +885,8 @@ void movementControls() {
        {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH, EXPORT,
         ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305,
         LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, PROFESSION,
-        INTERACT_KEY, HARVEST_DLL})
+        INTERACT_KEY, HARVEST_DLL, TOGGLE_HERBS, TOGGLE_MINING, TOGGLE_CHESTS,
+        TOGGLE_SKIN, AVOID_MOBS})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
@@ -924,6 +933,7 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
     }
   }
   nav.prepareCorridor(from, dest);
+  refreshMobThreats(now);
   refreshWasdHeartbeat();
   auto next = nav.route(from, dest);
   if (!routeUsable(next) && outdoorLiveReroute()) {
@@ -1093,14 +1103,46 @@ int readInteractVk() {
   }
   return 'G';
 }
-void applyProfession() {
-  int i = int(SendMessageW(GetDlgItem(mainWindow, PROFESSION), CB_GETCURSEL, 0, 0));
-  if (i == 0)
-    gather.setProfession(GatherProfession::Herbalism);
-  else if (i == 1)
-    gather.setProfession(GatherProfession::Mining);
-  else
-    gather.setProfession(GatherProfession::Both);
+void applyGatherToggles() {
+  GatherFilter filter;
+  filter.herbs = SendMessageW(GetDlgItem(mainWindow, TOGGLE_HERBS), BM_GETCHECK, 0,
+                              0) == BST_CHECKED;
+  filter.mining = SendMessageW(GetDlgItem(mainWindow, TOGGLE_MINING), BM_GETCHECK,
+                               0, 0) == BST_CHECKED;
+  filter.chests = SendMessageW(GetDlgItem(mainWindow, TOGGLE_CHESTS), BM_GETCHECK,
+                               0, 0) == BST_CHECKED;
+  filter.skinning = SendMessageW(GetDlgItem(mainWindow, TOGGLE_SKIN), BM_GETCHECK,
+                                 0, 0) == BST_CHECKED;
+  gather.setFilter(filter);
+}
+void refreshMobThreats(uint64_t now) {
+  if (now < mobRefreshAt)
+    return;
+  mobRefreshAt = now + 1500;
+  mobThreats.clear();
+  int i = selectedClient();
+  if (i >= 0 && i < static_cast<int>(clients.size()) &&
+      clients[i]->state.valid) {
+    const NearbySnapshot *scan =
+        clients[i]->pid == nearbyPid
+            ? nearbyHistory.live(now, clients[i]->state)
+            : nullptr;
+    if (scan)
+      mobThreats = collectMobThreats(*scan, int(clients[i]->state.level),
+                                     clients[i]->state.guid);
+  }
+  nav.setMobThreats(mobThreats, avoidMobs);
+}
+bool maybeReplanForMobs(WowClient &client, Position dest, uint64_t now) {
+  if (!avoidMobs || mobThreats.empty() || route.points.size() < 2)
+    return false;
+  if (lastMobReplanAt && now - lastMobReplanAt < 3000)
+    return false;
+  if (countMobHits(route.points, mobThreats) == 0)
+    return false;
+  lastMobReplanAt = now;
+  navigatorLog().write("mobs", "mob entered the path; replanning");
+  return applyLiveRoute(client, dest, now, true);
 }
 void snapPatrolToMesh() {
   if (!nav.mesh())
@@ -1165,7 +1207,7 @@ void startGather() {
     stopMovement(L"Draw or load a closed patrol loop first.");
     return;
   }
-  applyProfession();
+  applyGatherToggles();
   snapPatrolToMesh();
   routedPatrol = planRoutedPatrol(nav, patrol);
   if (!routedPatrol.drawn.points().empty())
@@ -1225,6 +1267,13 @@ void gatherTick(WowClient &client, uint64_t now) {
   obs.player = client.state;
   if (scan)
     obs.scan = *scan;
+  GatherSkills skills;
+  skills.readable = client.state.skillsReadable;
+  skills.herbalism = client.state.herbalism;
+  skills.mining = client.state.mining;
+  skills.skinning = client.state.skinning;
+  gather.setSkills(skills);
+  refreshMobThreats(now);
   auto routeFn = [&](Position a, Position b) {
     loadLoopTiles(nav, routedPatrol.complete ? routedPatrol.routed : patrol,
                   400.f);
@@ -1242,6 +1291,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       moveDiag.route(now, "gather-score", failed);
       return failed;
     }
+    refreshMobThreats(now);
     auto planned = nav.route(a, b);
     moveDiag.route(now, "gather-score", planned);
     return planned;
@@ -1330,6 +1380,8 @@ void gatherTick(WowClient &client, uint64_t now) {
             gather.loop(), client.state.position, gather.progress());
         applyLiveRoute(client, back, now, false);
       }
+      if (gatherHasGoal)
+        maybeReplanForMobs(client, gatherGoal, now);
       if (gatherHasGoal) {
         std::wstring stopReason;
         if (!driveMotion(client, gatherGoal, now, forward, headingError, turn,
@@ -2012,6 +2064,9 @@ void movementTick() {
     gatherTick(*client, now);
     return;
   }
+  refreshMobThreats(now);
+  if (maybeReplanForMobs(*client, goal, now) && !moving)
+    return;
   if (outdoorLiveReroute() &&
       liveReroute.shouldPeriodicReplan(
           now, motion.distanceToRoute(client->state.position),
@@ -2606,6 +2661,22 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     DeleteObject(pen);
     DeleteObject(br);
   };
+  if (avoidMobs) {
+    HPEN aggro = CreatePen(PS_SOLID, 1, RGB(230, 90, 70));
+    HBRUSH hollow = static_cast<HBRUSH>(GetStockObject(HOLLOW_BRUSH));
+    auto oldAggroPen = SelectObject(dc, aggro);
+    auto oldAggroBrush = SelectObject(dc, hollow);
+    for (const auto &mob : mobThreats) {
+      auto c = point(mob.position);
+      auto edge = point({mob.position.x + mob.radius, mob.position.y,
+                         mob.position.z});
+      int r = std::max(3, int(std::abs(edge.x - c.x)));
+      Ellipse(dc, c.x - r, c.y - r, c.x + r, c.y + r);
+    }
+    SelectObject(dc, oldAggroPen);
+    SelectObject(dc, oldAggroBrush);
+    DeleteObject(aggro);
+  }
   dot(start, CYAN, 5);
   dot(goal, ORANGE, 6);
   for (auto p : patrol.points())
@@ -2740,15 +2811,19 @@ void layout() {
   place(REFRESH, 16, 84, 84, 28);
   place(ATTACH, 108, 84, side - 124, 28);
   place(MAP_SELECT, 16, 124, side - 32, 180);
-  place(PROFESSION, 16, 160, side - 32, 120);
+  place(TOGGLE_HERBS, 16, 158, 126, 20);
+  place(TOGGLE_MINING, 150, 158, 126, 20);
+  place(TOGGLE_CHESTS, 16, 178, 126, 20);
+  place(TOGGLE_SKIN, 150, 178, 126, 20);
   place(LOOP_DRAW, 16, 200, 126, 28);
   place(LOOP_LOAD, 150, 200, 126, 28);
   place(LOOP_SAVE, 16, 236, 126, 28);
   place(LOOP_CLEAR, 150, 236, 126, 28);
   place(HILLSBRAD, 16, 272, side - 32, 28);
   place(HARVEST_DLL, 16, 310, side - 32, 22);
-  place(GATHER, 16, 342, 126, 32);
-  place(STOP, 150, 342, 126, 32);
+  place(AVOID_MOBS, 16, 332, side - 32, 20);
+  place(GATHER, 16, 354, 126, 32);
+  place(STOP, 150, 354, 126, 32);
   place(EXPORT, 16, 384, side - 32, 30);
   place(200, 16, 422, side - 32, 36);
   place(204, 16, 460, side - 32, 56);
@@ -2816,13 +2891,14 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Start move (5s)", MOVE, WS_TABSTOP);
     child(L"BUTTON", L"Stop / F8", STOP, WS_TABSTOP);
     child(L"BUTTON", L"Start Marrowgar DPS (5s)", DPS, WS_TABSTOP);
-    HWND profession = child(L"COMBOBOX", L"", PROFESSION,
-                            CBS_DROPDOWNLIST | WS_TABSTOP);
-    SendMessageW(profession, CB_ADDSTRING, 0,
-                 reinterpret_cast<LPARAM>(L"Herbalism"));
-    SendMessageW(profession, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Mining"));
-    SendMessageW(profession, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Both"));
-    SendMessageW(profession, CB_SETCURSEL, 2, 0);
+    child(L"BUTTON", L"Herbs", TOGGLE_HERBS, BS_AUTOCHECKBOX | WS_TABSTOP);
+    child(L"BUTTON", L"Mining", TOGGLE_MINING, BS_AUTOCHECKBOX | WS_TABSTOP);
+    child(L"BUTTON", L"Chests", TOGGLE_CHESTS, BS_AUTOCHECKBOX | WS_TABSTOP);
+    child(L"BUTTON", L"Skinning", TOGGLE_SKIN, BS_AUTOCHECKBOX | WS_TABSTOP);
+    SendMessageW(GetDlgItem(h, TOGGLE_HERBS), BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(GetDlgItem(h, TOGGLE_MINING), BM_SETCHECK, BST_CHECKED, 0);
+    child(L"BUTTON", L"Avoid mobs", AVOID_MOBS, BS_AUTOCHECKBOX | WS_TABSTOP);
+    SendMessageW(GetDlgItem(h, AVOID_MOBS), BM_SETCHECK, BST_CHECKED, 0);
     child(L"EDIT", L"G", INTERACT_KEY, ES_AUTOHSCROLL | WS_TABSTOP);
     child(L"BUTTON", L"Draw loop", LOOP_DRAW, WS_TABSTOP);
     child(L"BUTTON", L"Clear loop", LOOP_CLEAR, WS_TABSTOP);
@@ -3120,9 +3196,18 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       movementControls();
       break;
     }
-    case PROFESSION:
-      if (HIWORD(wp) == CBN_SELCHANGE)
-        applyProfession();
+    case TOGGLE_HERBS:
+    case TOGGLE_MINING:
+    case TOGGLE_CHESTS:
+    case TOGGLE_SKIN:
+      applyGatherToggles();
+      break;
+    case AVOID_MOBS:
+      avoidMobs = SendMessageW(GetDlgItem(h, AVOID_MOBS), BM_GETCHECK, 0, 0) ==
+                  BST_CHECKED;
+      mobRefreshAt = 0;
+      refreshMobThreats(GetTickCount64());
+      InvalidateRect(canvas, nullptr, FALSE);
       break;
     case DPS:
       startDps();

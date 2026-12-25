@@ -1,6 +1,7 @@
 #include "navigation.h"
 #include "map_profiles.h"
 #include "vmap_collision.h"
+#include "mob_avoid.h"
 
 static_assert(sizeof(MmapNavParams) == sizeof(dtNavMeshParams),
               "mmap params must match dtNavMeshParams");
@@ -94,10 +95,12 @@ void Navigation::applyQueryFilter(dtQueryFilter &filter) const {
     filter.setAreaCost(kAreaSteep, 1.0f);
     filter.setAreaCost(kAreaMagma, 100.0f);
     filter.setAreaCost(kAreaFence, kFenceAreaCost);
+    filter.setAreaCost(kAreaMob, kMobAreaCost);
   } else {
     filter.setIncludeFlags(kFlagGround);
     filter.setExcludeFlags(blocked_.empty() ? 0 : kBlockedFlag);
     filter.setAreaCost(kAreaFence, kFenceAreaCost);
+    filter.setAreaCost(kAreaMob, kMobAreaCost);
   }
 }
 void Navigation::expireBlocked(uint64_t now) {
@@ -253,7 +256,7 @@ void Navigation::refreshKeepBox() {
 }
 void Navigation::trimLoadedTiles() {
   // Keep marked fence tiles resident for the duration of a cost replan.
-  if (fencePass_ || !lazy_ || !mesh_ || tiles_ <= 192)
+  if (fencePass_ || mobPass_ || !lazy_ || !mesh_ || tiles_ <= 192)
     return;
   const float pad = 80.f;
   for (auto &tile : index_) {
@@ -794,9 +797,86 @@ RouteResult Navigation::route(Position start, Position end) {
                                     : "no");
     r.message = msg.str();
   }
-  if (!fencePass_ && vmaps_ && vmaps_->loaded() && r.points.size() >= 2)
+  if (!fencePass_ && !mobPass_ && vmaps_ && vmaps_->loaded() &&
+      r.points.size() >= 2)
     avoidFenceCrossings(start, end, r);
+  if (!fencePass_ && !mobPass_ && mobAvoid_ && !mobs_.empty() &&
+      r.points.size() >= 2)
+    avoidMobs(start, end, r);
   return r;
+}
+
+void Navigation::setMobThreats(const std::vector<MobThreat> &mobs, bool enabled) {
+  mobs_ = mobs;
+  mobAvoid_ = enabled;
+}
+
+void Navigation::avoidMobs(Position start, Position end, RouteResult &route) {
+  const int hits = countMobHits(route.points, mobs_);
+  route.mobsAvoided = 0;
+  route.mobDetourYards = 0;
+  auto logMobs = [&]() {
+    route.message += " mobs_avoided=" + std::to_string(route.mobsAvoided) +
+                     " mob_detour_yards=" + std::to_string(route.mobDetourYards);
+  };
+  if (hits == 0 || !mesh_ || !query_) {
+    logMobs();
+    return;
+  }
+  const float direct = route.distance > 0.1f ? route.distance : route.straightDistance;
+  std::vector<dtPolyRef> marked;
+  std::vector<unsigned char> original;
+  dtQueryFilter filter;
+  applyQueryFilter(filter);
+  for (const auto &mob : mobs_) {
+    if (!pathHitsMob(route.points, mob))
+      continue;
+    auto center = toNav(mob.position);
+    const float ext[3] = {mob.radius, 8.f, mob.radius};
+    dtPolyRef nearby[256];
+    int count = 0;
+    auto status = query_->queryPolygons(center.data(), ext, &filter, nearby,
+                                        &count, 256);
+    if (dtStatusFailed(status) && !dtStatusDetail(status, DT_BUFFER_TOO_SMALL))
+      continue;
+    for (int i = 0; i < count; ++i) {
+      bool known = false;
+      for (dtPolyRef have : marked)
+        if (have == nearby[i])
+          known = true;
+      if (known)
+        continue;
+      unsigned char area = 0;
+      if (dtStatusFailed(mesh_->getPolyArea(nearby[i], &area)))
+        continue;
+      marked.push_back(nearby[i]);
+      original.push_back(area);
+      mesh_->setPolyArea(nearby[i], kAreaMob);
+    }
+  }
+  if (marked.empty()) {
+    logMobs();
+    return;
+  }
+  mobPass_ = true;
+  RouteResult detour = this->route(start, end);
+  mobPass_ = false;
+  for (size_t i = 0; i < marked.size(); ++i) {
+    unsigned char current = 0;
+    if (dtStatusSucceed(mesh_->getPolyArea(marked[i], &current)))
+      mesh_->setPolyArea(marked[i], original[i]);
+  }
+  const int left = detour.points.size() >= 2 ? countMobHits(detour.points, mobs_)
+                                             : hits;
+  if ((detour.complete || detour.partial) && detour.points.size() >= 2 &&
+      left < hits && mobDetourAcceptable(direct, detour.distance)) {
+    const int avoided = hits - left;
+    const float extra = detour.distance - direct;
+    route = detour;
+    route.mobsAvoided = avoided;
+    route.mobDetourYards = extra > 0 ? extra : 0;
+  }
+  logMobs();
 }
 
 bool Navigation::segmentCrossesLowObstacle(Position a, Position b) const {

@@ -589,6 +589,53 @@ int main() {
   assert(forward.s + 0.01f >= 30.f || bend.forwardDelta(30.f, forward.s) <= 40.f);
   assert(bend.forwardDelta(30.f, forward.s) < bend.length() * 0.5f);
 
+  GatherFilter all;
+  all.herbs = all.mining = all.chests = all.skinning = true;
+  NearbyObject chest = herb(4, 2843, at(8, 0));
+  NearbyObject corpse;
+  corpse.guid = 5;
+  corpse.type = 3;
+  corpse.entry = 299;
+  corpse.position = at(9, 0);
+  corpse.positioned = true;
+  corpse.unitMetaValid = true;
+  corpse.health = 0;
+  corpse.level = 8;
+  corpse.unitFlags = unitFlagSkinnable;
+  corpse.dynamicFlags = unitDynDead;
+  NearbySnapshot extra;
+  extra.valid = true;
+  extra.objects = {herb(1, 1618, at(4, 0)), herb(2, 1731, at(6, 0)), chest,
+                   corpse};
+  auto gathered = collectHarvestNodes(extra, all);
+  assert(gathered.size() == 4);
+  GatherSkills low;
+  low.readable = true;
+  low.herbalism = 1;
+  low.mining = 1;
+  low.skinning = 1;
+  auto skilled = collectHarvestNodes(extra, all, low);
+  assert(skilled.size() == 4);
+  low.mining = 1;
+  low.herbalism = 1;
+  NearbySnapshot highVein = extra;
+  highVein.objects[1].entry = 1732; // tin needs 65
+  assert(collectHarvestNodes(highVein, all, low).size() == 3);
+  low.skinning = 0;
+  auto noSkin = collectHarvestNodes(extra, all, low);
+  assert(noSkin.size() == 3);
+  GatherFilter herbsOnly;
+  herbsOnly.herbs = true;
+  herbsOnly.mining = herbsOnly.chests = herbsOnly.skinning = false;
+  assert(collectHarvestNodes(extra, herbsOnly).size() == 1);
+  assert(aggroRadiusYards(80, 80) == 20.f);
+  assert(aggroRadiusYards(80, 70) == 10.f);
+  assert(aggroRadiusYards(10, 80) == 45.f);
+  assert(aggroRadiusYards(80, 1) == 5.f);
+  assert(mobDetourAcceptable(100.f, 150.f));
+  assert(!mobDetourAcceptable(100.f, 170.f));
+  assert(isHarvestSpell(8613) && isHarvestSpell(50305));
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "

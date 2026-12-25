@@ -186,13 +186,26 @@ void noteHarvest(int step, uint32_t walkPtr, uint32_t lookupPtr, uint32_t type,
 // 12340 ClntObjMgrObjectPtr is cdecl(guid, typemask, file, line). Callers in
 // this client push 0x14 bytes. The reconstructed body does not read file or
 // line, but the live call still passes both so the stack matches those sites.
-void *lookupGameObject(uint64_t guid) {
+void *lookupGameObject(uint64_t guid, int typeMask = 0x20) {
   using ObjectPtr = void *(__cdecl *)(uint64_t, int, const char *, int);
-  return reinterpret_cast<ObjectPtr>(0x4d4db0)(guid, 0x20, "ICCInput32.dll", 1);
+  return reinterpret_cast<ObjectPtr>(0x4d4db0)(guid, typeMask, "ICCInput32.dll",
+                                               1);
 }
 bool callGameObjectRightClick(uint32_t object) {
   using OnRightClick = void(__thiscall *)(void *);
   reinterpret_cast<OnRightClick>(0x711140)(reinterpret_cast<void *>(object));
+  return true;
+}
+// 12340 CGUnit_C::OnRightClick. Used only for a corpse that still has the
+// skinnable flag, and only when the live vtable slot matches this address.
+bool unitRightClickVerified(uint32_t object) {
+  uint32_t vtable = 0, fn = 0;
+  return readable(object, &vtable, 4) && pointerOk(vtable) &&
+         readable(vtable + 44 * 4, &fn, 4) && fn == 0x731260;
+}
+bool callUnitRightClick(uint32_t object) {
+  using OnRightClick = void(__thiscall *)(void *);
+  reinterpret_cast<OnRightClick>(0x731260)(reinterpret_cast<void *>(object));
   return true;
 }
 int harvestObject(uint64_t guid) {
@@ -252,16 +265,26 @@ int harvestObject(uint64_t guid) {
       view.found = true;
       view.type = type;
       noteHarvest(HarvestStepWalk, current, 0, type, threadOk);
-      if (type != 5) {
+      if (type != 5 && type != 3) {
         noteHarvest(HarvestStepType, current, 0, type, threadOk);
         return HarvestWrongType;
       }
       float x = 0, y = 0, z = 0;
-      if (!readable(current + 0xe8, &x, 4) ||
-          !readable(current + 0xec, &y, 4) ||
-          !readable(current + 0xf0, &z, 4)) {
+      const uint32_t pos = type == 5 ? 0xe8 : 0x798;
+      if (!readable(current + pos, &x, 4) ||
+          !readable(current + pos + 4, &y, 4) ||
+          !readable(current + pos + 8, &z, 4)) {
         noteHarvest(HarvestStepWalk, current, 0, type, threadOk);
         return HarvestMissing;
+      }
+      if (type == 3) {
+        uint32_t fields = 0, flags = 0;
+        if (!readable(current + 8, &fields, 4) || !pointerOk(fields) ||
+            !readable(fields + 0xec, &flags, 4) ||
+            !(flags & 0x04000000)) {
+          noteHarvest(HarvestStepType, current, 0, type, threadOk);
+          return HarvestWrongType;
+        }
       }
       const float dx = x - px, dy = y - py, dz = z - pz;
       view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -270,20 +293,24 @@ int harvestObject(uint64_t guid) {
         noteHarvest(HarvestStepWalk, current, 0, type, threadOk);
         return checked;
       }
-      if (!interactCallVerified()) {
+      if (type == 5 && !interactCallVerified()) {
+        noteHarvest(HarvestStepPrologue, current, 0, type, threadOk);
+        return HarvestPrologueMismatch;
+      }
+      if (type == 3 && !unitRightClickVerified(current)) {
         noteHarvest(HarvestStepPrologue, current, 0, type, threadOk);
         return HarvestPrologueMismatch;
       }
       // Log the official lookup, then interact with the pointer the walk
-      // already proved is this type-5 GUID. A null lookup no longer blocks
-      // the call.
+      // already proved is this GUID. A null lookup no longer blocks the call.
       const uint32_t lookup =
-          uint32_t(reinterpret_cast<uintptr_t>(lookupGameObject(guid)));
-      InterlockedExchange(&ipc->harvestLookupMask, 0x20);
+          uint32_t(reinterpret_cast<uintptr_t>(
+              lookupGameObject(guid, type == 5 ? 0x20 : 0x08)));
+      InterlockedExchange(&ipc->harvestLookupMask, type == 5 ? 0x20 : 0x08);
       noteHarvest(HarvestStepLookup, current, lookup, type, threadOk);
       uint32_t liveType = 0;
       uint64_t liveGuid = 0;
-      if (!readable(current + 0x14, &liveType, 4) || liveType != 5) {
+      if (!readable(current + 0x14, &liveType, 4) || liveType != type) {
         noteHarvest(HarvestStepType, current, lookup, liveType, threadOk);
         return HarvestFailed;
       }
@@ -291,7 +318,10 @@ int harvestObject(uint64_t guid) {
         noteHarvest(HarvestStepGuid, current, lookup, liveType, threadOk);
         return HarvestFailed;
       }
-      callGameObjectRightClick(current);
+      if (type == 5)
+        callGameObjectRightClick(current);
+      else
+        callUnitRightClick(current);
       noteHarvest(HarvestStepCalled, current, lookup, liveType, threadOk);
       return HarvestOk;
     }

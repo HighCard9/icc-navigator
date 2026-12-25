@@ -1,6 +1,7 @@
 #pragma once
 #include "client_state.h"
 #include "gather_nodes.h"
+#include "mob_avoid.h"
 #include "nearby_objects.h"
 #include "patrol_loop.h"
 #include "routed_patrol.h"
@@ -84,17 +85,33 @@ inline GameObjectView asGameObject(const NearbyObject &o) {
 }
 
 inline std::vector<GatherNode>
-collectHarvestNodes(const NearbySnapshot &scan, GatherProfession profession) {
+collectHarvestNodes(const NearbySnapshot &scan, const GatherFilter &filter,
+                    const GatherSkills &skills = {}) {
   std::vector<GatherNode> nodes;
   if (!scan.valid)
     return nodes;
   for (const auto &o : scan.objects) {
-    if (!gameObjectHarvestable(asGameObject(o), profession))
-      continue;
-    auto info = lookupGatherNode(o.entry);
-    nodes.push_back({o.guid, o.entry, info.kind, o.position, info.name});
+    if (o.type == 5) {
+      const NodeKind kind = gameObjectKind(asGameObject(o), filter);
+      if (kind == NodeKind::None)
+        continue;
+      if (!skillAllows(skills, kind, o.entry, 0))
+        continue;
+      auto info = lookupGatherNode(o.entry);
+      const char *name = info.name && info.name[0] ? info.name : "Treasure chest";
+      nodes.push_back({o.guid, o.entry, kind, o.position, name});
+    } else if (o.type == 3 && filter.skinning && skinnableCorpse(o)) {
+      if (!skillAllows(skills, NodeKind::Skin, o.entry, int(o.level)))
+        continue;
+      nodes.push_back({o.guid, o.entry, NodeKind::Skin, o.position, "Skinnable corpse"});
+    }
   }
   return nodes;
+}
+
+inline std::vector<GatherNode>
+collectHarvestNodes(const NearbySnapshot &scan, GatherProfession profession) {
+  return collectHarvestNodes(scan, filterFromProfession(profession));
 }
 
 inline const GatherNode *findNode(const std::vector<GatherNode> &nodes,
@@ -135,6 +152,8 @@ inline bool planApproachPoint(Position player, Position node, GatherPickFn pick,
 class GatherController {
   GatherPhase phase_ = GatherPhase::Idle;
   GatherProfession profession_ = GatherProfession::Both;
+  GatherFilter filter_ = filterFromProfession(GatherProfession::Both);
+  GatherSkills skills_{};
   PatrolLoop loop_;
   float sProg_ = 0, scanRadius_ = 1000.f, hysteresis_ = 12.f;
   struct PassMark {
@@ -285,8 +304,14 @@ public:
   std::vector<Position> patrolSlice(Position player) const {
     return sliceLoopForward(loop_, player, sProg_);
   }
-  void setProfession(GatherProfession profession) { profession_ = profession; }
+  void setProfession(GatherProfession profession) {
+    profession_ = profession;
+    filter_ = filterFromProfession(profession);
+  }
   GatherProfession profession() const { return profession_; }
+  void setFilter(GatherFilter filter) { filter_ = filter; }
+  const GatherFilter &filter() const { return filter_; }
+  void setSkills(GatherSkills skills) { skills_ = skills; }
   void setLoop(PatrolLoop loop) { loop_ = std::move(loop); }
   const PatrolLoop &loop() const { return loop_; }
   GatherPhase phase() const { return phase_; }
@@ -355,7 +380,7 @@ public:
     }
 
     expireSkipped(now);
-    auto nodes = collectHarvestNodes(obs.scan, profession_);
+    auto nodes = collectHarvestNodes(obs.scan, filter_, skills_);
     const bool scanning = phase_ == GatherPhase::Patrol ||
                           phase_ == GatherPhase::GoToNode ||
                           phase_ == GatherPhase::Rejoin;
@@ -501,6 +526,7 @@ public:
       }
       if (obs.player.lootReadable && obs.player.lootOpen) {
         sawLoot_ = true;
+        sawCast_ = true;
         waitingLoot_ = true;
         cmd.status = "Loot window open.";
       }
