@@ -1,10 +1,12 @@
 #pragma once
 #include "windows_client.h"
 #include "bridge_protocol.h"
+#include "windows_right_click.h"
 
 class BackgroundInput {
   HANDLE mapping_ = nullptr, helper_ = nullptr;
   BridgeShared *shared_ = nullptr;
+  HWND window_ = nullptr;
   std::wstring lastDiagnostics_;
   int lastFault_ = 0;
   void close() {
@@ -21,6 +23,7 @@ class BackgroundInput {
       CloseHandle(helper_);
       helper_ = nullptr;
     }
+    window_ = nullptr;
   }
 
 public:
@@ -79,6 +82,7 @@ public:
       close();
       return false;
     }
+    window_ = search.window;
     LARGE_INTEGER counter;
     QueryPerformanceCounter(&counter);
     DWORD nonce = DWORD(counter.QuadPart) ^ owner ^ GetTickCount();
@@ -157,6 +161,18 @@ public:
     InterlockedIncrement(&shared_->interactPulse);
     InterlockedExchange(&shared_->heartbeat, GetTickCount());
   }
+  bool pulseRightClick(int clientX, int clientY) {
+    HWND window = window_;
+    if (!window && shared_)
+      window = reinterpret_cast<HWND>(static_cast<uintptr_t>(shared_->window));
+    if (!window)
+      return false;
+    if (shared_)
+      InterlockedExchange(&shared_->heartbeat, GetTickCount());
+    // External PostMessage only. No DLL cursor/code hooks for harvest clicks.
+    return postBackgroundRightClick(window, clientX, clientY);
+  }
+  HWND window() const { return window_; }
   int fault() {
     if (!shared_)
       return lastFault_;

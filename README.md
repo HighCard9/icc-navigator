@@ -32,7 +32,7 @@ Outdoor destination clicks load tiles around the goal and along the start-to-goa
 
 Attach a character on map 0, 1, 530 or 571. Load the **Hillsbrad loop** preset or click **Draw loop** and place a closed waypoint loop on the map. Choose Herbalism, Mining, or Both, set the interact key (default `G`, bound in WoW to Interact with Mouseover), then **Start gathering**.
 
-The scanner reads Type 5 GameObjects from the 12340 object manager, filters Peacebloom through Frost Lotus / Lichbloom / Icethorn and Copper Vein through Titanium Vein, and walks to a point 3.5–4.5 yards from the node. Interaction is the configured keybind through the existing W + right-mouse input path. Click-to-Move is not used. Mining veins are re-tapped up to four times while they remain usable.
+The scanner reads Type 5 GameObjects from the 12340 object manager, filters Peacebloom through Frost Lotus / Lichbloom / Icethorn and Copper Vein through Titanium Vein, and walks to a point 3.5–4.5 yards from the node. Harvest reads the live `CGCamera` with `ReadProcessMemory`, projects the node into client pixels, and right-clicks that point. Background WASD posts `WM_MOUSEMOVE` / `WM_RBUTTONDOWN` / `WM_RBUTTONUP` and moves the real cursor only when WoW is already focused. The configured interact key is used only if the camera read fails. Click-to-Move is not used. Mining veins are re-tapped up to four times while they remain usable. Export diagnostics includes camera position, FOV, and the last projected click.
 
 The patrol is a closed loop parameterized by arc length. After a harvest the character rejoins on a forward diagonal, never by snapping back to the leave point. F8 stops gathering.
 
@@ -164,7 +164,7 @@ Required files:
 
 Keep `631.mmap` and the ICC `.mmtile` files in `data/mmaps/` for Icecrown Citadel. Do not mix newer mesh packs with this legacy v5 layout. After copying the files, start `ICCNavigator.exe`, choose the matching map, attach the character, and click the destination on the canvas.
 
-Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, herb/ore filtering, patrol-loop rejoin geometry, gather state-machine transitions, steering simulations, wall/corner driving tests, WorldMapArea.dbc parsing, world-to-screen landmark alignment, BLP2 decoding/stitching, and worldmaps.json fallback. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
+Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, herb/ore filtering, patrol-loop rejoin geometry, gather state-machine transitions, camera-projected harvest clicks, steering simulations, wall/corner driving tests, WorldMapArea.dbc parsing, world-to-screen landmark alignment, BLP2 decoding/stitching, and worldmaps.json fallback. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
 
 ## Limits
 

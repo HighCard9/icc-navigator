@@ -5,6 +5,7 @@
 
 #include "client_state.h"
 #include "nearby_objects.h"
+#include "world_to_screen.h"
 #include <future>
 #include <memory>
 #include <string>
@@ -38,6 +39,7 @@ public:
   uint32_t base = 0, cached = 0;
   std::wstring name = L"Character";
   ClientState state;
+  CameraState camera;
   std::future<NearbySnapshot> nearbyJob;
   ~WowClient() {
     if (nearbyJob.valid())
@@ -139,6 +141,7 @@ public:
     DWORD code = 0;
     if (!GetExitCodeProcess(process, &code) || code != STILL_ACTIVE) {
       state = {};
+      camera = {};
       state.message = "Client closed. Detach this entry.";
       cached = 0;
       return;
@@ -146,6 +149,7 @@ public:
     state = readClientState(
         [&](uint32_t a, void *out, size_t size) { return read(a, out, size); },
         base, cached);
+    readCamera();
     if (state.valid) {
       char text[64]{};
       if (read(base + 0x879d18, text, 63)) {
@@ -156,5 +160,16 @@ public:
           name = wide;
       }
     }
+  }
+  CameraState readCamera() {
+    if (!process || !base) {
+      camera = {};
+      camera.message = "Camera unavailable (client detached).";
+      return camera;
+    }
+    camera = readCameraState(
+        [&](uint32_t a, void *out, size_t size) { return read(a, out, size); },
+        base);
+    return camera;
   }
 };

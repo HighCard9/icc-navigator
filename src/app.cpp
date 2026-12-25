@@ -15,6 +15,7 @@
 #include "windows_overlay.h"
 #include "gather.h"
 #include "gather_nodes.h"
+#include "world_to_screen.h"
 #include "patrol_loop.h"
 #include "forward_guard.h"
 #include "world_maps.h"
@@ -90,6 +91,12 @@ PatrolLoop patrol;
 int interactVk = 'G';
 Position gatherGoal{};
 bool gatherHasGoal = false;
+uint64_t lastGatherClickLog = 0;
+bool gatherClickProjected = false, gatherCameraValid = false;
+float gatherClickX = 0, gatherClickY = 0, gatherCameraFov = 0;
+Position gatherCameraPos{};
+int gatherClickAttempt = 0;
+std::wstring gatherClickDiag = L"gather_click idle";
 marrowgar::Driver dpsDriver;
 marrowgar::EscapeController dpsEscape;
 marrowgar::HistoryGate dpsHistoryGate;
@@ -146,6 +153,7 @@ void commandSteer(bool forward, int mousePixels, float facing, float headingErro
   else
     keyboard.command(forward, mousePixels);
 }
+void log(const std::wstring &s);
 void pulseInteract() {
   if (backgroundWasd)
     wasdInput.pulseInteract();
@@ -153,6 +161,114 @@ void pulseInteract() {
     backgroundInput.pulseInteract();
   else
     keyboard.pulseInteract();
+}
+bool pulseRightClick(int clientX, int clientY) {
+  if (backgroundWasd)
+    return wasdInput.pulseRightClick(clientX, clientY);
+  if (backgroundMouse)
+    return backgroundInput.pulseRightClick(clientX, clientY);
+  return keyboard.pulseRightClick(clientX, clientY);
+}
+HWND gatherGameWindow(DWORD pid) {
+  if (backgroundWasd) {
+    if (HWND h = wasdInput.window())
+      return h;
+  } else if (backgroundMouse) {
+    if (HWND h = backgroundInput.window())
+      return h;
+  } else if (HWND h = keyboard.window()) {
+    return h;
+  }
+  struct Search {
+    DWORD pid;
+    HWND known = nullptr, fallback = nullptr;
+    int knownCount = 0, fallbackCount = 0;
+  } s{pid};
+  EnumWindows(
+      [](HWND h, LPARAM p) -> BOOL {
+        auto &s = *reinterpret_cast<Search *>(p);
+        DWORD ownerPid = 0;
+        GetWindowThreadProcessId(h, &ownerPid);
+        if (ownerPid != s.pid)
+          return TRUE;
+        wchar_t name[128]{};
+        GetClassNameW(h, name, 128);
+        RECT r{};
+        const bool rect = GetClientRect(h, &r);
+        const bool owned = GetWindow(h, GW_OWNER) != nullptr;
+        if (!owned && wcsncmp(name, L"GxWindowClass", 13) == 0) {
+          s.known = h;
+          ++s.knownCount;
+        }
+        if (!owned && IsWindowVisible(h) && rect && r.right >= 100 &&
+            r.bottom >= 100) {
+          s.fallback = h;
+          ++s.fallbackCount;
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&s));
+  if (s.knownCount == 1)
+    return s.known;
+  if (s.knownCount == 0 && s.fallbackCount == 1)
+    return s.fallback;
+  return nullptr;
+}
+void recordGatherClick(uint64_t now, const CameraState &camera, bool projected,
+                       float sx, float sy, int attempt, const wchar_t *action) {
+  gatherCameraValid = camera.valid;
+  gatherCameraFov = camera.fov;
+  gatherCameraPos = {camera.pos[0], camera.pos[1], camera.pos[2]};
+  gatherClickProjected = projected;
+  gatherClickX = sx;
+  gatherClickY = sy;
+  gatherClickAttempt = attempt;
+  wchar_t line[320]{};
+  swprintf(line, 320,
+           L"gather_click cam_valid=%d cam=(%.2f,%.2f,%.2f) fov=%.4f "
+           L"sx=%.1f sy=%.1f attempt=%d projected=%d %s",
+           camera.valid ? 1 : 0, camera.pos[0], camera.pos[1], camera.pos[2],
+           camera.fov, sx, sy, attempt, projected ? 1 : 0, action);
+  gatherClickDiag = line;
+  if (!lastGatherClickLog || now - lastGatherClickLog >= 400) {
+    log(gatherClickDiag);
+    lastGatherClickLog = now;
+  }
+}
+void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) {
+  const bool casting = client.state.gatherValid &&
+                       (client.state.castingSpellId ||
+                        client.state.channelSpellId);
+  if (casting)
+    return;
+  CameraState camera = client.readCamera();
+  HWND hwnd = gatherGameWindow(client.pid);
+  int width = 0, height = 0;
+  RECT area{};
+  const bool haveArea =
+      hwnd && GetClientRect(hwnd, &area) && area.right >= 10 &&
+      area.bottom >= 10;
+  if (haveArea) {
+    width = area.right;
+    height = area.bottom;
+  }
+  float sx = 0, sy = 0;
+  const bool projected =
+      camera.valid && haveArea &&
+      worldToScreen(camera, cmd.face, width, height, sx, sy);
+  if (projected) {
+    applyHarvestSpiral(cmd.interactAttempt, width, height, sx, sy);
+    const bool clicked =
+        pulseRightClick(int(std::lround(sx)), int(std::lround(sy)));
+    recordGatherClick(now, camera, true, sx, sy, cmd.interactAttempt,
+                      clicked ? L"right_click" : L"right_click_failed");
+    return;
+  }
+  recordGatherClick(now, camera, false, sx, sy, cmd.interactAttempt,
+                    camera.valid ? L"projection_failed"
+                                 : L"camera_failed_interact_fallback");
+  if (!camera.valid)
+    pulseInteract();
 }
 void pulseJump() {
   if (backgroundWasd)
@@ -738,8 +854,9 @@ void startGather() {
   armed = true;
   gatherHasGoal = false;
   movementControls();
-  movementStatus = L"Gathering starts in 5 seconds. Bind Interact with "
-                   L"Mouseover to the configured key. F8 stops.";
+  movementStatus = L"Gathering starts in 5 seconds. Harvest right-clicks the "
+                   L"projected node; the interact key is a camera-fail "
+                   L"fallback. F8 stops.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
 }
@@ -851,7 +968,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   commandSteer(forward, dx, client.state.facing, headingError, now,
                cmd.faceNode);
   if (cmd.interact)
-    pulseInteract();
+    harvestInteract(client, cmd, now);
   movementStatus = widen(std::string(gatherPhaseName(cmd.phase)) + " | " +
                          cmd.status) +
                    L" F8 stops.";
@@ -1450,11 +1567,21 @@ void exportReport() {
     << "\",\n  \"overlay_enabled\": " << (overlayEnabled ? "true" : "false")
     << ",\n  \"overlay_status\": \"" << escape(gameOverlay.status)
     << "\",\n  \"overlay_window_lookup\": \""
-    << escape(gameOverlay.windowDiagnostics) << "\",\n  \"camera_valid\": "
+    << escape(gameOverlay.windowDiagnostics)
+    << "\",\n  \"camera_valid\": "
     << (gameOverlay.camera.valid ? "true" : "false") << ",\n  \"camera_fov\": "
     << (gameOverlay.camera.valid ? gameOverlay.camera.fov : 0)
     << ",\n  \"camera_aspect\": "
     << (gameOverlay.camera.valid ? gameOverlay.camera.aspect : 0)
+    << ",\n  \"gather_camera_valid\": "
+    << (gatherCameraValid ? "true" : "false") << ",\n  \"gather_camera_pos\": ["
+    << gatherCameraPos.x << ',' << gatherCameraPos.y << ',' << gatherCameraPos.z
+    << "],\n  \"gather_camera_fov\": " << gatherCameraFov
+    << ",\n  \"gather_click_projected\": "
+    << (gatherClickProjected ? "true" : "false")
+    << ",\n  \"gather_click_screen\": [" << gatherClickX << ',' << gatherClickY
+    << "],\n  \"gather_click_attempt\": " << gatherClickAttempt
+    << ",\n  \"gather_click\": \"" << escape(narrow(gatherClickDiag)) << '"'
     << ",\n  \"tiles\": " << nav.tileCount()
     << ",\n  \"selected_map_id\": " << mapProfiles[selectedMap].id
     << ",\n  \"selected_map_name\": \"" << mapProfiles[selectedMap].name

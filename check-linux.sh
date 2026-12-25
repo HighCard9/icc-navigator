@@ -41,6 +41,8 @@ fi
 
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/camera_test.cpp -o .checks/camera_test
 .checks/camera_test
+g++ -std=c++17 -O2 -I src -I vendor/Detour/Include tests/world_to_screen_test.cpp -o .checks/world_to_screen_test
+.checks/world_to_screen_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/gather_test.cpp -o .checks/gather_test
 .checks/gather_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/outdoor_fix_test.cpp vendor/Detour/Source/*.cpp -o .checks/outdoor_fix_test
