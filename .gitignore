@@ -13,6 +13,8 @@ zig-out/
 build/
 # Local map assets and diagnostics
 data/mmaps/
+data/world/
+mmaps/
 *diagnostic*.json
 .env
 .env.*

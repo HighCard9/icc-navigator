@@ -1,7 +1,15 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.8.2 experimental** adds faster calibrated mouse turns to the existing movement and world overlay.
+Version **0.9.0 experimental** adds live ground navigation on the four outdoor continents while keeping Icecrown Citadel, Stormwind, the world overlay, and W + right-mouse movement.
+
+## Outdoor continents in 0.9.0
+
+Select Eastern Kingdoms (map 0), Kalimdor (map 1), Outland (map 530), Northrend (map 571), or Icecrown Citadel (map 631). Attach a character, click the map to place a destination marker, then **Start move**. The route is planned from the live player position and walked with the existing W + right-mouse steering. Click-to-Move is not used.
+
+Outdoor meshes load tiles around the player, the visible map, and the current route so a full continent does not have to sit in memory at once. The bundled Stormwind subset in `data/mmaps` still works when a full Eastern Kingdoms drop is absent. If both exist, the dataset with more map-0 tiles is used.
+
+There is no total trip-time cap. Movement still stops on F8, a 3-second stall or failed turn, leaving the planned route, or losing the selected mesh. ICC and the Stormwind subset keep the 150-yard movement limit. Outdoor continents allow routes up to 4000 yards.
 
 ## Faster turning in 0.8.2
 
@@ -101,15 +109,32 @@ The adapter holds a reference to its DLL until WoW exits, so callbacks cannot po
 
 ## Build
 
-Install Zig **0.13.0**, put it on PATH, and run `build-windows.cmd`.
+Install Zig **0.13.0**, put `zig.exe` on PATH, and run `build-windows.cmd` from the repository root. The script needs no extra flags or manual compile steps.
 The three required outputs are `ICCNavigator.exe` (64-bit), `ICCInputHost32.exe` (32-bit), and `ICCInput32.dll` (32-bit). Keep all three together with `data/`. No Python, .NET, or WRobot runtime is required.
 
 Copy `data/mmaps/` from the complete package when building a fresh checkout. Map binaries are excluded from Git; provenance is in `data/`.
 
-Run `bash check-linux.sh` with GCC and map data to exercise both meshes, client-state reading, 111 steering simulations plus synthetic wall/corner driving tests, and the existing turn-response probe. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
+### Outdoor mmap files
+
+Drop the TrinityCore 3.3.5a generator-v5 outdoor dataset next to the executable, using one of these folders:
+
+- `data/world/` (preferred)
+- `data/mmaps/`
+- `mmaps/`
+
+Required files:
+
+- `000.mmap` plus Eastern Kingdoms `000YYXX.mmtile` files
+- `001.mmap` plus Kalimdor `001YYXX.mmtile` files
+- `530.mmap` plus Outland `530YYXX.mmtile` files
+- `571.mmap` plus Northrend `571YYXX.mmtile` files
+
+Keep `631.mmap` and the ICC `.mmtile` files in `data/mmaps/` for Icecrown Citadel. Do not mix newer mesh packs with this legacy v5 layout. After copying the files, start `ICCNavigator.exe`, choose the matching map, attach the character, and click the destination on the canvas.
+
+Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, steering simulations, and wall/corner driving tests. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
 
 ## Limits
 
-One movement job at a time; up to ten clients for telemetry. Short ground routes only, at most 150 yards and 90 seconds. No combat, encounter automation, swimming, jumping, transport support, or dynamic obstacle avoidance. Background tests stop when the target becomes foreground or minimized. F8 and heartbeat checks request release; a frozen game thread cannot execute a release until it resumes.
+One movement job at a time; up to ten clients for telemetry. ICC and the Stormwind subset keep 150-yard routes. Outdoor continents allow longer ground routes. There is no 90-second trip cap; stall, off-route, F8, and mesh checks still stop movement. No combat, encounter automation, swimming, jumping, transport support, or dynamic obstacle avoidance. Background tests stop when the target becomes foreground or minimized. F8 and heartbeat checks request release; a frozen game thread cannot execute a release until it resumes.
 
 Original source retains the [MIT license](LICENSE.txt); Detour retains its own license. Game-derived maps are outside that license. The uploaded game executable and WRobot binaries are not distributed. See [SOURCES.md](SOURCES.md).
