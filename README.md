@@ -3,6 +3,10 @@
 Windows navigation prototype for WoW 3.3.5a build 12340.
 Version **0.12.1 experimental** hardens Background WASD and outdoor recovery for live Eastern Kingdoms walking, including multi-instance F8 stop, jump-then-detour unstick, and smoother outdoor lookahead, on top of the 0.12.0 world-map artwork.
 
+## Outdoor Gather motor
+
+Outdoor Gather and outdoor click-to-move now share one `OutdoorMotor` with four states: Holding, Navigating, Replanning, and Recovering. `GatherLoop` only emits Stop, Harvest, or MoveTo. Failed live replans keep the current green path. A 0.5-yard / 800 ms progress watchdog, a 300 ms blocked-probe timeout, and jump-then-turn recovery keep the character moving through unbaked trunks, off-mesh lips, and swimming over a riverbed navmesh. After three failed GoToNode recovery cycles the node is skipped for 90 seconds and Patrol resumes without jumping loop progress `s`. ICC indoor movement and Marrowgar DPS are unchanged.
+
 ## Outdoor WASD reliability in 0.12.1
 
 - Live outdoor replans no longer fire every 1.2 seconds while the character is already on-route. Recovery still runs for off-route slips, hill/ledge Z-drops, sustained forward-guard blocks, and genuine stalls. A 1.5 second replan cooldown and a multi-second stuck window stop false `"still stuck after multiple live replans"` trips while sprinting.

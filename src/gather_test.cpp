@@ -572,6 +572,32 @@ int main() {
     assert(gatherRouteRetryDue(false, 100, 600));
   }
 
+  // Unreachable GoToNode returns to Patrol without jumping s.
+  {
+    GatherController unreachable;
+    unreachable.setLoop(loop);
+    unreachable.setProfession(GatherProfession::Herbalism);
+    NearbySnapshot nodeScan;
+    nodeScan.valid = true;
+    nodeScan.objects = {herb(55, 1618, at(18, 0))};
+    player.position = at(0, 0);
+    player.health = 100;
+    player.inCombat = false;
+    obs = {player, nodeScan};
+    unreachable.start(0, player.position);
+    auto going = unreachable.step(obs, 10, route, pick);
+    assert(going.phase == GatherPhase::GoToNode);
+    assert(going.intent == GatherIntent::MoveTo);
+    const float started = unreachable.progress();
+    unreachable.noteUnreachableGoal(20);
+    assert(unreachable.phase() == GatherPhase::Patrol);
+    assert(std::abs(unreachable.progress() - started) < 0.01f);
+    auto after = unreachable.step(obs, 40, route, pick);
+    assert(after.phase == GatherPhase::Patrol);
+    assert(after.intent == GatherIntent::MoveTo);
+    assert(std::abs(unreachable.progress() - started) < 0.01f);
+  }
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "

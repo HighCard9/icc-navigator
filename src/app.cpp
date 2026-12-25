@@ -22,6 +22,7 @@
 #include "world_maps.h"
 #include "windows_world_map.h"
 #include "outdoor_recovery.h"
+#include "outdoor_motor.h"
 #include "stop_hotkey.h"
 #include <algorithm>
 #include <cmath>
@@ -87,12 +88,11 @@ ForwardGuard forwardGuard;
 LiveReroute liveReroute;
 OutdoorGroundRecovery outdoorGround;
 OutdoorUnstick outdoorUnstick;
+OutdoorMotor outdoorMotor;
 GatherController gather;
 PatrolLoop patrol;
 int interactVk = 'G';
 Position gatherGoal{};
-bool gatherHasGoal = false;
-uint64_t lastGatherRouteAt = 0;
 uint64_t lastGatherClickLog = 0;
 bool gatherClickProjected = false, gatherCameraValid = false;
 float gatherClickX = 0, gatherClickY = 0, gatherCameraFov = 0;
@@ -497,9 +497,8 @@ void stopMovement(const std::wstring &reason) {
   forwardGuard.reset();
   outdoorGround.reset();
   outdoorUnstick.reset();
+  outdoorMotor.reset();
   armed = moving = dpsMode = gatherMode = false;
-  gatherHasGoal = false;
-  lastGatherRouteAt = 0;
   movementStatus = reason;
   if (!backgroundStopped)
     movementStatus = L"Native input release is still pending. Stop manually "
@@ -700,9 +699,7 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
         liveReroute.reset(now, client.state.position);
         gather.abandonAndAdvance(
             now, "Unreachable gather goal; rejoining the current patrol.");
-        gatherHasGoal = false;
         follower.stop();
-        outdoorUnstick.kick(now);
         return false;
       }
       stopMovement(L"Stopped: repeated live replans found no route from the "
@@ -715,9 +712,7 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
       liveReroute.reset(now, client.state.position);
       gather.abandonAndAdvance(
           now, "Gather replan stayed stuck; rejoining the current patrol.");
-      gatherHasGoal = false;
       follower.stop();
-      outdoorUnstick.kick(now);
       return false;
     }
     stopMovement(L"Stopped: still stuck after multiple live replans.");
@@ -894,14 +889,49 @@ void startGather() {
   movementGuid = client.state.guid;
   countdownUntil = GetTickCount64() + 5000;
   armed = true;
-  gatherHasGoal = false;
-  lastGatherRouteAt = 0;
+  outdoorMotor.reset();
   movementControls();
   movementStatus = L"Gathering starts in 5 seconds. Harvest right-clicks the "
                    L"projected node; the interact key is a camera-fail "
                    L"fallback. F8 stops.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
+}
+OutdoorIntent outdoorIntentFromGather(const GatherCommand &cmd) {
+  OutdoorIntent intent;
+  intent.goal = cmd.goal;
+  intent.face = cmd.face;
+  intent.goToNode = cmd.goToNode;
+  if (cmd.intent == GatherIntent::Harvest)
+    intent.kind = OutdoorIntentKind::Harvest;
+  else if (cmd.intent == GatherIntent::MoveTo)
+    intent.kind = OutdoorIntentKind::MoveTo;
+  else
+    intent.kind = OutdoorIntentKind::Stop;
+  return intent;
+}
+void driveOutdoorMotor(WowClient &client, const OutdoorIntent &intent,
+                       uint64_t now, OutdoorMotorOutput &out) {
+  refreshWasdHeartbeat();
+  auto view = bindOutdoorNavigation(nav);
+  out = outdoorMotor.tick(client.state, intent, now, view, backgroundWasd);
+  refreshWasdHeartbeat();
+  if (outdoorRouteValid(out.route)) {
+    route = out.route;
+    start = client.state.position;
+  }
+  int dx = 0;
+  bool forward = out.forward;
+  if (!backgroundWasd) {
+    dx = mouseSteering.step(client.state.facing, out.headingError, out.turn != 0,
+                            now);
+    if (mouseSteering.blocksForward())
+      forward = false;
+  }
+  commandSteer(forward, dx, client.state.facing, out.headingError, now,
+               out.faceOnly);
+  if (out.jumpPulse)
+    pulseJump();
 }
 void gatherTick(WowClient &client, uint64_t now) {
   nearbyTick();
@@ -926,121 +956,16 @@ void gatherTick(WowClient &client, uint64_t now) {
       stopMovement(widen(cmd.stopReason));
     return;
   }
-  bool forward = false;
-  float headingError = 0;
-  int turn = 0;
-  if (cmd.faceNode) {
-    headingError = RouteFollower::angle(
-        std::atan2(cmd.face.y - client.state.position.y,
-                   cmd.face.x - client.state.position.x) -
-        client.state.facing);
-    turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
-  } else if (cmd.moving) {
-    const bool outdoor = outdoorLiveReroute();
-    const bool gatherGoalMoved =
-        RouteFollower::horizontal(gatherGoal, cmd.goal) > 2.0f;
-    const bool retryFailedRoute =
-        !gatherHasGoal &&
-        (gatherGoalMoved ||
-         gatherRouteRetryDue(false, lastGatherRouteAt, now));
-    if (retryFailedRoute || (gatherHasGoal && gatherGoalMoved)) {
-      lastGatherRouteAt = now;
-      nav.prepareCorridor(client.state.position, cmd.goal);
-      route = nav.route(client.state.position, cmd.goal);
-      gatherGoal = cmd.goal;
-      gatherHasGoal = route.complete;
-      if (route.complete) {
-        bindOutdoorChordClear();
-        follower.begin(route.points, client.state, now);
-        follower.setLiveReplan(outdoor);
-        follower.setKeyboardTurns(backgroundWasd);
-        liveReroute.reset(now, client.state.position);
-      }
-    } else if (outdoor && gatherHasGoal &&
-               liveReroute.shouldPeriodicReplan(
-                   now, follower.distanceToRoute(client.state.position),
-                   follower.forwarding())) {
-      applyLiveRoute(client, cmd.goal, now, true);
-    }
-    if (gatherHasGoal) {
-      auto decision = follower.step(client.state, now);
-      if (!decision.stopReason.empty()) {
-        if (outdoor && applyLiveRoute(client, cmd.goal, now, false)) {
-          decision = follower.step(client.state, now);
-        } else {
-          gatherHasGoal = false;
-          follower.stop();
-        }
-      } else if (decision.replan && outdoor) {
-        if (!applyLiveRoute(client, cmd.goal, now, true) && !moving)
-          return;
-        decision = follower.step(client.state, now);
-      }
-      if (decision.arrived) {
-        gatherHasGoal = false;
-        follower.stop();
-      } else if (decision.stopReason.empty() && !decision.replan) {
-        forward = decision.forward;
-        headingError = decision.headingError;
-        turn = decision.turn;
-      }
-    }
-  } else {
-    gatherHasGoal = false;
-    follower.stop();
-  }
-  int dx = 0;
-  if (!backgroundWasd) {
-    dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
-    if (mouseSteering.blocksForward())
-      forward = false;
-  }
-  const bool wantForward = forward;
-  bool blocked = false;
-  if (forward || outdoorUnstick.active() ||
-      (outdoorLiveReroute() && gatherHasGoal && follower.active())) {
-    const auto p = client.state.position;
-    Position ahead{};
-    if (outdoorLiveReroute() && follower.active()) {
-      blocked = !probeOutdoorAim(p, follower.pursuitTarget(p),
-                                 client.state.facing, ahead);
-    } else {
-      ahead = {p.x + 1.1f * std::cos(client.state.facing),
-               p.y + 1.1f * std::sin(client.state.facing), p.z};
-      nav.prepare(p, 80.f);
-      Position grounded;
-      if (nav.pick(ahead.x, ahead.y, p.z, grounded))
-        ahead = grounded;
-      blocked = !nav.walkableSegment(p, ahead);
-    }
-    // Keep unstick's jump / wide detour walking. Clearing forward here every
-    // tick is what froze the character against tree trunks.
-    if (blocked && !outdoorUnstickClearsForwardBlock(outdoorUnstick.active()))
-      forward = false;
-  }
-  if (cmd.moving && gatherHasGoal && outdoorLiveReroute()) {
-    MotionDecision unstickDecision{};
-    unstickDecision.forward = wantForward || blocked;
-    unstickDecision.headingError = headingError;
-    unstickDecision.turn = turn;
-    bool unstickForward = wantForward || blocked;
-    applyOutdoorUnstick(client, cmd.goal, now, unstickDecision, unstickForward,
-                        headingError, turn);
-    if (outdoorUnstick.active())
-      forward = unstickForward;
-  } else if (outdoorLiveReroute() && gatherHasGoal &&
-             !outdoorUnstick.active() &&
-             forwardGuard.shouldStop(blocked, headingError, true)) {
-    if (!applyLiveRoute(client, gatherGoal, now, true) && !moving)
-      return;
-    forward = false;
-  }
-  commandSteer(forward, dx, client.state.facing, headingError, now,
-               cmd.faceNode);
+  gatherGoal = cmd.goal;
+  OutdoorMotorOutput drive;
+  driveOutdoorMotor(client, outdoorIntentFromGather(cmd), now, drive);
+  if (drive.unreachableGoal)
+    gather.noteUnreachableGoal(now);
   if (cmd.interact)
     harvestInteract(client, cmd, now);
   movementStatus = widen(std::string(gatherPhaseName(cmd.phase)) + " | " +
-                         cmd.status) +
+                         cmd.status + " | " +
+                         outdoorMotorStateName(drive.state)) +
                    L" F8 stops.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
 }
@@ -1423,12 +1348,14 @@ void movementTick() {
         stopMovement(L"Closed patrol loop is missing.");
         return;
       }
-    } else {
+    } else if (!outdoorLiveReroute()) {
       bindOutdoorChordClear();
       follower.begin(route.points, client->state, now);
-      follower.setLiveReplan(outdoorLiveReroute());
+      follower.setLiveReplan(false);
       follower.setKeyboardTurns(backgroundWasd);
       liveReroute.reset(now, client->state.position);
+    } else {
+      outdoorMotor.reset();
     }
     mouseSteering.reset(client->state.facing,
                         backgroundMouse ? backgroundProbe.gain() : 0.006f,
@@ -1450,27 +1377,12 @@ void movementTick() {
         nav.snapDestination(position.x, position.y, position.z, safePos);
     const auto ground = outdoorGround.check(outdoorLiveReroute(), grounded,
                                             snapped, now);
-    if (ground == OutdoorGroundRecovery::Stop) {
-      if (gatherMode) {
-        outdoorUnstick.kick(now);
-        if (gatherHasGoal)
-          applyLiveRoute(*client, gatherGoal, now, follower.active());
-        else
-          gather.abandonAndAdvance(
-              now, "Off-mesh gather position; advancing the patrol loop.");
-      } else {
-        stopMovement(
-            L"Stopped: live position is outside the selected ground mesh.");
-        return;
-      }
-    }
-    if (ground == OutdoorGroundRecovery::Recover && !dpsMode) {
-      if (gatherMode) {
-        if (gatherHasGoal)
-          applyLiveRoute(*client, gatherGoal, now, follower.active());
-      } else {
-        applyLiveRoute(*client, goal, now, follower.active());
-      }
+    // Outdoor Gather / click-to-move recovery lives entirely in OutdoorMotor.
+    // ICC indoor still hard-stops when the live position leaves the mesh.
+    if (ground == OutdoorGroundRecovery::Stop && !outdoorLiveReroute()) {
+      stopMovement(
+          L"Stopped: live position is outside the selected ground mesh.");
+      return;
     }
     lastGroundCheck = now;
   }
@@ -1482,6 +1394,43 @@ void movementTick() {
   }
   if (gatherMode) {
     gatherTick(*client, now);
+    return;
+  }
+  if (outdoorLiveReroute()) {
+    OutdoorIntent intent;
+    intent.kind = OutdoorIntentKind::MoveTo;
+    intent.goal = goal;
+    OutdoorMotorOutput drive;
+    driveOutdoorMotor(*client, intent, now, drive);
+    if (drive.arrived) {
+      stopMovement(unfocusedMovement()
+                       ? L"Arrived. Movement key releases requested."
+                       : L"Arrived. Movement keys released.");
+      return;
+    }
+    if (now - lastMotionLog >= 500) {
+      std::wostringstream trace;
+      trace << L"Move PID " << movementPid << L" XYZ "
+            << client->state.position.x << L"," << client->state.position.y
+            << L"," << client->state.position.z
+            << L" facing=" << client->state.facing
+            << L" error=" << drive.headingError << L" W=" << drive.forward
+            << L" motor=" << outdoorMotorStateName(drive.state)
+            << L" background_wasd=" << backgroundWasd;
+      log(trace.str());
+      lastMotionLog = now;
+    }
+    movementStatus =
+        std::wstring(L"Moving: ") +
+        (drive.route.points.empty()
+             ? L"replanning"
+             : (L"waypoint path " + std::to_wstring(drive.route.points.size()))) +
+        L" / " + widen(outdoorMotorStateName(drive.state)) +
+        (backgroundWasd ? L". Background WASD (PostMessage); F8 stops."
+                        : backgroundMouse
+                              ? L". Background native W + mouse test; F8 stops."
+                              : L". F8 stops. Keep WoW focused.");
+    SetWindowTextW(movementLabel, movementStatus.c_str());
     return;
   }
   if (outdoorLiveReroute() &&

@@ -26,6 +26,7 @@ class RouteFollower {
   float bestDistance_ = 1e9f, bestTurnError_ = 4;
   bool wasTurning_ = false, active_ = false;
   bool forward_ = false, keyboardTurns_ = false, liveReplan_ = false;
+  bool planar_ = false;
   uint64_t settleUntil_ = 0;
   WalkableChord chordClear_;
 
@@ -110,6 +111,7 @@ public:
   }
   void setKeyboardTurns(bool keyboard) { keyboardTurns_ = keyboard; }
   void setLiveReplan(bool enabled) { liveReplan_ = enabled; }
+  void setPlanar(bool planar) { planar_ = planar; }
   void setChordClear(WalkableChord chordClear) {
     chordClear_ = std::move(chordClear);
   }
@@ -226,9 +228,9 @@ public:
       return fail("Invalid position or facing.");
     float dt = (now - previousTime_) / 1000.0f;
     if (horizontal(s.position, previous_) > std::max(2.0f, dt * 14.0f) ||
-        std::abs(s.position.z - previous_.z) > 4)
+        (!planar_ && std::abs(s.position.z - previous_.z) > 4))
       return recover("Position jumped unexpectedly. Recalculate the route.");
-    if (liveReplan_ && std::abs(s.position.z - previous_.z) > 2.5f)
+    if (liveReplan_ && !planar_ && std::abs(s.position.z - previous_.z) > 2.5f)
       return recover("Height dropped after a hill or ledge slip.");
     previous_ = s.position;
     previousTime_ = now;
@@ -236,7 +238,7 @@ public:
     while (next_ < points_.size()) {
       float radius = next_ + 1 == points_.size() ? 0.8f : 0.85f;
       if (horizontal(s.position, points_[next_]) > radius ||
-          std::abs(s.position.z - points_[next_].z) > 1.5f)
+          (!planar_ && std::abs(s.position.z - points_[next_].z) > 1.5f))
         break;
       ++next_;
       bestDistance_ = 1e9f;
@@ -263,7 +265,7 @@ public:
                        from.z + t * (target.z - from.z)};
     const float offRoute = liveReplan_ ? 4.0f : 3.0f;
     if (horizontal(s.position, projected) > offRoute ||
-        std::abs(s.position.z - projected.z) > 3)
+        (!planar_ && std::abs(s.position.z - projected.z) > 3))
       return recover("Character left the planned ground route. Recalculate.");
     d.headingError =
         angle(std::atan2(pursuit.y - s.position.y, pursuit.x - s.position.x) -

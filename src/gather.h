@@ -20,6 +20,10 @@ enum class GatherPhase {
   Stuck
 };
 
+// High-level GatherLoop intent. OutdoorMotor is the only writer of outdoor
+// movement keys, heading, jump, and the live route.
+enum class GatherIntent { Stop, Harvest, MoveTo };
+
 inline const char *gatherPhaseName(GatherPhase phase) {
   switch (phase) {
   case GatherPhase::Patrol:
@@ -54,7 +58,9 @@ struct GatherObservation {
 
 struct GatherCommand {
   GatherPhase phase = GatherPhase::Idle;
+  GatherIntent intent = GatherIntent::Stop;
   bool moving = false, faceNode = false, interact = false, arrivedHold = false;
+  bool goToNode = false;
   Position goal{};
   Position face{};
   int interactAttempt = 0;
@@ -282,6 +288,18 @@ public:
     taps_ = interactTries_ = 0;
     sawCast_ = sawLoot_ = waitingLoot_ = false;
     enter(GatherPhase::Rejoin, now, status);
+  }
+  // Motor exhausted recovery for this GoToNode target. Blacklist only that
+  // node and resume Patrol. Progress s stays on the walked loop segment.
+  void noteUnreachableGoal(uint64_t now) {
+    if (phase_ != GatherPhase::GoToNode || !targetGuid_)
+      return;
+    skipNode(targetGuid_, now);
+    targetGuid_ = 0;
+    taps_ = interactTries_ = 0;
+    sawCast_ = sawLoot_ = waitingLoot_ = false;
+    enter(GatherPhase::Patrol, now,
+          "Node unreachable after recovery; returning to patrol.");
   }
 
   GatherCommand step(const GatherObservation &obs, uint64_t now,
@@ -572,6 +590,18 @@ public:
     cmd.phase = phase_;
     if (cmd.status.empty())
       cmd.status = status_;
+    cmd.goToNode = phase_ == GatherPhase::GoToNode;
+    if (phase_ == GatherPhase::Harvest) {
+      cmd.intent = GatherIntent::Harvest;
+      cmd.moving = false;
+    } else if (cmd.moving && (phase_ == GatherPhase::Patrol ||
+                              phase_ == GatherPhase::GoToNode ||
+                              phase_ == GatherPhase::Rejoin)) {
+      cmd.intent = GatherIntent::MoveTo;
+    } else {
+      cmd.intent = GatherIntent::Stop;
+      cmd.moving = false;
+    }
     return cmd;
   }
 };
