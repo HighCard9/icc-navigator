@@ -51,6 +51,7 @@ struct GatherNode {
 struct GatherObservation {
   ClientState player;
   NearbySnapshot scan;
+  bool harvestStopped = false;
 };
 
 struct GatherCommand {
@@ -422,9 +423,11 @@ public:
 
     if (phase_ == GatherPhase::Harvest) {
       cmd.moving = false;
-      cmd.faceNode = true;
       cmd.face = target_.position;
       cmd.arrivedHold = true;
+      // Face only after the stop gate. Turning before that keeps steering keys
+      // down and the gather cast is cancelled by movement.
+      cmd.faceNode = obs.harvestStopped;
       auto *live = findNode(nodes, targetGuid_);
       const bool present = live != nullptr;
       const bool harvesting =
@@ -440,6 +443,7 @@ public:
       if (harvesting) {
         sawCast_ = true;
         harvestStartAt_ = harvestStartAt_ ? harvestStartAt_ : now;
+        cmd.faceNode = false;
         cmd.status = "Harvest cast/channel in progress.";
       } else if (sawCast_ && !harvesting) {
         waitingLoot_ = true;
@@ -464,7 +468,11 @@ public:
         if (!present)
           harvestDone = true; // node despawn fallback
       }
-      if (!sawCast_ && interactAt_ && now - interactAt_ > 1800) {
+      if (!obs.harvestStopped) {
+        cmd.faceNode = false;
+        cmd.interact = false;
+        cmd.status = "Waiting for the character to stop before harvest.";
+      } else if (!sawCast_ && interactAt_ && now - interactAt_ > 1800) {
         if (interactTries_ < 3) {
           cmd.interact = true;
           interactAt_ = now;
@@ -488,7 +496,7 @@ public:
           interactAt_ = now;
           ++interactTries_;
           cmd.interactAttempt = interactTries_ - 1;
-          cmd.status = "Right-clicking the projected node.";
+          cmd.status = "Harvesting the stopped node.";
         } else {
           cmd.status = "Facing the node.";
         }
@@ -500,10 +508,15 @@ public:
         interactTries_ = 0;
         const bool vein = target_.kind == NodeKind::Vein;
         if (vein && present && taps_ < 4) {
-          cmd.interact = true;
-          interactAt_ = now;
-          cmd.interactAttempt = interactTries_;
-          cmd.status = "Mining vein still present; tapping again.";
+          if (obs.harvestStopped) {
+            cmd.interact = true;
+            interactAt_ = now;
+            cmd.interactAttempt = interactTries_;
+            cmd.status = "Mining vein still present; tapping again.";
+          } else {
+            cmd.faceNode = false;
+            cmd.status = "Waiting for the character to stop before harvest.";
+          }
         } else {
           skipNode(targetGuid_, now);
           targetGuid_ = 0;

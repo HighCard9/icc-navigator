@@ -1,5 +1,6 @@
 #include "client_state.h"
 #include "gather.h"
+#include "harvest_stop.h"
 #include "gather_nodes.h"
 #include "nearby_objects.h"
 #include "patrol_loop.h"
@@ -123,6 +124,7 @@ int main() {
   player.gatherValid = true;
   player.lootReadable = true;
   GatherObservation obs{player, scan};
+  obs.harvestStopped = true;
   auto route = [](Position a, Position b) {
     RouteResult r;
     r.complete = true;
@@ -173,6 +175,7 @@ int main() {
   player.castingSpellId = 0;
   player.lootOpen = false;
   obs = {player, veinscan};
+  obs.harvestStopped = true;
   assert(mine.start(0, player.position));
   mine.step(obs, 10, route, pick);
   Position mineApproach;
@@ -265,6 +268,7 @@ int main() {
   player.inCombat = false;
   player.gatherValid = true;
   obs = {player, harvestScan};
+  obs.harvestStopped = true;
   longCombat.start(0, player.position);
   longCombat.step(obs, 10, route, pick);
   assert(longCombat.phase() == GatherPhase::Harvest);
@@ -297,6 +301,7 @@ int main() {
   player.inCombat = false;
   player.health = 100;
   obs = {player, nearScan};
+  obs.harvestStopped = true;
   nearFight.start(0, player.position);
   nearFight.step(obs, 10, route, pick);
   assert(nearFight.phase() == GatherPhase::GoToNode);
@@ -323,6 +328,7 @@ int main() {
   player.position = at(3, 0);
   player.inCombat = false;
   obs = {player, goneScan};
+  obs.harvestStopped = true;
   goneNode.start(0, player.position);
   goneNode.step(obs, 10, route, pick);
   assert(goneNode.phase() == GatherPhase::Harvest);
@@ -394,6 +400,7 @@ int main() {
   player.health = 100;
   player.inCombat = false;
   obs = {player, closeScan};
+  obs.harvestStopped = true;
   close.start(0, player.position);
   auto closeTick = close.step(obs, 10, route, pick);
   if (close.phase() != GatherPhase::Harvest) {
@@ -454,6 +461,7 @@ int main() {
   player.castingSpellId = 0;
   player.lootOpen = false;
   obs = {player, skipScan};
+  obs.harvestStopped = true;
   skipExpire.start(0, player.position);
   skipExpire.step(obs, 10, route, pick);
   assert(skipExpire.phase() == GatherPhase::Harvest);
@@ -542,6 +550,24 @@ int main() {
   auto live = readClientState(read, 0x400000, cached);
   assert(live.valid && live.gatherValid && live.castingSpellId == 2366 &&
          live.inCombat && live.mapIdValid && live.mapId == 0);
+
+  HarvestStopGate gate;
+  Position still{0, 0, 0};
+  assert(!gate.update(still, 0, 50));
+  assert(!gate.update(still, 50, 50));
+  assert(!gate.update(still, 100, 50));
+  assert(!gate.update(still, 150, 50));
+  assert(gate.update(still, 250, 50));
+  HarvestStopGate moving;
+  moving.update(still, 0, 50);
+  Position moved{0.2f, 0, 0};
+  assert(!moving.update(moved, 50, 50));
+  assert(slopeStall({0, 0, 10}, {0.1f, 0, 10.5f}));
+  assert(!slopeStall({0, 0, 10}, {1.5f, 0, 10.5f}));
+  Position back{};
+  assert(downhillBackoffPoint({{0, 0, 8}, {3, 0, 9}, {6, 0, 11}}, {6, 0, 11},
+                              back));
+  assert(back.z < 11.f);
 
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "

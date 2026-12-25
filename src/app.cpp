@@ -16,6 +16,7 @@
 #include "windows_overlay.h"
 #include "gather.h"
 #include "harvest_bridge.h"
+#include "harvest_stop.h"
 #include "gather_nodes.h"
 #include "world_to_screen.h"
 #include "patrol_loop.h"
@@ -118,6 +119,13 @@ const char *lastTurnMethod = "mouse";
 float lastFacingDelta = 0;
 uint64_t dllHarvestAt = 0, dllHarvestGuid = 0;
 int dllHarvestResult = HarvestIdle;
+int dllHarvestTries = 0;
+bool dllHarvestRetry = false;
+bool dllHarvestCancelRetry = false;
+bool dllHarvestCastSeen = false;
+HarvestStopGate harvestStop;
+uint64_t harvestStopSampleAt = 0;
+std::string harvestStopDiag = "harvest stop idle";
 marrowgar::Driver dpsDriver;
 marrowgar::EscapeController dpsEscape;
 marrowgar::HistoryGate dpsHistoryGate;
@@ -256,12 +264,15 @@ void recordGatherClick(uint64_t now, const CameraState &camera, bool projected,
     lastGatherClickLog = now;
   }
 }
+void noteHarvestWindow(uint64_t now) { moveDiag.beginHarvestWindow(now); }
 void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) {
   const bool casting = client.state.gatherValid &&
                        (client.state.castingSpellId ||
                         client.state.channelSpellId);
-  if (casting)
+  if (casting) {
+    dllHarvestCastSeen = true;
     return;
+  }
   const uint64_t guid = gather.targetGuid();
   const bool bridgeReady = harvestViaDll && backgroundInput.attached();
   if (bridgeReady)
@@ -269,21 +280,48 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
   bool confirmed = false;
   bool timedOut = false;
   if (bridgeReady && dllHarvestGuid == guid && dllHarvestAt) {
-    confirmed = !casting && dllHarvestResult == HarvestOk &&
-                (client.state.lootOpen || now - dllHarvestAt > 400);
+    confirmed = dllHarvestResult == HarvestOk &&
+                (client.state.lootOpen || dllHarvestCastSeen);
     timedOut = now - dllHarvestAt > 2500;
-    if (confirmed && !client.state.lootOpen) {
-      // Confirmation still requires the node to leave or a loot window.
+    if (confirmed && !client.state.lootOpen && !dllHarvestCastSeen)
       confirmed = false;
-    }
   }
-  if (bridgeReady && (!dllHarvestAt || dllHarvestGuid != guid)) {
+  const bool cancelled = bridgeReady && dllHarvestGuid == guid &&
+                         dllHarvestResult == HarvestOk && !dllHarvestCastSeen &&
+                         dllHarvestAt && now - dllHarvestAt >= 600;
+  if (cancelled && dllHarvestTries < 2 && harvestStop.ready()) {
+    dllHarvestRetry = true;
+    dllHarvestCancelRetry = true;
+  }
+  const bool firstDll = bridgeReady && (!dllHarvestAt || dllHarvestGuid != guid);
+  const bool retryDll = bridgeReady && dllHarvestRetry && dllHarvestGuid == guid &&
+                        dllHarvestTries < 2;
+  if (firstDll || retryDll) {
+    const bool cancelRetry = dllHarvestCancelRetry;
+    dllHarvestRetry = false;
+    dllHarvestCancelRetry = false;
+    noteHarvestWindow(now);
     backgroundInput.harvestGuid(guid, dllHarvestResult);
     dllHarvestGuid = guid;
     dllHarvestAt = now;
+    dllHarvestCastSeen = false;
+    ++dllHarvestTries;
+    const bool failed = dllHarvestResult != HarvestOk;
+    if (failed && dllHarvestTries == 1) {
+      dllHarvestRetry = true;
+      moveDiag.event(now, "harvest",
+                     std::string("method dll guid ") + std::to_string(guid) +
+                         " result " + harvestDllResultName(dllHarvestResult) +
+                         " " + harvestStopDiag +
+                         " retry pending after failed call " +
+                         narrow(backgroundInput.harvestDetail()));
+      return;
+    }
     moveDiag.event(now, "harvest",
                    std::string("method dll guid ") + std::to_string(guid) +
                        " result " + harvestDllResultName(dllHarvestResult) +
+                       " " + harvestStopDiag +
+                       (cancelRetry ? " retry after cancelled gather" : "") +
                        " " + narrow(backgroundInput.harvestDetail()) +
                        (dllHarvestResult == HarvestOk
                             ? " path dll"
@@ -291,11 +329,19 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     if (dllHarvestResult == HarvestOk)
       return;
   }
-  auto choice = chooseHarvestMethod(harvestViaDll, bridgeReady, dllHarvestResult,
-                                    confirmed, timedOut || !bridgeReady ||
-                                                   dllHarvestResult != HarvestOk);
+  if (dllHarvestRetry)
+    return;
+  if (cancelled && dllHarvestTries >= 2 && now - dllHarvestAt < 600)
+    return;
+  const bool cancelFallback = cancelled && dllHarvestTries >= 2;
+  auto choice = chooseHarvestMethod(
+      harvestViaDll, bridgeReady, dllHarvestResult, confirmed,
+      timedOut || cancelFallback || !bridgeReady ||
+          dllHarvestResult != HarvestOk);
   if (choice.usedDll && !choice.usedRightClick)
     return;
+  if (cancelFallback)
+    choice.result = "dll gather cancelled; no cast within 600 ms";
   CameraState camera = client.readCamera();
   HWND hwnd = gatherGameWindow(client.pid);
   int width = 0, height = 0;
@@ -313,6 +359,7 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
       worldToScreen(camera, cmd.face, width, height, sx, sy);
   if (projected) {
     applyHarvestSpiral(cmd.interactAttempt, width, height, sx, sy);
+    noteHarvestWindow(now);
     const bool clicked =
         pulseRightClick(int(std::lround(sx)), int(std::lround(sy)));
     recordGatherClick(now, camera, true, sx, sy, cmd.interactAttempt,
@@ -320,7 +367,7 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     moveDiag.event(now, "harvest",
                    std::string("method right_click guid ") +
                        std::to_string(guid) + " path right_click reason " +
-                       choice.result);
+                       choice.result + " " + harvestStopDiag);
     return;
   }
   recordGatherClick(now, camera, false, sx, sy, cmd.interactAttempt,
@@ -330,7 +377,8 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
                  std::string("method right_click guid ") + std::to_string(guid) +
                      " path right_click reason " + choice.result +
                      (camera.valid ? " projection failed"
-                                   : " camera failed"));
+                                   : " camera failed") +
+                     " " + harvestStopDiag);
   if (!camera.valid)
     pulseInteract();
 }
@@ -583,6 +631,12 @@ void stopMovement(const std::wstring &reason) {
     log(backgroundInput.diagnostics());
   harvestBridgeStarted = false;
   dllHarvestAt = dllHarvestGuid = 0;
+  dllHarvestTries = 0;
+  dllHarvestRetry = false;
+  dllHarvestCancelRetry = false;
+  dllHarvestCastSeen = false;
+  harvestStop.reset();
+  harvestStopSampleAt = 0;
   if (backgroundWasd)
     log(wasdInput.diagnostics());
   follower.stop();
@@ -1084,6 +1138,25 @@ void gatherTick(WowClient &client, uint64_t now) {
   auto pickFn = [&](Position guess, Position &hit) {
     return nav.pick(guess.x, guess.y, guess.z, hit);
   };
+  if (gather.phase() == GatherPhase::Harvest) {
+    const uint64_t dt = harvestStopSampleAt && now > harvestStopSampleAt
+                            ? now - harvestStopSampleAt
+                            : 50;
+    obs.harvestStopped = harvestStop.update(client.state.position, now, dt);
+    harvestStopSampleAt = now;
+    harvestStopDiag =
+        std::string("stop_wait_ms ") + std::to_string(harvestStop.waitedMs) +
+        " speed " + std::to_string(harvestStop.speed) + " displacement " +
+        std::to_string(harvestStop.displacement) +
+        (harvestStop.timedOut ? " stop wait timed out" : "");
+  } else {
+    harvestStop.reset();
+    harvestStopSampleAt = 0;
+    dllHarvestTries = 0;
+    dllHarvestRetry = false;
+    dllHarvestCancelRetry = false;
+    dllHarvestCastSeen = false;
+  }
   auto cmd = gather.step(obs, now, routeFn, pickFn);
   if (!cmd.stopReason.empty()) {
     if (client.state.valid && !client.state.health)
@@ -1203,12 +1276,48 @@ void gatherTick(WowClient &client, uint64_t now) {
                    turnFallback == 1 ? "mouse turn stalled; keyboard turn"
                                      : "keyboard turn stalled; walk arc");
   }
-  if (lastMotionCmd.stallMs >= 900.f && lastMotionCmd.stallDisp < 0.5f &&
-      std::abs(headingError) < 0.35f && lastMotionCmd.vmapHit.empty()) {
-    nav.markBlocked(client.state.position, 2.f, now + 20000);
-    moveDiag.event(now, "blocked", "marked stall spot blocked for replan");
-    gatherHasGoal = false;
-    motion.stop();
+  static bool stallEpisode = false;
+  static Position stallMark{};
+  static Position stallAnchor{};
+  static uint64_t stallAnchorAt = 0;
+  const bool stalled = lastMotionCmd.stallMs >= 900.f &&
+                       lastMotionCmd.stallDisp < 0.5f &&
+                       std::abs(headingError) < 0.35f &&
+                       lastMotionCmd.vmapHit.empty() &&
+                       cmd.phase != GatherPhase::Harvest;
+  if (!stalled) {
+    if (stallEpisode &&
+        harvestHorizontal(client.state.position, stallMark) > 2.f)
+      stallEpisode = false;
+    stallAnchorAt = 0;
+  } else {
+    if (!stallAnchorAt) {
+      stallAnchor = client.state.position;
+      stallAnchorAt = now;
+    }
+    const bool sameSpot =
+        stallEpisode && harvestHorizontal(client.state.position, stallMark) <= 2.f;
+    if (!sameSpot) {
+      Position back{};
+      const bool slope = slopeStall(stallAnchor, client.state.position) ||
+                         std::fabs(client.state.position.z - stallAnchor.z) >= 0.35f;
+      if (slope && downhillBackoffPoint(route.points, client.state.position, back)) {
+        gatherGoal = back;
+        gatherHasGoal = true;
+        motion.begin({client.state.position, back}, client.state, now);
+        motion.setOutdoor(true);
+        stallEpisode = true;
+        stallMark = client.state.position;
+        moveDiag.event(now, "slope", "stall on slope; backing downhill before replan");
+      } else {
+        nav.markBlocked(client.state.position, 2.f, now + 20000);
+        moveDiag.event(now, "blocked", "marked stall spot blocked for replan");
+        gatherHasGoal = false;
+        motion.stop();
+        stallEpisode = true;
+        stallMark = client.state.position;
+      }
+    }
   }
   int dx = 0;
   if (!backgroundWasd && turnFallback == 0) {
@@ -1218,18 +1327,31 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   if (turnFallback == 2)
     forward = true;
-  if (!backgroundWasd && turnFallback > 0)
+  const bool harvestHold = cmd.phase == GatherPhase::Harvest;
+  if (harvestHold) {
+    forward = false;
+    dx = 0;
+    turn = 0;
+    if (!cmd.faceNode)
+      headingError = 0;
+  }
+  if (!backgroundWasd && turnFallback > 0 && !harvestHold)
     keyboard.commandTurn(forward, headingError > 0 ? 1 : -1);
   else
     commandSteer(forward, dx, client.state.facing, headingError, now,
                  cmd.faceNode);
   lastTurnMethod = turnFallback == 0 ? "mouse" : turnFallback == 1 ? "keys" : "arc";
   lastFacingDelta = facingDelta;
-  if (cmd.interact) {
+  const bool harvestWatch =
+      cmd.phase == GatherPhase::Harvest && dllHarvestAt &&
+      dllHarvestGuid == gather.targetGuid();
+  if ((cmd.interact && obs.harvestStopped) || dllHarvestRetry || harvestWatch) {
     harvestInteract(client, cmd, now);
-    moveDiag.event(now, "harvest",
-                   std::string("attempt ") + std::to_string(cmd.interactAttempt) +
-                       " " + narrow(gatherClickDiag));
+    if (cmd.interact || dllHarvestRetry)
+      moveDiag.event(now, "harvest",
+                     std::string("attempt ") +
+                         std::to_string(cmd.interactAttempt) + " " +
+                         narrow(gatherClickDiag));
   }
   recordMovementTick(now, client.state, gatherPhaseName(cmd.phase),
                      cmd.interact);
@@ -1502,6 +1624,12 @@ void movementTick() {
     }
     harvestBridgeStarted = false;
     dllHarvestAt = dllHarvestGuid = 0;
+  dllHarvestTries = 0;
+  dllHarvestRetry = false;
+  dllHarvestCancelRetry = false;
+  dllHarvestCastSeen = false;
+  harvestStop.reset();
+  harvestStopSampleAt = 0;
     dllHarvestResult = HarvestIdle;
     harvestAttachDiag = L"dll harvest off";
     if (harvestViaDll && gatherMode) {
@@ -1886,6 +2014,7 @@ void exportReport() {
     << ",\n  \"harvest_dll_detail\": \""
     << escape(narrow(backgroundInput.harvestDetail())) << '"'
     << ",\n  \"harvest_attach\": \"" << escape(narrow(harvestAttachDiag)) << '"'
+    << ",\n  \"harvest_stop\": \"" << escape(harvestStopDiag) << '"'
     << ",\n  \"tiles\": " << nav.tileCount()
     << ",\n  \"selected_map_id\": " << mapProfiles[selectedMap].id
     << ",\n  \"selected_map_name\": \"" << mapProfiles[selectedMap].name
@@ -1924,6 +2053,8 @@ void exportReport() {
   }
   f << "],\n";
   moveDiag.writeTicks(f);
+  f << ",\n";
+  moveDiag.writeHarvestWindows(f);
   f << ",\n";
   moveDiag.writeEvents(f);
   f << ",\n";

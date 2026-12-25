@@ -47,8 +47,15 @@ struct RouteDiagSample {
   RouteResult route;
 };
 
+struct HarvestTickWindow {
+  uint64_t callAt = 0;
+  uint64_t closeAt = 0;
+  std::vector<MovementTickSample> ticks;
+};
+
 class MovementDiag {
   std::deque<MovementTickSample> ticks_;
+  std::vector<HarvestTickWindow> harvestWindows_;
   std::deque<MovementEvent> events_;
   std::deque<RouteDiagSample> routes_;
   uint64_t lastTickAt_ = 0;
@@ -80,6 +87,7 @@ public:
     ticks_.clear();
     events_.clear();
     routes_.clear();
+    harvestWindows_.clear();
     lastTickAt_ = wHeldSince_ = wHeldTotalMs_ = 0;
     distanceMoved_ = 0;
     havePos_ = false;
@@ -141,6 +149,10 @@ public:
       s.wHeldMs = 0;
     }
     const uint64_t now = s.t;
+    for (auto &window : harvestWindows_) {
+      if (s.t <= window.closeAt)
+        window.ticks.push_back(s);
+    }
     ticks_.push_back(std::move(s));
     while (!ticks_.empty() && now >= ticks_.front().t &&
            now - ticks_.front().t > kWindowMs)
@@ -201,6 +213,39 @@ public:
         << "\",\"reason\":\"" << esc(events_[i].reason) << "\"}";
     }
     f << "]\n  }";
+  }
+
+  void beginHarvestWindow(uint64_t callAt) {
+    HarvestTickWindow window;
+    window.callAt = callAt;
+    window.closeAt = callAt + 500;
+    for (const auto &tick : ticks_)
+      if (callAt >= tick.t && callAt - tick.t <= 1000)
+        window.ticks.push_back(tick);
+    harvestWindows_.push_back(std::move(window));
+    if (harvestWindows_.size() > 12)
+      harvestWindows_.erase(harvestWindows_.begin());
+  }
+
+  void writeHarvestWindows(std::ostream &f) const {
+    f << "  \"harvest_tick_windows\": [";
+    for (size_t w = 0; w < harvestWindows_.size(); ++w) {
+      if (w)
+        f << ',';
+      f << "\n    {\"call_t\":" << harvestWindows_[w].callAt << ",\"ticks\":[";
+      const auto &ticks = harvestWindows_[w].ticks;
+      for (size_t i = 0; i < ticks.size(); ++i) {
+        if (i)
+          f << ',';
+        f << "{\"t\":" << ticks[i].t << ",\"speed\":" << ticks[i].speed
+          << ",\"pos\":[" << ticks[i].pos.x << ',' << ticks[i].pos.y << ','
+          << ticks[i].pos.z << "],\"state\":\"" << esc(ticks[i].state) << "\"}";
+      }
+      f << "]}";
+    }
+    if (!harvestWindows_.empty())
+      f << '\n' << "  ";
+    f << "]";
   }
 
   void writeTicks(std::ostream &f) const {
