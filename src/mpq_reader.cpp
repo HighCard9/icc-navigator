@@ -487,35 +487,65 @@ bool MpqChain::readFile(const std::string &name, std::vector<unsigned char> &out
   return false;
 }
 
-bool writeSyntheticMpq(const std::filesystem::path &path,
-                       const std::string &internalName,
-                       const std::vector<unsigned char> &bytes,
-                       std::string &error) {
+bool writeSyntheticMpqFiles(
+    const std::filesystem::path &path,
+    const std::vector<std::pair<std::string, std::vector<unsigned char>>> &files,
+    std::string &error) {
+  if (files.empty()) {
+    error = "Synthetic MPQ needs at least one file";
+    return false;
+  }
   initCryptTable();
-  const uint32_t hashCount = 16, blockCount = 1;
+  uint32_t hashCount = 16;
+  while (hashCount < files.size() * 2)
+    hashCount *= 2;
+  const uint32_t blockCount = uint32_t(files.size());
   const uint32_t headerSize = 32;
   const uint32_t hashPos = headerSize;
   const uint32_t blockPos = hashPos + hashCount * 16;
-  const uint32_t filePos = blockPos + blockCount * 16;
-  const uint32_t archiveSize = filePos + uint32_t(bytes.size());
+  uint32_t filePos = blockPos + blockCount * 16;
   std::vector<unsigned char> hashBytes(hashCount * 16, 0xFF);
-  std::vector<uint32_t> block = {filePos, uint32_t(bytes.size()),
-                                 uint32_t(bytes.size()),
-                                 0x80000000u | 0x01000000u};
-  const std::string name = normalizeMpqName(internalName);
-  const uint32_t slot = hashString(name, 0) & (hashCount - 1);
-  unsigned char *entry = hashBytes.data() + slot * 16;
-  const uint32_t hashA = hashString(name, 1), hashB = hashString(name, 2);
-  std::memcpy(entry + 0, &hashA, 4);
-  std::memcpy(entry + 4, &hashB, 4);
-  uint16_t zero = 0;
-  std::memcpy(entry + 8, &zero, 2);
-  std::memcpy(entry + 10, &zero, 2);
-  uint32_t blockIndex = 0;
-  std::memcpy(entry + 12, &blockIndex, 4);
+  std::vector<uint32_t> blocks;
+  blocks.reserve(files.size() * 4);
+  std::vector<unsigned char> payload;
+  for (uint32_t i = 0; i < blockCount; ++i) {
+    const auto &bytes = files[i].second;
+    blocks.push_back(filePos);
+    blocks.push_back(uint32_t(bytes.size()));
+    blocks.push_back(uint32_t(bytes.size()));
+    blocks.push_back(0x80000000u | 0x01000000u);
+    const std::string name = normalizeMpqName(files[i].first);
+    uint32_t slot = hashString(name, 0) & (hashCount - 1);
+    const uint32_t start = slot;
+    bool placed = false;
+    do {
+      unsigned char *entry = hashBytes.data() + slot * 16;
+      uint32_t existing = 0;
+      std::memcpy(&existing, entry + 12, 4);
+      if (existing == 0xFFFFFFFFu) {
+        const uint32_t hashA = hashString(name, 1), hashB = hashString(name, 2);
+        std::memcpy(entry + 0, &hashA, 4);
+        std::memcpy(entry + 4, &hashB, 4);
+        uint16_t zero = 0;
+        std::memcpy(entry + 8, &zero, 2);
+        std::memcpy(entry + 10, &zero, 2);
+        std::memcpy(entry + 12, &i, 4);
+        placed = true;
+        break;
+      }
+      slot = (slot + 1) & (hashCount - 1);
+    } while (slot != start);
+    if (!placed) {
+      error = "Synthetic MPQ hash table is full";
+      return false;
+    }
+    payload.insert(payload.end(), bytes.begin(), bytes.end());
+    filePos += uint32_t(bytes.size());
+  }
+  const uint32_t archiveSize = filePos;
   encryptBlock(reinterpret_cast<uint32_t *>(hashBytes.data()),
                hashBytes.size() / 4, hashString("(hash table)", 3));
-  encryptBlock(block.data(), block.size(), hashString("(block table)", 3));
+  encryptBlock(blocks.data(), blocks.size(), hashString("(block table)", 3));
   std::filesystem::create_directories(path.parent_path());
   FILE *f = std::fopen(path.string().c_str(), "wb");
   if (!f) {
@@ -536,12 +566,19 @@ bool writeSyntheticMpq(const std::filesystem::path &path,
   bool ok = std::fwrite(header, 1, 32, f) == 32 &&
             std::fwrite(hashBytes.data(), 1, hashBytes.size(), f) ==
                 hashBytes.size() &&
-            std::fwrite(block.data(), 1, 16, f) == 16 &&
-            std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+            std::fwrite(blocks.data(), 4, blocks.size(), f) == blocks.size() &&
+            std::fwrite(payload.data(), 1, payload.size(), f) == payload.size();
   std::fclose(f);
   if (!ok) {
     error = "Failed writing synthetic MPQ bytes";
     return false;
   }
   return true;
+}
+
+bool writeSyntheticMpq(const std::filesystem::path &path,
+                       const std::string &internalName,
+                       const std::vector<unsigned char> &bytes,
+                       std::string &error) {
+  return writeSyntheticMpqFiles(path, {{internalName, bytes}}, error);
 }

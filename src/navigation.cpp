@@ -82,8 +82,20 @@ void Navigation::clear() {
   blocked_.clear();
 }
 void Navigation::applyQueryFilter(dtQueryFilter &filter) const {
-  filter.setIncludeFlags(1);
-  filter.setExcludeFlags(blocked_.empty() ? 0 : kBlockedFlag);
+  if (outdoor()) {
+    // Players can walk ground and swim water. Magma/slime stay excluded.
+    // Water costs more than ground so a swim is chosen only when it is
+    // clearly shorter than walking around.
+    filter.setIncludeFlags(kFlagGround | kFlagWater);
+    filter.setExcludeFlags(kFlagMagma | (blocked_.empty() ? 0 : kBlockedFlag));
+    filter.setAreaCost(kAreaGround, 1.0f);
+    filter.setAreaCost(kAreaWater, kWaterAreaCost);
+    filter.setAreaCost(kAreaSteep, 1.0f);
+    filter.setAreaCost(kAreaMagma, 100.0f);
+  } else {
+    filter.setIncludeFlags(kFlagGround);
+    filter.setExcludeFlags(blocked_.empty() ? 0 : kBlockedFlag);
+  }
 }
 void Navigation::expireBlocked(uint64_t now) {
   if (!mesh_)
@@ -103,7 +115,7 @@ void Navigation::markBlocked(Position at, float radiusYards, uint64_t untilMs) {
   auto nav = toNav(at);
   const float ext[3] = {radiusYards, 4.f, radiusYards};
   dtQueryFilter filter;
-  filter.setIncludeFlags(1);
+  applyQueryFilter(filter);
   filter.setExcludeFlags(0);
   dtPolyRef refs[64];
   int count = 0;
@@ -505,7 +517,18 @@ RouteResult Navigation::route(Position start, Position end) {
   }
   if (outdoor()) {
     Position snappedEnd;
-    if (snapDestination(end.x, end.y, end.z, snappedEnd)) {
+    std::string harvestWhy;
+    if (snapHarvestGoal(end.x, end.y, end.z, snappedEnd, &harvestWhy)) {
+      if (std::hypot(snappedEnd.x - end.x, snappedEnd.y - end.y) > 0.2f ||
+          std::fabs(snappedEnd.z - end.z) > 0.4f)
+        r.clamps = "destination snapped to walkable ground";
+      end = snappedEnd;
+    } else if (harvestWhy.find("underwater") != std::string::npos) {
+      r.goalUnderwater = true;
+      r.message = harvestWhy;
+      finishDiag();
+      return r;
+    } else if (snapDestination(end.x, end.y, end.z, snappedEnd)) {
       if (std::hypot(snappedEnd.x - end.x, snappedEnd.y - end.y) > 0.2f)
         r.clamps = "destination snapped to walkable ground";
       end = snappedEnd;
@@ -562,12 +585,27 @@ RouteResult Navigation::route(Position start, Position end) {
     return r;
   }
   if (dtStatusFailed(stb) || !rb) {
-    r.message = "Destination is outside the ground mesh on this floor.";
+    r.partialReason = "polygon not found near goal";
+    r.message = "Destination is outside the ground mesh on this floor. "
+                "polygon not found near goal.";
     finishDiag();
     return r;
   }
   r.startSnap = distance(start, toWorld(sa));
   r.endSnap = distance(end, toWorld(sb));
+  {
+    unsigned char endArea = 0;
+    mesh_->getPolyArea(rb, &endArea);
+    float endHeight = toWorld(sb).z;
+    query_->getPolyHeight(rb, sb, &endHeight);
+    if (outdoor() && endArea == kAreaWater &&
+        end.z < endHeight - kUnderwaterDepth) {
+      r.goalUnderwater = true;
+      r.message = "Goal is underwater; not routing to a submerged point.";
+      finishDiag();
+      return r;
+    }
+  }
   const float endLimit = outdoor() ? 20.5f : 3.5f;
   const float endHorizontal =
       std::hypot(toWorld(sb).x - end.x, toWorld(sb).y - end.y);
@@ -615,6 +653,7 @@ RouteResult Navigation::route(Position start, Position end) {
     bool over = false;
     if (dtStatusFailed(query_->closestPointOnPoly(corridor[count - 1], sb,
                                                  partialEnd, &over))) {
+      r.partialReason = "polygon not found near goal";
       r.message = "No complete ground route. A teleport, elevator, off-mesh link "
                   "or missing connection may be needed.";
       finishDiag();
@@ -627,12 +666,20 @@ RouteResult Navigation::route(Position start, Position end) {
     if (!r.clamps.empty())
       r.clamps += "; ";
     r.clamps += "Detour DT_PARTIAL_RESULT; following reachable prefix";
+    r.partialReason = "Detour DT_PARTIAL_RESULT";
+    if (r.tilesNeeded > 0 && r.tilesLoadedAlongCorridor < r.tilesNeeded)
+      r.partialReason += "; tile edge or missing corridor tile";
+    unsigned char partialArea = 0;
+    mesh_->getPolyArea(corridor[count - 1], &partialArea);
+    if (partialArea == kAreaWater)
+      r.partialReason += "; reachable prefix ends in water";
   } else if (r.partial) {
     r.message = "No complete ground route. A teleport, elevator, off-mesh link "
                 "or missing connection may be needed.";
     finishDiag();
     return r;
   }
+  bool inWaterLeg = false;
   for (int i = 0; i < count; ++i) {
     const dtMeshTile *tile;
     const dtPoly *poly;
@@ -641,6 +688,14 @@ RouteResult Navigation::route(Position start, Position end) {
       r.message = "Route requires an unsupported off-mesh transition.";
       finishDiag();
       return r;
+    }
+    const bool water = poly->getArea() == kAreaWater ||
+                       (poly->flags & kFlagWater);
+    if (water && !inWaterLeg) {
+      ++r.waterLegs;
+      inWaterLeg = true;
+    } else if (!water) {
+      inWaterLeg = false;
     }
   }
   std::vector<float> straight(pathCap * 3);
@@ -685,10 +740,28 @@ RouteResult Navigation::route(Position start, Position end) {
   }
   for (size_t i = 1; i < r.points.size(); ++i)
     r.distance += distance(r.points[i - 1], r.points[i]);
+  if (r.waterLegs > 0) {
+    for (size_t i = 1; i < r.points.size(); ++i) {
+      Position mid{(r.points[i - 1].x + r.points[i].x) * 0.5f,
+                   (r.points[i - 1].y + r.points[i].y) * 0.5f,
+                   (r.points[i - 1].z + r.points[i].z) * 0.5f};
+      if (waterAt(mid) || waterAt(r.points[i]))
+        r.waterYards += std::hypot(r.points[i].x - r.points[i - 1].x,
+                                   r.points[i].y - r.points[i - 1].y);
+    }
+  }
   r.clearanceTier = used >= wallMargin - 0.01f ? "1.25yd" : "centerline";
   if (r.partial) {
     r.complete = false;
-    r.message = "Partial outdoor route ended before the requested goal.";
+    if (r.partialReason.empty())
+      r.partialReason = "Detour DT_PARTIAL_RESULT";
+    std::ostringstream msg;
+    msg << "Partial outdoor route ended before the requested goal. reason="
+        << r.partialReason << " end_snap=" << r.endSnap
+        << " path_end_gap=" << r.endToGoal << " tiles="
+        << r.tilesLoadedAlongCorridor << "/" << r.tilesNeeded
+        << " water_legs=" << r.waterLegs;
+    r.message = msg.str();
   } else {
     r.complete = true;
     if (used >= wallMargin - 0.01f)
@@ -699,7 +772,24 @@ RouteResult Navigation::route(Position start, Position end) {
       r.message = "Outdoor route follows the walkable centerline through a "
                   "narrow pass.";
   }
+  if (r.waterLegs > 0) {
+    r.message += " water_legs=" + std::to_string(r.waterLegs) +
+                 " water_yards=" + std::to_string(r.waterYards);
+  }
   finishDiag();
+  // finishDiag fills endToGoal after the partial message was built.
+  if (r.partial) {
+    std::ostringstream msg;
+    msg << "Partial outdoor route ended before the requested goal. reason="
+        << r.partialReason << " end_snap=" << r.endSnap
+        << " path_end_gap=" << r.endToGoal << " tiles="
+        << r.tilesLoadedAlongCorridor << "/" << r.tilesNeeded
+        << " water_legs=" << r.waterLegs
+        << " goal_snapped=" << (r.clamps.find("snapped") != std::string::npos
+                                    ? "yes"
+                                    : "no");
+    r.message = msg.str();
+  }
   return r;
 }
 
@@ -741,7 +831,12 @@ bool Navigation::snapDestination(float x, float y, float z, Position &out) {
       float horizontal = std::hypot(hit.x - x, hit.y - y);
       if (horizontal > 20.05f)
         continue;
+      unsigned char area = 0;
+      mesh_->getPolyArea(refs[i], &area);
+      // Prefer land. Water is allowed only when no land poly is in range.
       float score = horizontal + 0.02f * std::abs(hit.z - z);
+      if (area == kAreaWater)
+        score += 8.0f;
       if (score < bestScore) {
         bestScore = score;
         best = hit;
@@ -754,6 +849,97 @@ bool Navigation::snapDestination(float x, float y, float z, Position &out) {
   if (ok)
     out = best;
   return ok;
+}
+
+unsigned char Navigation::areaAt(Position point) const {
+  if (!query_ || !valid(point))
+    return 0;
+  auto a = toNav(point);
+  dtQueryFilter filter;
+  applyQueryFilter(filter);
+  const float ext[3] = {1.2f, outdoor() ? 6.0f : 2.0f, 1.2f};
+  dtPolyRef ref = 0;
+  float nearest[3]{};
+  if (dtStatusFailed(query_->findNearestPoly(a.data(), ext, &filter, &ref,
+                                            nearest)) ||
+      !ref)
+    return 0;
+  unsigned char area = 0;
+  mesh_->getPolyArea(ref, &area);
+  return area;
+}
+
+bool Navigation::waterAt(Position point) const {
+  return areaAt(point) == kAreaWater;
+}
+
+bool Navigation::snapHarvestGoal(float x, float y, float z, Position &out,
+                                 std::string *why) {
+  if (why)
+    why->clear();
+  if (!query_ || !valid({x, y, z}))
+    return false;
+  prepare({x, y, z}, outdoor() ? 900.f : 700.f);
+  if (!outdoor())
+    return pick(x, y, z, out);
+  dtQueryFilter filter;
+  applyQueryFilter(filter);
+  const float radius = kHarvestSnapYards;
+  const float vertical = 400.0f;
+  float p[] = {y, z, x}, ext[] = {radius, vertical, radius};
+  dtPolyRef refs[256];
+  int count = 0;
+  auto st = query_->queryPolygons(p, ext, &filter, refs, &count, 256);
+  if (dtStatusFailed(st) || count <= 0) {
+    if (why)
+      *why = "polygon not found near harvest goal";
+    return false;
+  }
+  float bestLand = 1e9f, bestWater = 1e9f;
+  Position land{}, water{};
+  bool haveLand = false, haveWater = false;
+  float waterHeight = z;
+  for (int i = 0; i < count; ++i) {
+    float closest[3]{};
+    bool over = false;
+    if (dtStatusFailed(query_->closestPointOnPoly(refs[i], p, closest, &over)))
+      continue;
+    Position hit = toWorld(closest);
+    float horizontal = std::hypot(hit.x - x, hit.y - y);
+    if (horizontal > radius + 0.05f)
+      continue;
+    unsigned char area = 0;
+    mesh_->getPolyArea(refs[i], &area);
+    float score = horizontal + 0.02f * std::abs(hit.z - z);
+    if (area == kAreaWater) {
+      if (score < bestWater) {
+        bestWater = score;
+        water = hit;
+        waterHeight = hit.z;
+        haveWater = true;
+      }
+    } else if (score < bestLand) {
+      bestLand = score;
+      land = hit;
+      haveLand = true;
+    }
+  }
+  if (haveLand) {
+    out = land;
+    return true;
+  }
+  if (haveWater) {
+    if (z < waterHeight - kUnderwaterDepth) {
+      if (why)
+        *why = "Goal is underwater; not routing to a submerged point.";
+      return false;
+    }
+    out = water;
+    return true;
+  }
+  if (why)
+    *why = "no reachable polygon within harvest range";
+  return false;
 }
 
 bool Navigation::onGround(Position point) {

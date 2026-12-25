@@ -2,6 +2,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <unordered_map>
 
 bool writeWorldMapsJson(const std::filesystem::path &path,
                         const std::vector<WorldMapLayer> &layers,
@@ -31,7 +32,43 @@ bool writeWorldMapsJson(const std::filesystem::path &path,
 }
 
 namespace {
+bool compositeZoneOverlays(
+    MpqChain &chain, const WorldMapAreaRecord &record,
+    const std::vector<const WorldMapOverlayRecord *> &overlays, BlpImage &map) {
+  for (const WorldMapOverlayRecord *overlay : overlays) {
+    if (!overlay || overlay->textureName.empty() || overlay->textureWidth <= 0 ||
+        overlay->textureHeight <= 0)
+      continue;
+    const int cols = worldMapOverlayTilesWide(overlay->textureWidth);
+    const int rows = worldMapOverlayTilesTall(overlay->textureHeight);
+    for (int row = 0; row < rows; ++row) {
+      for (int col = 0; col < cols; ++col) {
+        const int index = row * cols + col + 1;
+        std::ostringstream path;
+        path << "Interface\\WorldMap\\" << record.areaName << "\\"
+             << overlay->textureName << index << ".blp";
+        std::vector<unsigned char> bytes;
+        std::string local;
+        if (!chain.readFile(path.str(), bytes, local))
+          continue;
+        BlpImage tile;
+        if (!decodeBlp2(bytes.data(), bytes.size(), tile, local))
+          continue;
+        const int copyW =
+            worldMapOverlayTilePixels(overlay->textureWidth, col, cols);
+        const int copyH =
+            worldMapOverlayTilePixels(overlay->textureHeight, row, rows);
+        compositeWorldMapTile(map, tile, overlay->offsetX + col * kWorldMapTile,
+                              overlay->offsetY + row * kWorldMapTile, copyW,
+                              copyH);
+      }
+    }
+  }
+  return true;
+}
+
 bool extractOneMap(MpqChain &chain, const WorldMapAreaRecord &record,
+                   const std::vector<const WorldMapOverlayRecord *> &overlays,
                    const std::filesystem::path &outputDir, WorldMapLayer &layer,
                    std::string &error) {
   BlpImage tiles[12];
@@ -51,6 +88,7 @@ bool extractOneMap(MpqChain &chain, const WorldMapAreaRecord &record,
   BlpImage stitched;
   if (!stitchWorldMapTiles(tiles, stitched, error))
     return false;
+  compositeZoneOverlays(chain, record, overlays, stitched);
   const int continent = worldMapDisplayContinent(record);
   std::ostringstream image;
   image << "map" << continent << "_" << record.areaName << ".png";
@@ -81,6 +119,16 @@ bool extractWowWorldMaps(const std::filesystem::path &dataDir,
   std::vector<WorldMapAreaRecord> records;
   if (!parseWorldMapAreaDbc(dbc.data(), dbc.size(), records, error))
     return false;
+  std::vector<unsigned char> overlayDbc;
+  if (!chain.readFile("DBFilesClient\\WorldMapOverlay.dbc", overlayDbc, error))
+    return false;
+  std::vector<WorldMapOverlayRecord> overlays;
+  if (!parseWorldMapOverlayDbc(overlayDbc.data(), overlayDbc.size(), overlays,
+                               error))
+    return false;
+  std::unordered_map<int, std::vector<const WorldMapOverlayRecord *>> byArea;
+  for (const auto &overlay : overlays)
+    byArea[overlay.mapAreaId].push_back(&overlay);
   std::filesystem::create_directories(outputDir);
   std::vector<WorldMapLayer> layers;
   int extracted = 0, skipped = 0;
@@ -89,7 +137,11 @@ bool extractWowWorldMaps(const std::filesystem::path &dataDir,
       continue;
     WorldMapLayer layer;
     std::string local;
-    if (!extractOneMap(chain, record, outputDir, layer, local)) {
+    const auto found = byArea.find(record.id);
+    const std::vector<const WorldMapOverlayRecord *> empty;
+    const auto &zoneOverlays =
+        found == byArea.end() ? empty : found->second;
+    if (!extractOneMap(chain, record, zoneOverlays, outputDir, layer, local)) {
       ++skipped;
       continue;
     }

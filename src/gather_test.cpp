@@ -558,6 +558,18 @@ int main() {
   assert(!gate.update(still, 100, 50));
   assert(!gate.update(still, 150, 50));
   assert(gate.update(still, 250, 50));
+  HarvestStopGate wall;
+  assert(!wall.update(still, 1000, 0));
+  assert(!wall.update(still, 1100, 0));
+  assert(wall.update(still, 1310, 0));
+  HarvestStopGate timeout;
+  Position drift{0, 0, 0};
+  timeout.update(drift, 0, 0);
+  drift.x = 1.0f;
+  assert(!timeout.update(drift, 400, 0));
+  drift.x = 2.0f;
+  assert(timeout.update(drift, 1600, 0));
+  assert(timeout.timedOut && timeout.waitedMs >= 1500);
   HarvestStopGate moving;
   moving.update(still, 0, 50);
   Position moved{0.2f, 0, 0};
@@ -569,8 +581,17 @@ int main() {
                               back));
   assert(back.z < 11.f);
 
+  PatrolLoop bend;
+  bend.setPoints({at(0, 0), at(20, 0), at(20, 4), at(0, 4), at(0, 0.5f)});
+  auto behind = bend.project(at(1, 0.2f));
+  auto forward = bend.projectForward(at(1, 0.2f), 30.f, 40.f);
+  assert(behind.valid && forward.valid);
+  assert(forward.s + 0.01f >= 30.f || bend.forwardDelta(30.f, forward.s) <= 40.f);
+  assert(bend.forwardDelta(30.f, forward.s) < bend.length() * 0.5f);
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
-               "close-range harvest, skip expiry, and stuck recovery\n";
+               "close-range harvest, skip expiry, stuck recovery, and forward "
+               "loop re-anchor\n";
 }

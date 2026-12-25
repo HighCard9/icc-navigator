@@ -273,3 +273,65 @@ inline bool stitchWorldMapTiles(const BlpImage tiles[12], BlpImage &out,
   }
   return true;
 }
+
+inline int worldMapOverlayTilesWide(int textureWidth) {
+  return textureWidth <= 0 ? 0 : (textureWidth + kWorldMapTile - 1) / kWorldMapTile;
+}
+
+inline int worldMapOverlayTilesTall(int textureHeight) {
+  return textureHeight <= 0 ? 0
+                            : (textureHeight + kWorldMapTile - 1) / kWorldMapTile;
+}
+
+inline int worldMapOverlayTilePixels(int textureSize, int tileIndex,
+                                     int tileCount) {
+  if (textureSize <= 0 || tileCount <= 0 || tileIndex < 0 ||
+      tileIndex >= tileCount)
+    return 0;
+  if (tileIndex + 1 < tileCount)
+    return kWorldMapTile;
+  const int rem = textureSize % kWorldMapTile;
+  return rem == 0 ? kWorldMapTile : rem;
+}
+
+// Alpha-over composite. copyW/copyH crop padded last-column/row tiles to the
+// DBC pixel size. Destination is the already cropped 1002x668 map.
+inline void compositeWorldMapTile(BlpImage &base, const BlpImage &tile, int destX,
+                                  int destY, int copyW, int copyH) {
+  if (base.width <= 0 || base.height <= 0 || tile.width <= 0 || tile.height <= 0)
+    return;
+  if (base.rgba.size() != size_t(base.width) * base.height * 4)
+    return;
+  if (tile.rgba.size() != size_t(tile.width) * tile.height * 4)
+    return;
+  const int srcW = std::min(copyW, tile.width);
+  const int srcH = std::min(copyH, tile.height);
+  for (int y = 0; y < srcH; ++y) {
+    const int dy = destY + y;
+    if (dy < 0 || dy >= base.height)
+      continue;
+    for (int x = 0; x < srcW; ++x) {
+      const int dx = destX + x;
+      if (dx < 0 || dx >= base.width)
+        continue;
+      const unsigned char *src =
+          &tile.rgba[(size_t(y) * tile.width + x) * 4];
+      unsigned char *dst = &base.rgba[(size_t(dy) * base.width + dx) * 4];
+      const int a = src[3];
+      if (a <= 0)
+        continue;
+      if (a >= 255) {
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+        dst[3] = 255;
+        continue;
+      }
+      const int ia = 255 - a;
+      dst[0] = (unsigned char)((src[0] * a + dst[0] * ia + 127) / 255);
+      dst[1] = (unsigned char)((src[1] * a + dst[1] * ia + 127) / 255);
+      dst[2] = (unsigned char)((src[2] * a + dst[2] * ia + 127) / 255);
+      dst[3] = 255;
+    }
+  }
+}

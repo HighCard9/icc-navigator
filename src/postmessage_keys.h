@@ -103,6 +103,26 @@ public:
     return ok && !held();
   }
 
+  template <typename Emit> bool reassert(Emit emit) {
+    auto one = [&](bool held, int vk, unsigned scan) {
+      if (!held)
+        return true;
+      if (!emit(keyUp, uint32_t(vk), keyMessageLParam(scan, false)))
+        return false;
+      return emit(keyDown, uint32_t(vk), keyMessageLParam(scan, true));
+    };
+    return one(w_, 'W', 0x11) && one(a_, 'A', 0x1E) && one(d_, 'D', 0x20);
+  }
+
+  template <typename Emit> bool repeatHeld(Emit emit) {
+    auto one = [&](bool held, int vk, unsigned scan) {
+      if (!held)
+        return true;
+      return emit(keyDown, uint32_t(vk), keyMessageLParam(scan, true, true));
+    };
+    return one(w_, 'W', 0x11) && one(a_, 'A', 0x1E) && one(d_, 'D', 0x20);
+  }
+
   template <typename Emit> bool apply(Emit emit, bool w, bool a, bool d) {
     // Never hold A and D together; a conflicting request releases both turns.
     if (a && d)

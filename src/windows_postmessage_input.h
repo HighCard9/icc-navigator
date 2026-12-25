@@ -15,6 +15,7 @@ class PostMessageWasdInput {
   bool wantW_ = false, wantA_ = false, wantD_ = false;
   int interactPhase_ = 0, jumpPhase_ = 0, fault_ = 0;
   uint64_t heartbeat_ = 0, sent_ = 0;
+  bool haveFocus_ = false, focused_ = false;
   PostMessageKeys keys_;
 
   static HWND findGameWindow(DWORD pid) {
@@ -112,10 +113,22 @@ class PostMessageWasdInput {
           auto post = [&](unsigned m, uint32_t w, uint32_t l) {
             return emit(m, w, l);
           };
-          if (!keys_.apply(post, wantW_, wantA_, wantD_)) {
+          DWORD foregroundPid = 0;
+          if (HWND foreground = GetForegroundWindow())
+            GetWindowThreadProcessId(foreground, &foregroundPid);
+          const bool focused = foregroundPid == pid_;
+          if (haveFocus_ && focused != focused_) {
+            if (!keys_.reassert(post)) {
+              fault_ = 4;
+              release();
+            }
+          }
+          haveFocus_ = true;
+          focused_ = focused;
+          if (!fault_ && !keys_.apply(post, wantW_, wantA_, wantD_)) {
             fault_ = 4;
             release();
-          } else if (interactPhase_ == 1) {
+          } else if (!fault_ && interactPhase_ == 1) {
             if (!keys_.interactDown(post)) {
               fault_ = 4;
               release();
@@ -183,6 +196,8 @@ public:
     wantW_ = wantA_ = wantD_ = false;
     interactPhase_ = jumpPhase_ = 0;
     heartbeat_ = GetTickCount64();
+    haveFocus_ = false;
+    focused_ = false;
     enabled_ = true;
     ReleaseSRWLockExclusive(&lock_);
     SetEvent(wake_);
@@ -278,6 +293,28 @@ public:
     ReleaseSRWLockExclusive(&lock_);
     if (ok && wake_)
       SetEvent(wake_);
+    return ok;
+  }
+  bool reassertHeld() {
+    AcquireSRWLockExclusive(&lock_);
+    bool ok = true;
+    if (enabled_ && sameTarget()) {
+      ok = keys_.reassert(
+          [&](unsigned m, uint32_t w, uint32_t l) { return emit(m, w, l); });
+      heartbeat_ = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&lock_);
+    return ok;
+  }
+  bool repeatHeld() {
+    AcquireSRWLockExclusive(&lock_);
+    bool ok = true;
+    if (enabled_ && sameTarget()) {
+      ok = keys_.repeatHeld(
+          [&](unsigned m, uint32_t w, uint32_t l) { return emit(m, w, l); });
+      heartbeat_ = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&lock_);
     return ok;
   }
   bool wHeld() {

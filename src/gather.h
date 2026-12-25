@@ -137,6 +137,12 @@ class GatherController {
   GatherProfession profession_ = GatherProfession::Both;
   PatrolLoop loop_;
   float sProg_ = 0, scanRadius_ = 1000.f, hysteresis_ = 12.f;
+  struct PassMark {
+    Position pos{};
+    uint64_t at = 0;
+    int hits = 0;
+  };
+  std::vector<PassMark> passedMarks_;
   uint64_t targetGuid_ = 0;
   GatherNode target_{};
   Position approach_{};
@@ -227,12 +233,47 @@ class GatherController {
     return best;
   }
   void updateProgress(Position player) {
-    auto proj = loop_.project(player);
+    auto proj = loop_.projectForward(player, sProg_, 40.f);
+    if (!proj.valid)
+      proj = loop_.project(player);
     if (!proj.valid)
       return;
     float ahead = loop_.forwardDelta(sProg_, proj.s);
-    if (ahead < loop_.length() * 0.5f)
+    // Monotonic: accept forward motion inside the search window only.
+    if (ahead > 0.05f && ahead <= 40.f)
       sProg_ = proj.s;
+  }
+public:
+  bool notePatrolOscillation(uint64_t now, Position player) {
+    if (!loop_.closed())
+      return false;
+    if (!passedMarks_.empty() &&
+        gatherHorizontal(player, passedMarks_.back().pos) < 3.f)
+      return false;
+    for (auto &mark : passedMarks_) {
+      if (now < mark.at || now - mark.at > 20000)
+        continue;
+      if (now - mark.at < 2000)
+        continue;
+      if (gatherHorizontal(player, mark.pos) > 3.f)
+        continue;
+      ++mark.hits;
+      mark.at = now;
+      if (mark.hits >= 2) {
+        const float skip =
+            std::min(18.f, std::max(8.f, loop_.length() * 0.04f));
+        sProg_ = loop_.wrap(sProg_ + skip);
+        mark.hits = 0;
+        passedMarks_.push_back({player, now, 1});
+        return true;
+      }
+      passedMarks_.push_back({player, now, 1});
+      return false;
+    }
+    if (passedMarks_.size() >= 32)
+      passedMarks_.erase(passedMarks_.begin());
+    passedMarks_.push_back({player, now, 1});
+    return false;
   }
   Position patrolGoal() const {
     const float look = std::min(std::max(80.f, loop_.length() * 0.25f),
@@ -242,7 +283,7 @@ class GatherController {
 
 public:
   std::vector<Position> patrolSlice(Position player) const {
-    return sliceLoopForward(loop_, player);
+    return sliceLoopForward(loop_, player, sProg_);
   }
   void setProfession(GatherProfession profession) { profession_ = profession; }
   GatherProfession profession() const { return profession_; }
@@ -272,6 +313,7 @@ public:
     rejoinPlanAt_ = lastNodeRouteAt_ = 0;
     auto proj = loop_.project(player);
     sProg_ = proj.valid ? proj.s : 0;
+    passedMarks_.clear();
     enter(GatherPhase::Patrol, now, "Patrolling the closed gather loop.");
     return true;
   }
@@ -387,6 +429,13 @@ public:
                 taps_ = interactTries_ = 0;
                 sawCast_ = sawLoot_ = waitingLoot_ = false;
                 enter(GatherPhase::GoToNode, now, "Going to a harvest node.");
+              } else if (pick && pick(chosen->position, approach) &&
+                         gatherHorizontal(approach, chosen->position) <= 5.0f) {
+                approach_ = approach;
+                taps_ = interactTries_ = 0;
+                sawCast_ = sawLoot_ = waitingLoot_ = false;
+                enter(GatherPhase::GoToNode, now,
+                      "Going to a harvest node snapped within 5 yd.");
               }
             } else {
               target_ = *chosen;

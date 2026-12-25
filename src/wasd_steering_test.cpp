@@ -248,6 +248,31 @@ int main() {
     assert(keys.stop(emit) && sent.size() == count);
   }
 
+  // Simulate WoW deactivate clearing held keys: reassert KEYUP then KEYDOWN.
+  {
+    PostMessageKeys keys;
+    std::vector<PostedKey> sent;
+    auto emit = [&](unsigned m, uint32_t w, uint32_t l) {
+      sent.push_back({m, w, l});
+      return true;
+    };
+    assert(keys.apply(emit, true, false, false));
+    sent.clear();
+    // Client dropped W, but navigator still thinks it is held. apply() alone
+    // would not re-post because held == want.
+    assert(keys.apply(emit, true, false, false) && sent.empty());
+    assert(keys.reassert(emit));
+    assert(sent.size() == 2);
+    assert(sent[0].message == 0x101 && sent[0].vk == 'W');
+    assert(sent[0].lParam == 0xC0110001u);
+    assert(sent[1].message == 0x100 && sent[1].vk == 'W');
+    assert(sent[1].lParam == 0x00110001u);
+    sent.clear();
+    assert(keys.repeatHeld(emit));
+    assert(sent.size() == 1 && sent[0].message == 0x100);
+    assert(sent[0].lParam == 0x40110001u);
+  }
+
   std::cout << "PASS: WASD turn-rate calibration, deadband hysteresis, no "
                "oscillation, timed pulse anticipation, curve W hold, sharp W "
                "release, stop/arrival release, PostMessage key packing\n";

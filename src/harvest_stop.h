@@ -32,23 +32,29 @@ struct HarvestStopGate {
     startedAt = now;
   }
 
-  bool update(Position pos, uint64_t now, uint64_t dtMs) {
+  uint64_t lastAt = 0;
+
+  bool update(Position pos, uint64_t now, uint64_t dtMs = 0) {
+    (void)dtMs;
     if (!active)
       begin(now);
     waitedMs = now >= startedAt ? now - startedAt : 0;
     timedOut = waitedMs >= kTimeoutMs;
     if (!haveSample) {
       last = pos;
+      lastAt = now;
       haveSample = true;
       speed = 0;
       displacement = 0;
-      return false;
+      return timedOut;
     }
     const float dx = pos.x - last.x, dy = pos.y - last.y, dz = pos.z - last.z;
     displacement = std::sqrt(dx * dx + dy * dy + dz * dz);
-    const float dt = dtMs > 0 ? float(dtMs) / 1000.f : 0.05f;
+    const uint64_t elapsed = now > lastAt ? now - lastAt : 0;
+    const float dt = elapsed > 0 ? float(elapsed) / 1000.f : 0.05f;
     speed = displacement / dt;
     last = pos;
+    lastAt = now;
     const bool still =
         displacement <= kMaxDisplacement && speed <= kMaxSpeed;
     if (still) {
@@ -59,8 +65,9 @@ struct HarvestStopGate {
       stillTicks = 0;
       stillSince = 0;
     }
-    const bool held = stillTicks >= kStillTicks && stillSince &&
-                      now >= stillSince && now - stillSince >= kStillMs;
+    const bool held = stillSince && now >= stillSince &&
+                      now - stillSince >= kStillMs &&
+                      (stillTicks >= kStillTicks || now - stillSince >= kStillMs);
     return held || timedOut;
   }
 

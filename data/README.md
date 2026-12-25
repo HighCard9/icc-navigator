@@ -49,6 +49,7 @@ vmaps.
 ## World and zone map artwork
 
 Run `ExtractWowMaps.exe` on a WoW 3.3.5a `Data` folder to write
-`data/worldmaps/worldmaps.json` and the stitched continent/zone PNGs. Navigator
+`data/worldmaps/worldmaps.json` and the fully explored continent/zone PNGs
+(base tiles plus `WorldMapOverlay.dbc` overlays). Navigator
 loads that folder relative to the executable, the same way it finds `data/world/`.
 See `worldmaps/README.md`.

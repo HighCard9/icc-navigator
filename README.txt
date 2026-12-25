@@ -1,3 +1,8 @@
+ICC NAVIGATOR 0.13.0 EXPERIMENTAL -- EXPLORED WORLD MAP OVERLAYS
+Re-run ExtractWowMaps.exe on your 3.3.5a client so data\worldmaps PNGs include
+WorldMapOverlay.dbc terrain, roads, and towns. The GUI still loads the same
+worldmaps.json and map<id>_<Zone>.png paths.
+
 ICC NAVIGATOR 0.13.0 EXPERIMENTAL -- OUTDOOR MOTION CONTROLLER
 Click-to-move and gathering share one outdoor controller. Gathering routes
 the whole closed patrol loop through Detour, then walks that cached path.

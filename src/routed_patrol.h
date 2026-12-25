@@ -147,12 +147,22 @@ inline RoutedPatrolLoop planRoutedPatrol(Navigation &nav,
 }
 
 inline std::vector<Position> sliceLoopForward(const PatrolLoop &loop,
-                                              Position player) {
+                                              Position player,
+                                              float sProg = -1.f) {
   std::vector<Position> out;
   if (!loop.closed())
     return out;
-  auto proj = loop.project(player);
-  const float s0 = proj.valid ? proj.s : 0.f;
+  LoopProjection proj;
+  if (sProg >= 0.f)
+    proj = loop.projectForward(player, sProg, 40.f);
+  if (!proj.valid)
+    proj = loop.project(player);
+  float s0 = proj.valid ? proj.s : 0.f;
+  if (sProg >= 0.f && proj.valid) {
+    const float ahead = loop.forwardDelta(sProg, s0);
+    if (ahead > loop.length() * 0.5f)
+      s0 = loop.wrap(sProg);
+  }
   out.push_back(proj.valid ? proj.point : player);
   const auto &pts = loop.points();
   const size_t n = pts.size();
@@ -171,7 +181,9 @@ inline std::vector<Position> sliceLoopForward(const PatrolLoop &loop,
 
 inline Position nearestForwardLoopPoint(const PatrolLoop &loop, Position player,
                                         float sProg, float minAhead = 8.f) {
-  auto proj = loop.project(player);
+  auto proj = loop.projectForward(player, sProg, 40.f);
+  if (!proj.valid)
+    proj = loop.project(player);
   float s = proj.valid ? proj.s : sProg;
   float ahead = loop.forwardDelta(sProg, s);
   if (ahead > loop.length() * 0.5f)

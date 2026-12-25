@@ -40,7 +40,7 @@ runtime raycast is the fence check.
 
 ## WoW world map artwork in 0.12.0
 
-Run `ExtractWowMaps.exe` against a 3.3.5a `Data` folder to stitch the client's world-map BLP tiles into `data/worldmaps/`. Navigator then draws the active continent map first and, when zoomed in or the player is inside a zone, overlays the matching zone maps using `WorldMapArea.dbc` bounds. The existing canvas still puts north (`+X`) up and west (`+Y`) right, so the artwork is mirrored to keep Stormwind, Tarren Mill, Orgrimmar, Shattrath, Dalaran, routes, and gather nodes aligned with clicks.
+Run `ExtractWowMaps.exe` against a 3.3.5a `Data` folder to stitch the client's world-map BLP tiles into `data/worldmaps/`. Each PNG composites the `WorldMapOverlay.dbc` explored terrain, roads, and towns onto the base zone art. Navigator then draws the active continent map first and, when zoomed in or the player is inside a zone, overlays the matching zone maps using `WorldMapArea.dbc` bounds. The existing canvas still puts north (`+X`) up and west (`+Y`) right, so the artwork is mirrored to keep Stormwind, Tarren Mill, Orgrimmar, Shattrath, Dalaran, routes, and gather nodes aligned with clicks.
 
 Use **WoW map: Auto (Continent + Zone)**, **Continent Only**, or **Off**, and **Show Navmesh Wireframe** to keep or hide the gray mesh. If `data/worldmaps/` is missing, the navmesh canvas stays available and a status hint is shown. Click-to-move and patrol loops still convert screen coordinates through the same world transform.
 
@@ -190,7 +190,7 @@ Required files:
 
 Keep `631.mmap` and the ICC `.mmtile` files in `data/mmaps/` for Icecrown Citadel. A generator-v15 tile in `data/mmaps` replaces the same tile from `data/world`. Other tiles still load from `data/world` when the two `.mmap` headers share origin, tile size, and maxPolys. After copying the files, start `ICCNavigator.exe`, choose the matching map, attach the character, and click the destination on the canvas.
 
-Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, herb/ore filtering, patrol-loop rejoin geometry, gather state-machine transitions, camera-projected harvest clicks, steering simulations, wall/corner driving tests, WorldMapArea.dbc parsing, world-to-screen landmark alignment, BLP2 decoding/stitching, and worldmaps.json fallback. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
+Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, herb/ore filtering, patrol-loop rejoin geometry, gather state-machine transitions, camera-projected harvest clicks, steering simulations, wall/corner driving tests, WorldMapArea.dbc and WorldMapOverlay.dbc parsing, overlay compositing, world-to-screen landmark alignment, BLP2 decoding/stitching, and worldmaps.json fallback. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
 
 ## Limits
 

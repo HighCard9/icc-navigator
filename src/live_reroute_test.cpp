@@ -192,8 +192,8 @@ int main() {
     live.reset(0, {0, 0, 0});
     assert(live.periodicDue(9000));
     assert(!live.periodicDue(8900));
-    assert(!live.replanReady(1400));
-    assert(live.replanReady(1500));
+    assert(!live.replanReady(900));
+    assert(live.replanReady(1000));
     assert(!live.shouldPeriodicReplan(9000, 1.0f, true));
     assert(live.shouldPeriodicReplan(9000, 4.5f, true));
     for (int i = 0; i < 4; ++i)

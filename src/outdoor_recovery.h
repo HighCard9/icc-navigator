@@ -33,7 +33,8 @@ struct OutdoorGroundRecovery {
 class OutdoorUnstick {
   Position samplePos_{};
   uint64_t sampleAt_ = 0, jumpUntil_ = 0, turnUntil_ = 0, maneuverUntil_ = 0;
-  uint64_t lastJumpAt_ = 0, suppressUntil_ = 0;
+  uint64_t lastJumpAt_ = 0, suppressUntil_ = 0, focusGraceUntil_ = 0;
+  uint64_t jumpStartedAt_ = 0, maneuverStartedAt_ = 0;
   float holdFacing_ = 0;
   int side_ = 1;
   int attempts_ = 0;
@@ -61,7 +62,8 @@ public:
   void reset() {
     samplePos_ = {};
     sampleAt_ = jumpUntil_ = turnUntil_ = maneuverUntil_ = 0;
-    lastJumpAt_ = suppressUntil_ = 0;
+    lastJumpAt_ = suppressUntil_ = focusGraceUntil_ = 0;
+    jumpStartedAt_ = maneuverStartedAt_ = 0;
     holdFacing_ = 0;
     side_ = 1;
     attempts_ = 0;
@@ -71,6 +73,10 @@ public:
     lastJumpReason_ = "";
   }
   void suppressJumpUntil(uint64_t now) { suppressUntil_ = now; }
+  void noteFocusChange(uint64_t now) { focusGraceUntil_ = now + 500; }
+  bool inFocusGrace(uint64_t now) const {
+    return focusGraceUntil_ && now < focusGraceUntil_;
+  }
   bool active() const { return active_ || jumping_; }
   bool jumping() const { return jumping_; }
   int lastSide() const { return side_; }
@@ -101,24 +107,38 @@ public:
   }
 
   bool step(Position pos, float facing, bool wHeld, float aimError, uint64_t now,
-            float &headingError, bool &forward) {
+            float &headingError, bool &forward, bool swimming = false) {
     finished_ = false;
     lastAimError_ = aimError;
     if (jumping_) {
       headingError = 0;
       forward = true;
-      if (now >= jumpUntil_) {
+      const bool jumpDone = now >= jumpUntil_ ||
+                            (jumpStartedAt_ && now >= jumpStartedAt_ + 800);
+      if (jumpDone) {
         jumping_ = false;
+        const float jumped = RouteFollower::horizontal(pos, samplePos_);
         sampleAt_ = now;
         samplePos_ = pos;
         haveSample_ = true;
+        // Jump did not free the character. Sidestep immediately rather than
+        // sitting in the jump gate.
+        if (jumped < kStuckYards && !swimming) {
+          beginSidestep(facing, now);
+          headingError = RouteFollower::angle(holdFacing_ - facing);
+          forward = false;
+          return true;
+        }
         return false;
       }
       return true;
     }
     if (active_) {
       headingError = RouteFollower::angle(holdFacing_ - facing);
-      if (now >= maneuverUntil_) {
+      const bool maneuverDone =
+          now >= maneuverUntil_ ||
+          (maneuverStartedAt_ && now >= maneuverStartedAt_ + 2000);
+      if (maneuverDone) {
         active_ = false;
         finished_ = true;
         sampleAt_ = now;
@@ -129,6 +149,13 @@ public:
       }
       forward = now >= turnUntil_ || std::abs(headingError) < 0.18f;
       return true;
+    }
+    if (inFocusGrace(now)) {
+      haveSample_ = false;
+      sampleAt_ = now;
+      samplePos_ = pos;
+      lastStallMs_ = 0;
+      return false;
     }
     if (!wHeld || std::abs(aimError) > kAimAlign) {
       haveSample_ = false;
@@ -144,8 +171,10 @@ public:
     }
     const float disp = RouteFollower::horizontal(pos, samplePos_);
     lastStallDisp_ = disp;
-    lastStallMs_ = float(now - sampleAt_);
-    if (disp >= kStuckYards) {
+    lastStallMs_ = now >= sampleAt_ ? float(now - sampleAt_) : 0;
+    const float stuckYards = swimming ? 0.35f : kStuckYards;
+    const uint64_t stuckMs = swimming ? 1600 : kStuckMs;
+    if (disp >= stuckYards) {
       if (attempts_ > 0 && disp >= 2.0f) {
         attempts_ = 0;
         jumpedThisStall_ = false;
@@ -154,21 +183,22 @@ public:
       samplePos_ = pos;
       return false;
     }
-    if (now - sampleAt_ < kStuckMs)
+    if (now < sampleAt_ || now - sampleAt_ < stuckMs)
       return false;
     const bool cooled =
         lastJumpAt_ == 0 || now >= lastJumpAt_ + kJumpCooldownMs;
     const bool allowed = now >= suppressUntil_;
-    if (!jumpedThisStall_ && (!cooled || !allowed))
+    if (!jumpedThisStall_ && (!cooled || !allowed) && !swimming)
       return false;
     sampleAt_ = now;
     samplePos_ = pos;
     haveSample_ = true;
-    if (!jumpedThisStall_ && cooled && allowed) {
+    if (!swimming && !jumpedThisStall_ && cooled && allowed) {
       ++attempts_;
       jumpedThisStall_ = true;
       jumping_ = true;
       jumpPulse_ = true;
+      jumpStartedAt_ = now;
       jumpUntil_ = now + kJumpMs;
       lastJumpAt_ = now;
       lastJumpReason_ = "W held, aligned, <0.5 yd for >=0.9 s";
@@ -193,5 +223,6 @@ private:
     holdFacing_ = RouteFollower::angle(facing + float(side_) * turn);
     turnUntil_ = now + kTurnMs;
     maneuverUntil_ = now + kTurnMs + kWalkMs;
+    maneuverStartedAt_ = now;
   }
 };

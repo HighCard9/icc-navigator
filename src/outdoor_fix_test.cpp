@@ -82,6 +82,87 @@ void writeRamp(const std::filesystem::path &dir, int mapId) {
   dtFree(data);
 }
 
+void writeWaterCrossing(const std::filesystem::path &dir, int mapId) {
+  std::filesystem::create_directories(dir);
+  std::vector<unsigned short> verts, polys, flags;
+  std::vector<unsigned char> areas;
+  std::map<std::pair<int, int>, int> cells;
+  for (int z = 0; z < 10; ++z)
+    for (int x = 0; x < 10; ++x)
+      cells[{x, z}] = int(cells.size());
+  for (int z = 0; z <= 10; ++z)
+    for (int x = 0; x <= 10; ++x) {
+      verts.push_back(static_cast<unsigned short>(x * 2));
+      verts.push_back(0);
+      verts.push_back(static_cast<unsigned short>(z * 2));
+    }
+  polys.resize(cells.size() * 8, 0xffff);
+  flags.resize(cells.size(), 1);
+  areas.resize(cells.size(), 11);
+  for (const auto &entry : cells) {
+    int x = entry.first.first, z = entry.first.second, id = entry.second;
+    unsigned short v[] = {static_cast<unsigned short>(z * 11 + x),
+                          static_cast<unsigned short>((z + 1) * 11 + x),
+                          static_cast<unsigned short>((z + 1) * 11 + x + 1),
+                          static_cast<unsigned short>(z * 11 + x + 1)};
+    std::pair<int, int> neighbors[] = {
+        {x - 1, z}, {x, z + 1}, {x + 1, z}, {x, z - 1}};
+    for (int k = 0; k < 4; ++k) {
+      polys[id * 8 + k] = v[k];
+      if (cells.count(neighbors[k]))
+        polys[id * 8 + 4 + k] = cells.at(neighbors[k]);
+    }
+    // A water channel across the middle. Magma sits on the south edge and
+    // must stay excluded, so the south-edge route walks the ground beside it.
+    if (x >= 2 && x <= 7) {
+      flags[id] = 4;
+      areas[id] = 9;
+    } else if (z == 0 && x >= 8) {
+      flags[id] = 8;
+      areas[id] = 8;
+    }
+  }
+  dtNavMeshCreateParams p{};
+  p.verts = verts.data();
+  p.vertCount = int(verts.size() / 3);
+  p.polys = polys.data();
+  p.polyCount = int(cells.size());
+  p.nvp = 4;
+  p.polyFlags = flags.data();
+  p.polyAreas = areas.data();
+  p.bmin[0] = 0;
+  p.bmin[1] = 0;
+  p.bmin[2] = 0;
+  p.bmax[0] = 20;
+  p.bmax[1] = 2;
+  p.bmax[2] = 20;
+  p.cs = p.ch = 1;
+  p.walkableHeight = 2;
+  p.walkableRadius = 0;
+  p.walkableClimb = 4;
+  p.buildBvTree = true;
+  unsigned char *data = nullptr;
+  int size = 0;
+  assert(dtCreateNavMeshData(&p, &data, &size));
+  dtNavMeshParams config{};
+  config.orig[0] = 0;
+  config.orig[1] = 0;
+  config.orig[2] = 0;
+  config.tileWidth = config.tileHeight = 20;
+  config.maxTiles = 1;
+  config.maxPolys = 256;
+  char mmap[16], tile[32];
+  std::snprintf(mmap, sizeof(mmap), "%03d.mmap", mapId);
+  std::snprintf(tile, sizeof(tile), "%03d0000.mmtile", mapId);
+  std::ofstream(dir / mmap, std::ios::binary)
+      .write(reinterpret_cast<char *>(&config), sizeof(config));
+  uint32_t header[] = {0x4d4d4150, DT_NAVMESH_VERSION, 15, uint32_t(size), 0};
+  std::ofstream file(dir / tile, std::ios::binary);
+  file.write(reinterpret_cast<char *>(header), sizeof(header));
+  file.write(reinterpret_cast<char *>(data), size);
+  dtFree(data);
+}
+
 int main() {
   auto root = std::filesystem::temp_directory_path() /
               ("icc-outdoor-fix-" +
@@ -139,7 +220,31 @@ int main() {
   assert(!guard.shouldStop(true, 0.05f, false));
   assert(guard.shouldStop(true, 0.05f, false));
 
+  writeWaterCrossing(root / "001", 1);
+  Navigation waterNav;
+  assert(waterNav.load(root / "001", error, 1));
+  auto swim = waterNav.route({10.f, 2.f, 0.f}, {10.f, 18.f, 0.f});
+  if (!swim.complete)
+    std::cerr << swim.message << "\n";
+  assert(swim.complete);
+  assert(swim.waterLegs >= 1);
+  assert(swim.waterYards > 1.f);
+  Position mid{10.f, 10.f, 0.f};
+  assert(waterNav.waterAt(mid));
+  auto underwater = waterNav.route({10.f, 2.f, 0.f}, {10.f, 10.f, -6.f});
+  assert(!underwater.complete);
+  assert(underwater.goalUnderwater ||
+         underwater.message.find("underwater") != std::string::npos);
+  Position harvestHit{};
+  std::string harvestWhy;
+  assert(!waterNav.snapHarvestGoal(10.f, 10.f, -6.f, harvestHit, &harvestWhy));
+  assert(harvestWhy.find("underwater") != std::string::npos);
+  auto magma = waterNav.route({2.f, 1.f, 0.f}, {18.f, 1.f, 0.f});
+  assert(magma.complete);
+  assert(magma.waterLegs == 0);
+
   std::filesystem::remove_all(root);
   std::cout << "PASS: outdoor hill pick, slope lookahead, destination snap, "
-               "ICC tight pick, forward-guard turn/transient handling\n";
+               "ICC tight pick, water swim route, underwater reject, "
+               "forward-guard turn/transient handling\n";
 }

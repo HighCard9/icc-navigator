@@ -33,6 +33,10 @@ struct MovementTickSample {
   bool vmapJumpable = false;
   float vmapDistance = 0;
   Position vmapPoint{};
+  bool swimming = false;
+  float loopS = 0;
+  float snapDist = 0;
+  float lateralOffset = 0;
 };
 
 struct MovementEvent {
@@ -127,7 +131,7 @@ public:
       routes_.pop_front();
   }
 
-  void tick(MovementTickSample s) {
+  MovementTickSample tick(MovementTickSample s) {
     if (lastTickAt_ && s.t >= lastTickAt_)
       s.dt = s.t - lastTickAt_;
     lastTickAt_ = s.t;
@@ -153,10 +157,11 @@ public:
       if (s.t <= window.closeAt)
         window.ticks.push_back(s);
     }
-    ticks_.push_back(std::move(s));
+    ticks_.push_back(s);
     while (!ticks_.empty() && now >= ticks_.front().t &&
            now - ticks_.front().t > kWindowMs)
       ticks_.pop_front();
+    return s;
   }
 
   void writeSummary(std::ostream &f, const char *version, const char *sha,
@@ -274,7 +279,9 @@ public:
         << s.facingDelta
         << ",\"vmap_distance\":" << s.vmapDistance << ",\"vmap_point\":["
         << s.vmapPoint.x << ',' << s.vmapPoint.y << ',' << s.vmapPoint.z
-        << "]}";
+        << "],\"swimming\":" << (s.swimming ? "true" : "false")
+        << ",\"loop_s\":" << s.loopS << ",\"snap_dist\":" << s.snapDist
+        << ",\"lateral\":" << s.lateralOffset << "}";
     }
     if (!ticks_.empty())
       f << '\n' << "  ";
@@ -317,7 +324,10 @@ public:
         << ",\"tiles_loaded_corridor\":" << r.tilesLoadedAlongCorridor
         << ",\"corridor_margin\":" << r.corridorMargin << ",\"clamps\":\""
         << esc(r.clamps) << "\",\"clearance\":\"" << esc(r.clearanceTier)
-        << "\",\"message\":\"" << esc(r.message) << "\"}";
+        << "\",\"message\":\"" << esc(r.message) << "\",\"water_legs\":"
+        << r.waterLegs << ",\"water_yards\":" << r.waterYards
+        << ",\"goal_underwater\":" << (r.goalUnderwater ? "true" : "false")
+        << ",\"partial_reason\":\"" << esc(r.partialReason) << "\"}";
     }
     if (!routes_.empty())
       f << '\n' << "  ";

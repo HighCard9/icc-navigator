@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 class MpqArchive {
@@ -51,3 +52,7 @@ bool writeSyntheticMpq(const std::filesystem::path &path,
                        const std::string &internalName,
                        const std::vector<unsigned char> &bytes,
                        std::string &error);
+bool writeSyntheticMpqFiles(
+    const std::filesystem::path &path,
+    const std::vector<std::pair<std::string, std::vector<unsigned char>>> &files,
+    std::string &error);

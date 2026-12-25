@@ -127,6 +127,7 @@ bool dllHarvestCancelRetry = false;
 bool dllHarvestCastSeen = false;
 HarvestStopGate harvestStop;
 uint64_t harvestStopSampleAt = 0;
+float lastSnapDist = 0;
 std::string harvestStopDiag = "harvest stop idle";
 marrowgar::Driver dpsDriver;
 marrowgar::EscapeController dpsEscape;
@@ -325,6 +326,11 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
   }
   if (dllHarvestRetry)
     return;
+  // A successful DLL call owns the harvest until the cast starts or the
+  // retry window expires. Do not right-click while that call is still live.
+  if (bridgeReady && dllHarvestResult == HarvestOk && dllHarvestGuid == guid &&
+      dllHarvestAt && dllHarvestTries < 2 && !cancelled)
+    return;
   if (cancelled && dllHarvestTries >= 2 && now - dllHarvestAt < 600)
     return;
   const bool cancelFallback = cancelled && dllHarvestTries >= 2;
@@ -458,6 +464,10 @@ void recordMovementTick(uint64_t now, const ClientState &state,
     sample.vmapPoint = vmaps.lastHit().point;
   }
   sample.jump = lastMotionCmd.jump;
+  sample.swimming = lastMotionCmd.swimming;
+  sample.loopS = gatherMode ? gather.progress() : 0;
+  sample.snapDist = lastSnapDist;
+  sample.lateralOffset = lastMotionCmd.lateralOffset;
   sample.rightClick = rightClick;
   if (backgroundWasd) {
     sample.w = wasdInput.wHeld();
@@ -466,7 +476,7 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   } else {
     sample.w = lastMotionCmd.forward;
   }
-  moveDiag.tick(sample);
+  sample = moveDiag.tick(sample);
   std::ostringstream line;
   line << "dt=" << sample.dt << " state=" << sample.state << " xyz="
        << sample.pos.x << "," << sample.pos.y << "," << sample.pos.z
@@ -475,7 +485,9 @@ void recordMovementTick(uint64_t now, const ClientState &state,
        << " A=" << sample.a << " D=" << sample.d
        << " gate=" << sample.forwardGate << " turn=" << sample.turnMethod
        << " dface=" << sample.facingDelta
-       << " stall=" << sample.stallMs << "/" << sample.stallDisp;
+       << " stall=" << sample.stallMs << "/" << sample.stallDisp
+       << " swim=" << (sample.swimming ? 1 : 0) << " speed=" << sample.speed
+       << " loop_s=" << sample.loopS << " snap=" << sample.snapDist;
   navigatorLog().write("tick", line.str());
 }
 HWND child(const wchar_t *type, const wchar_t *text, int id, DWORD style = 0) {
@@ -848,13 +860,21 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   if (!liveReroute.replanReady(now) && motion.active())
     return true;
   refreshWasdHeartbeat();
-  Position from = client.state.position;
+  Position real = client.state.position;
+  Position from = real;
+  float snapDist = 0.f;
+  lastSnapDist = 0.f;
   nav.prepare(from, 900.f);
   nav.prepare(dest, 900.f);
-  if (outdoorLiveReroute() && !nav.onGround(from)) {
+  if (outdoorLiveReroute()) {
     Position safe{};
-    if (nav.snapDestination(from.x, from.y, from.z, safe))
-      from = safe;
+    if (nav.snapDestination(from.x, from.y, from.z, safe)) {
+      snapDist = std::hypot(safe.x - real.x, safe.y - real.y);
+      lastSnapDist = snapDist;
+      const float snapZ = std::fabs(safe.z - real.z);
+      if (!nav.onGround(real) || snapDist > 1.0f || snapZ > 1.0f)
+        from = safe;
+    }
   }
   nav.prepareCorridor(from, dest);
   refreshWasdHeartbeat();
@@ -887,8 +907,19 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   }
   liveReroute.noteSuccess(client.state.position, now);
   unreachableSince = 0;
-  logMotion("replan", next.message);
-  moveDiag.event(now, "replan", next.message);
+  const bool prependSnap =
+      snapDist > 1.0f || std::fabs(from.z - real.z) > 1.0f;
+  if (prependSnap &&
+      (next.points.empty() ||
+       std::hypot(next.points.front().x - real.x,
+                  next.points.front().y - real.y) > 0.4f))
+    next.points.insert(next.points.begin(), real);
+  const std::string replanNote =
+      next.message + " snap_dist=" + std::to_string(snapDist) +
+      " lateral=" + std::to_string(motion.lastLateral()) +
+      " since_replan_ms=" + std::to_string(motion.lastReplanAge(now));
+  logMotion("replan", replanNote);
+  moveDiag.event(now, "replan", replanNote);
   route = std::move(next);
   start = client.state.position;
   if (replaceActive && motion.active())
@@ -897,6 +928,8 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
     motion.begin(route.points, client.state, now);
   motion.setOutdoor(outdoorLiveReroute());
   motion.setKeyboardTurns(backgroundWasd);
+  motion.setSnapLeg(prependSnap);
+  motion.setStartSnap(snapDist);
   forwardGuard.reset();
   return true;
 }
@@ -905,9 +938,25 @@ bool driveMotion(WowClient &client, Position dest, uint64_t now, bool &forward,
   auto cmd = motion.step(client.state, now, &nav, &vmaps);
   lastMotionCmd = cmd;
   if (cmd.replan && outdoorLiveReroute()) {
-    if (!applyLiveRoute(client, dest, now, true) && !moving)
+    if (!motion.allowReplan(now, cmd.replanReason)) {
+      cmd.replan = false;
+      if ((cmd.aim.x == 0.f && cmd.aim.y == 0.f && cmd.aim.z == 0.f) &&
+          !route.points.empty())
+        cmd.aim = route.points[std::min(motion.waypoint(), route.points.size() - 1)];
+      cmd.headingError = RouteFollower::angle(
+          std::atan2(cmd.aim.y - client.state.position.y,
+                     cmd.aim.x - client.state.position.x) -
+          client.state.facing);
+      cmd.turn = std::abs(cmd.headingError) > 0.04f
+                     ? (cmd.headingError > 0 ? 1 : -1)
+                     : 0;
+      cmd.forward = std::abs(cmd.headingError) < 1.2f;
+      cmd.forwardGate = "replan throttled; following current route";
+    } else if (!applyLiveRoute(client, dest, now, true) && !moving) {
       return false;
-    cmd = motion.step(client.state, now, &nav, &vmaps);
+    } else {
+      cmd = motion.step(client.state, now, &nav, &vmaps);
+    }
   }
   if (!cmd.stopReason.empty()) {
     if (outdoorLiveReroute() && applyLiveRoute(client, dest, now, false))
@@ -1121,18 +1170,29 @@ void gatherTick(WowClient &client, uint64_t now) {
     nav.prepare(a, 900.f);
     nav.prepare(b, 900.f);
     nav.prepareCorridor(a, b);
+    Position snapped = b;
+    std::string why;
+    if (nav.snapHarvestGoal(b.x, b.y, b.z, snapped, &why))
+      b = snapped;
+    else if (!why.empty()) {
+      RouteResult failed;
+      failed.message = why;
+      failed.goalUnderwater = why.find("underwater") != std::string::npos;
+      moveDiag.route(now, "gather-score", failed);
+      return failed;
+    }
     auto planned = nav.route(a, b);
     moveDiag.route(now, "gather-score", planned);
     return planned;
   };
   auto pickFn = [&](Position guess, Position &hit) {
+    std::string why;
+    if (nav.snapHarvestGoal(guess.x, guess.y, guess.z, hit, &why))
+      return true;
     return nav.pick(guess.x, guess.y, guess.z, hit);
   };
   if (gather.phase() == GatherPhase::Harvest) {
-    const uint64_t dt = harvestStopSampleAt && now > harvestStopSampleAt
-                            ? now - harvestStopSampleAt
-                            : 50;
-    obs.harvestStopped = harvestStop.update(client.state.position, now, dt);
+    obs.harvestStopped = harvestStop.update(client.state.position, now);
     harvestStopSampleAt = now;
     harvestStopDiag =
         std::string("stop_wait_ms ") + std::to_string(harvestStop.waitedMs) +
@@ -1180,6 +1240,13 @@ void gatherTick(WowClient &client, uint64_t now) {
     turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
   } else if (cmd.moving) {
     if (cmd.phase == GatherPhase::Patrol) {
+      if (gather.notePatrolOscillation(now, client.state.position)) {
+        gatherHasGoal = false;
+        motion.stop();
+        moveDiag.event(now, "patrol",
+                       "oscillation; skipped ahead on the loop s=" +
+                           std::to_string(int(gather.progress())));
+      }
       if (!motion.active()) {
         auto slice = gather.patrolSlice(client.state.position);
         if (slice.size() >= 2) {
@@ -1187,7 +1254,8 @@ void gatherTick(WowClient &client, uint64_t now) {
           beginPoints(slice);
           moveDiag.event(now, "patrol-slice",
                          "following routed loop, " +
-                             std::to_string(slice.size()) + " points");
+                             std::to_string(slice.size()) + " points s=" +
+                             std::to_string(int(gather.progress())));
         }
       } else if (motion.distanceToRoute(client.state.position) > 4.2f) {
         Position back = nearestForwardLoopPoint(
@@ -1332,6 +1400,21 @@ void gatherTick(WowClient &client, uint64_t now) {
   else
     commandSteer(forward, dx, client.state.facing, headingError, now,
                  cmd.faceNode);
+  static uint64_t lastKeyRepeatAt = 0;
+  static Position lastSpeedPos{};
+  static uint64_t lastSpeedAt = 0;
+  float liveSpeed = 0;
+  if (lastSpeedAt && now > lastSpeedAt) {
+    liveSpeed = harvestHorizontal(client.state.position, lastSpeedPos) /
+                (float(now - lastSpeedAt) / 1000.f);
+  }
+  lastSpeedPos = client.state.position;
+  lastSpeedAt = now;
+  if (postSteer() && forward && liveSpeed < 0.25f &&
+      (!lastKeyRepeatAt || now - lastKeyRepeatAt >= 200)) {
+    wasdInput.repeatHeld();
+    lastKeyRepeatAt = now;
+  }
   lastTurnMethod = turnFallback == 0 ? "mouse" : turnFallback == 1 ? "keys" : "arc";
   lastFacingDelta = facingDelta;
   const bool harvestWatch =
@@ -1801,14 +1884,20 @@ void movementTick() {
       const bool focused = ForegroundInput::foregroundIs(movementPid);
       if (!focused && !wasdLoggedUnfocused) {
         wasdLoggedUnfocused = true;
+        wasdInput.reassertHeld();
+        motion.noteFocusChange(now);
         log(L"WoW is unfocused. Background WASD and DLL harvest keep running.");
         moveDiag.event(now, "focus",
-                       "WoW unfocused; Background WASD and DLL harvest continue");
+                       "WoW unfocused; reasserted held keys; Background WASD "
+                       "and DLL harvest continue");
       } else if (focused && wasdLoggedUnfocused) {
         wasdLoggedUnfocused = false;
+        wasdInput.reassertHeld();
+        motion.noteFocusChange(now);
         log(L"WoW regained focus. Background WASD and DLL harvest continue.");
         moveDiag.event(now, "focus",
-                       "WoW focused; Background WASD and DLL harvest continue");
+                       "WoW focused; reasserted held keys; Background WASD and "
+                       "DLL harvest continue");
       }
     } else if (!unfocusedMovement()) {
       const bool focused = ForegroundInput::foregroundIs(movementPid);

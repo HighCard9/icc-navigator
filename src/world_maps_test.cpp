@@ -13,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -62,7 +64,45 @@ makeWorldMapAreaDbc(const std::vector<WorldMapAreaRecord> &rows) {
   return out;
 }
 
-static std::vector<unsigned char> makeBlpPalette(int w, int h, unsigned char seed) {
+static std::vector<unsigned char>
+makeWorldMapOverlayDbc(const std::vector<WorldMapOverlayRecord> &rows) {
+  std::string strings(1, '\0');
+  std::vector<uint32_t> offsets;
+  for (const auto &r : rows) {
+    offsets.push_back(uint32_t(strings.size()));
+    strings += r.textureName;
+    strings.push_back('\0');
+  }
+  std::vector<unsigned char> out;
+  out.insert(out.end(), {'W', 'D', 'B', 'C'});
+  writeU32(out, uint32_t(rows.size()));
+  writeU32(out, 17);
+  writeU32(out, 68);
+  writeU32(out, uint32_t(strings.size()));
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const auto &r = rows[i];
+    writeU32(out, uint32_t(r.id));
+    writeU32(out, uint32_t(r.mapAreaId));
+    for (int a = 0; a < 4; ++a)
+      writeU32(out, uint32_t(r.areaId[a]));
+    writeU32(out, uint32_t(r.mapPointX));
+    writeU32(out, uint32_t(r.mapPointY));
+    writeU32(out, offsets[i]);
+    writeU32(out, uint32_t(r.textureWidth));
+    writeU32(out, uint32_t(r.textureHeight));
+    writeU32(out, uint32_t(r.offsetX));
+    writeU32(out, uint32_t(r.offsetY));
+    writeU32(out, uint32_t(r.hitRectTop));
+    writeU32(out, uint32_t(r.hitRectLeft));
+    writeU32(out, uint32_t(r.hitRectBottom));
+    writeU32(out, uint32_t(r.hitRectRight));
+  }
+  out.insert(out.end(), strings.begin(), strings.end());
+  return out;
+}
+
+static std::vector<unsigned char> makeBlpPalette(int w, int h, unsigned char seed,
+                                                 unsigned char alpha = 200) {
   std::vector<unsigned char> blp(148 + 1024, 0);
   std::memcpy(blp.data(), "BLP2", 4);
   uint32_t type = 1, width = w, height = h;
@@ -85,7 +125,7 @@ static std::vector<unsigned char> makeBlpPalette(int w, int h, unsigned char see
   for (int i = 0; i < w * h; ++i)
     blp[mipOff + i] = (unsigned char)((i + seed) & 255);
   for (int i = 0; i < w * h; ++i)
-    blp[mipOff + w * h + i] = 200;
+    blp[mipOff + w * h + i] = alpha;
   return blp;
 }
 
@@ -283,7 +323,98 @@ int main() {
   assert(archive.readFile("DBFilesClient\\WorldMapArea.dbc", roundtrip, error));
   assert(roundtrip == payload);
 
+  WorldMapOverlayRecord goldshire;
+  goldshire.id = 12;
+  goldshire.mapAreaId = 30;
+  goldshire.areaId[0] = 87;
+  goldshire.textureName = "Goldshire";
+  goldshire.textureWidth = 300;
+  goldshire.textureHeight = 200;
+  goldshire.offsetX = 40;
+  goldshire.offsetY = 50;
+  goldshire.hitRectTop = 50;
+  goldshire.hitRectLeft = 40;
+  goldshire.hitRectBottom = 250;
+  goldshire.hitRectRight = 340;
+  auto overlayDbc = makeWorldMapOverlayDbc({goldshire});
+  std::vector<WorldMapOverlayRecord> parsedOverlays;
+  assert(parseWorldMapOverlayDbc(overlayDbc.data(), overlayDbc.size(),
+                                 parsedOverlays, error));
+  assert(parsedOverlays.size() == 1);
+  assert(parsedOverlays[0].mapAreaId == 30);
+  assert(parsedOverlays[0].textureName == "Goldshire");
+  assert(parsedOverlays[0].textureWidth == 300);
+  assert(parsedOverlays[0].textureHeight == 200);
+  assert(parsedOverlays[0].offsetX == 40 && parsedOverlays[0].offsetY == 50);
+  assert(worldMapOverlayTilesWide(300) == 2);
+  assert(worldMapOverlayTilesTall(200) == 1);
+  assert(worldMapOverlayTilePixels(300, 0, 2) == 256);
+  assert(worldMapOverlayTilePixels(300, 1, 2) == 44);
+
+  BlpImage overlayBase = stitched;
+  BlpImage overlayTile;
+  auto overlayBlp = makeBlpPalette(256, 256, 90, 255);
+  assert(decodeBlp2(overlayBlp.data(), overlayBlp.size(), overlayTile, error));
+  compositeWorldMapTile(overlayBase, overlayTile, 40, 50, 256, 200);
+  const size_t painted = (size_t(50) * overlayBase.width + 40) * 4;
+  const size_t untouched = (size_t(10) * overlayBase.width + 10) * 4;
+  assert(overlayBase.rgba[painted] != stitched.rgba[painted] ||
+         overlayBase.rgba[painted + 1] != stitched.rgba[painted + 1]);
+  assert(overlayBase.rgba[untouched] == stitched.rgba[untouched]);
+  BlpImage faded;
+  auto fadedBlp = makeBlpPalette(8, 8, 10, 0);
+  assert(decodeBlp2(fadedBlp.data(), fadedBlp.size(), faded, error));
+  BlpImage keep = stitched;
+  compositeWorldMapTile(keep, faded, 10, 10, 8, 8);
+  assert(keep.rgba[untouched] == stitched.rgba[untouched]);
+
+  WorldMapAreaRecord elwynn{30, 0, 12, "Elwynn", -7939.5830078125f,
+                            -10297.916015625f, 1535.41662597656f,
+                            -640.0f, -1, 0, 0};
+  auto areaDbc = makeWorldMapAreaDbc({elwynn});
+  std::vector<std::pair<std::string, std::vector<unsigned char>>> files;
+  files.push_back({"DBFilesClient\\WorldMapArea.dbc", areaDbc});
+  files.push_back({"DBFilesClient\\WorldMapOverlay.dbc", overlayDbc});
+  for (int i = 0; i < 12; ++i) {
+    std::string name = "Interface\\WorldMap\\Elwynn\\Elwynn" +
+                       std::to_string(i + 1) + ".blp";
+    files.push_back({name, makeBlpPalette(256, 256, 20, 255)});
+  }
+  files.push_back({"Interface\\WorldMap\\Elwynn\\Goldshire1.blp",
+                   makeBlpPalette(256, 256, 180, 255)});
+  files.push_back({"Interface\\WorldMap\\Elwynn\\Goldshire2.blp",
+                   makeBlpPalette(64, 256, 180, 255)});
+  auto extractRoot = root / "extract";
+  auto extractMpq = extractRoot / "Data" / "patch.mpq";
+  assert(writeSyntheticMpqFiles(extractMpq, files, error));
+  auto extractOut = extractRoot / "worldmaps";
+  int extracted = 0;
+  assert(extractWowWorldMaps(extractRoot, extractOut, error, &extracted));
+  assert(extracted == 1);
+  BlpImage extractedMap;
+  assert(loadWorldMapImage(extractOut / "map0_Elwynn.png", extractedMap, error));
+  assert(extractedMap.width == 1002 && extractedMap.height == 668);
+  BlpImage baseOnly;
+  BlpImage baseTiles[12];
+  for (int i = 0; i < 12; ++i) {
+    auto tile = makeBlpPalette(256, 256, 20, 255);
+    assert(decodeBlp2(tile.data(), tile.size(), baseTiles[i], error));
+  }
+  assert(stitchWorldMapTiles(baseTiles, baseOnly, error));
+  const size_t overlayPx = (size_t(50) * 1002 + 40) * 4;
+  const size_t lastColPx = (size_t(50) * 1002 + 40 + 256) * 4;
+  const size_t beyondPx = (size_t(50) * 1002 + 40 + 300) * 4;
+  const size_t basePx = (size_t(8) * 1002 + 8) * 4;
+  assert(extractedMap.rgba[overlayPx] != baseOnly.rgba[overlayPx] ||
+         extractedMap.rgba[overlayPx + 1] != baseOnly.rgba[overlayPx + 1]);
+  assert(extractedMap.rgba[lastColPx] != baseOnly.rgba[lastColPx] ||
+         extractedMap.rgba[lastColPx + 1] != baseOnly.rgba[lastColPx + 1]);
+  assert(extractedMap.rgba[beyondPx] == baseOnly.rgba[beyondPx] &&
+         extractedMap.rgba[beyondPx + 1] == baseOnly.rgba[beyondPx + 1]);
+  assert(extractedMap.rgba[basePx] == baseOnly.rgba[basePx]);
+
   fs::remove_all(root);
-  std::cout << "PASS: WorldMapArea WDBC, UV/screen landmarks, BLP2 stitch, "
-               "worldmaps.json fallback, synthetic MPQ\n";
+  std::cout << "PASS: WorldMapArea WDBC, WorldMapOverlay 12340 layout, overlay "
+               "composite, UV/screen landmarks, BLP2 stitch, worldmaps.json "
+               "fallback, synthetic MPQ\n";
 }

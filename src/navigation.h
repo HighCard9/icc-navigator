@@ -28,6 +28,10 @@ struct RouteResult {
   float corridorMargin = 0;
   std::string clamps;
   std::string clearanceTier;
+  int waterLegs = 0;
+  float waterYards = 0;
+  bool goalUnderwater = false;
+  std::string partialReason;
 };
 class VmapCollision;
 class Navigation {
@@ -50,6 +54,10 @@ public:
   bool pick(float x, float y, float z, Position &out);
   bool onGround(Position point);
   bool snapDestination(float x, float y, float z, Position &out);
+  bool snapHarvestGoal(float x, float y, float z, Position &out,
+                       std::string *why = nullptr);
+  bool waterAt(Position point) const;
+  unsigned char areaAt(Position point) const;
   static constexpr float wallMargin = 1.25f;
   static constexpr float outdoorWallMargin = 0.6f;
   float wallClearance(Position point, float radius = 3.0f) const;
@@ -96,6 +104,19 @@ private:
   };
   std::vector<BlockedPoly> blocked_;
   static constexpr unsigned short kBlockedFlag = 0x8000;
+  // TrinityCore 3.3.5 mmap areas/flags, shared by generator v5 and v15:
+  // GROUND=11/0x01, GROUND_STEEP=10/0x02, WATER=9/0x04, MAGMA_SLIME=8/0x08.
+  static constexpr unsigned char kAreaGround = 11;
+  static constexpr unsigned char kAreaSteep = 10;
+  static constexpr unsigned char kAreaWater = 9;
+  static constexpr unsigned char kAreaMagma = 8;
+  static constexpr unsigned short kFlagGround = 0x01;
+  static constexpr unsigned short kFlagSteep = 0x02;
+  static constexpr unsigned short kFlagWater = 0x04;
+  static constexpr unsigned short kFlagMagma = 0x08;
+  static constexpr float kWaterAreaCost = 2.5f;
+  static constexpr float kHarvestSnapYards = 5.0f;
+  static constexpr float kUnderwaterDepth = 2.0f;
   void applyQueryFilter(dtQueryFilter &filter) const;
   void clear();
   bool loadIndexedTile(TileIndex &tile, std::string &error);

@@ -98,6 +98,42 @@ public:
     }
     return points_.front();
   }
+  LoopProjection projectForward(Position p, float sProg,
+                               float windowYards = 40.f) const {
+    LoopProjection out;
+    out.length = length_;
+    if (!closed())
+      return out;
+    const float start = wrap(sProg);
+    const float window = std::max(4.f, windowYards);
+    float best = 1e9f;
+    for (size_t i = 0; i < points_.size(); ++i) {
+      Position a = points_[i], b = points_[(i + 1) % points_.size()];
+      float dx = b.x - a.x, dy = b.y - a.y;
+      float len2 = dx * dx + dy * dy;
+      float t = len2 > 1e-6f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) /
+                                              len2,
+                                          0.f, 1.f)
+                             : 0.f;
+      const float s = prefix_[i] + t * horiz(a, b);
+      const float ahead = forwardDelta(start, s);
+      if (ahead > window)
+        continue;
+      Position q = mix(a, b, t);
+      float d = horiz(p, q);
+      // Prefer the forward hit; a slightly farther forward point beats a
+      // closer point that sits behind the current progress.
+      if (d < best) {
+        best = d;
+        out.valid = true;
+        out.dPerp = d;
+        out.point = q;
+        out.segment = i;
+        out.s = s;
+      }
+    }
+    return out;
+  }
   LoopProjection project(Position p) const {
     LoopProjection out;
     out.length = length_;

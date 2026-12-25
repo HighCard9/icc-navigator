@@ -54,28 +54,23 @@ int main() {
   assert(unstick.jumping() && unstick.consumeJump());
   assert(forward);
   assert(unstick.step(pos, 0.2f, true, 0.05f, 1100, error, forward));
-  assert(!unstick.step(pos, 0.2f, true, 0.05f, 1400, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 0.05f, 1400, error, forward));
   assert(!unstick.jumping());
-
-  pos.x = 1.35f;
-  assert(!unstick.step(pos, 0.2f, true, 0.05f, 1500, error, forward));
-  pos.x = 1.40f;
-  assert(unstick.step(pos, 0.2f, true, 0.05f, 2400, error, forward));
   assert(unstick.active() && !unstick.jumping());
   assert(unstick.lastSide() == 1);
   assert(error > 0.8f && error < 1.1f);
   assert(!forward);
-  assert(unstick.step(pos, 0.2f, true, 0.05f, 2600, error, forward));
-  assert(unstick.step(pos, 1.1f, true, 0.05f, 2900, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 0.05f, 1600, error, forward));
+  assert(unstick.step(pos, 1.1f, true, 0.05f, 1900, error, forward));
   assert(forward);
-  assert(!unstick.step(pos, 1.1f, true, 0.05f, 3800, error, forward));
+  assert(!unstick.step(pos, 1.1f, true, 0.05f, 2800, error, forward));
   assert(unstick.consumeFinished());
   assert(!unstick.active());
 
   pos.x = 1.45f;
-  assert(!unstick.step(pos, 1.1f, true, 0.05f, 3900, error, forward));
+  assert(!unstick.step(pos, 1.1f, true, 0.05f, 3000, error, forward));
   pos.x = 1.50f;
-  assert(unstick.step(pos, 1.1f, true, 0.05f, 4800, error, forward));
+  assert(unstick.step(pos, 1.1f, true, 0.05f, 4000, error, forward));
   assert(unstick.lastSide() == -1);
   assert(error < -0.8f && error > -1.1f);
 
@@ -94,6 +89,24 @@ int main() {
   unstick.kick(6000);
   assert(!unstick.jumping());
   assert(!unstick.consumeJump());
+
+  unstick.reset();
+  unstick.noteFocusChange(1000);
+  pos = {3, 3, 0};
+  assert(!unstick.step(pos, 0.f, true, 0.02f, 1000, error, forward));
+  assert(!unstick.step(pos, 0.f, true, 0.02f, 1400, error, forward));
+  assert(!unstick.jumping());
+  assert(!unstick.step(pos, 0.f, true, 0.02f, 1600, error, forward));
+  assert(unstick.step(pos, 0.f, true, 0.02f, 2500, error, forward));
+  assert(unstick.jumping());
+
+  unstick.reset();
+  pos = {4, 4, 0};
+  assert(!unstick.step(pos, 0.f, true, 0.02f, 0, error, forward, true));
+  assert(!unstick.step(pos, 0.f, true, 0.02f, 1000, error, forward, true));
+  assert(!unstick.jumping());
+  assert(unstick.step(pos, 0.f, true, 0.02f, 1700, error, forward, true));
+  assert(!unstick.jumping() && unstick.active());
 
   {
     RouteFollower follower;

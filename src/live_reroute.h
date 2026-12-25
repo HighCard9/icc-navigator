@@ -14,7 +14,7 @@ class LiveReroute {
 
 public:
   static constexpr uint64_t kPeriodMs = 9000;
-  static constexpr uint64_t kMinReplanIntervalMs = 1500;
+  static constexpr uint64_t kMinReplanIntervalMs = 1000;
   static constexpr uint64_t kStuckWindowMs = 3500;
   static constexpr int kMaxFailures = 5;
   static constexpr int kMaxStuck = 4;

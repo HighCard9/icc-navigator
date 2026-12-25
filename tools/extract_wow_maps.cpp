@@ -26,6 +26,7 @@ int main(int argc, char **argv) {
         << "Usage: ExtractWowMaps <WoW-Data-or-root> [output-directory]\n"
         << "Example: ExtractWowMaps \"D:\\Download archive\\World of Warcraft "
            "3.3.5a\\Data\"\n"
+        << "Composites WorldMapOverlay.dbc explored terrain onto each map.\n"
         << "Writes PNGs and worldmaps.json to data/worldmaps beside this "
            "executable by default.\n";
     return 1;

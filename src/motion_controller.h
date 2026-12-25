@@ -26,6 +26,9 @@ struct MotionCommand {
   std::string forwardGate;
   std::string vmapHit;
   bool vmapJumpable = false;
+  bool swimming = false;
+  float lateralOffset = 0;
+  uint64_t replanAgeMs = 0;
   size_t waypoint = 0;
   int unstickAttempts = 0;
   float stallMs = 0;
@@ -50,6 +53,17 @@ class MotionController {
   bool haveUnstickAnchor_ = false;
   bool haveDetour_ = false;
   float detourYaw_ = 0;
+  bool swimming_ = false;
+  bool wasSwimming_ = false;
+  bool snapLeg_ = false;
+  uint64_t lastReplanAt_ = 0;
+  std::string lastReplanCause_;
+  uint64_t reasonWindowAt_ = 0;
+  int reasonCount_ = 0;
+  uint64_t offRouteSince_ = 0;
+  float startSnap_ = 0;
+  float lastLateral_ = 0;
+  bool probeBlocked_ = false;
 
   static Position mix(Position a, Position b, float t) {
     return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
@@ -163,6 +177,32 @@ class MotionController {
 
 public:
   void setOutdoor(bool outdoor) { outdoor_ = outdoor; }
+  void noteFocusChange(uint64_t now) { unstick_.noteFocusChange(now); }
+  bool swimming() const { return swimming_; }
+  void setSnapLeg(bool snap) { snapLeg_ = snap; }
+  void setStartSnap(float snap) { startSnap_ = std::max(0.f, snap); }
+  float lastLateral() const { return lastLateral_; }
+  uint64_t lastReplanAge(uint64_t now) const {
+    return lastReplanAt_ && now >= lastReplanAt_ ? now - lastReplanAt_ : 0;
+  }
+  bool allowReplan(uint64_t now, const std::string &reason) {
+    if (lastReplanAt_ && now >= lastReplanAt_ && now - lastReplanAt_ < 1000)
+      return false;
+    if (reason == lastReplanCause_ && reasonWindowAt_ && now >= reasonWindowAt_ &&
+        now - reasonWindowAt_ < 10000) {
+      if (reasonCount_ >= 3) {
+        unstick_.kick(now);
+        return false;
+      }
+      ++reasonCount_;
+    } else {
+      reasonWindowAt_ = now;
+      reasonCount_ = 1;
+    }
+    lastReplanAt_ = now;
+    lastReplanCause_ = reason;
+    return true;
+  }
   void setKeyboardTurns(bool keyboard) { keyboardTurns_ = keyboard; }
   bool active() const { return active_; }
   bool forwarding() const { return wantProgress_; }
@@ -192,6 +232,9 @@ public:
     unstick_.reset();
     haveUnstickAnchor_ = false;
     haveHeading_ = false;
+    snapLeg_ = false;
+    offRouteSince_ = 0;
+    probeBlocked_ = false;
     if (active_)
       skipBehindAlongTrack(s.position);
   }
@@ -227,6 +270,12 @@ public:
       previous_ = s.position;
       previousTime_ = now;
       progressTime_ = now;
+      if (!points_.empty()) {
+        auto prHold = project(s.position);
+        d.aim = lookahead(s.position, prHold);
+        if (d.aim.x == 0.f && d.aim.y == 0.f && d.aim.z == 0.f)
+          d.aim = points_[std::min(next_, points_.size() - 1)];
+      }
       return d;
     };
     if (!active_)
@@ -261,16 +310,33 @@ public:
       return d;
     }
 
-    const float offRoute = outdoor_ ? 4.2f : 3.0f;
-    if (pr.dist > offRoute || std::abs(s.position.z - pr.point.z) > 3.5f)
-      return recover("Character left the planned ground route. Recalculate.");
+    lastLateral_ = pr.dist;
+    d.lateralOffset = pr.dist;
+    d.replanAgeMs = lastReplanAge(now);
+    const float offRoute =
+        snapLeg_ ? 8.0f : (outdoor_ ? 3.5f + startSnap_ : 3.0f);
+    const float offZ = snapLeg_ ? 6.0f : 3.5f;
+    const bool off = pr.dist > offRoute ||
+                     std::abs(s.position.z - pr.point.z) > offZ;
+    if (off) {
+      if (!offRouteSince_)
+        offRouteSince_ = now;
+      if (now >= offRouteSince_ && now - offRouteSince_ >= 700)
+        return recover("Character left the planned ground route. Recalculate.");
+    } else {
+      offRouteSince_ = 0;
+    }
+    if (snapLeg_ && next_ > 1)
+      snapLeg_ = false;
 
     // Unstick owns the tick while a jump/sidestep is running.
     float unstickError = 0;
     bool unstickForward = false;
+    swimming_ = outdoor_ && nav && nav->waterAt(s.position);
+    d.swimming = swimming_;
     if (unstick_.active()) {
       unstick_.step(s.position, s.facing, true, 0.f, now, unstickError,
-                    unstickForward);
+                    unstickForward, swimming_);
       d.headingError = unstickError;
       d.forward = unstickForward;
       d.turn = std::abs(d.headingError) > 0.04f
@@ -319,19 +385,22 @@ public:
                             : "heading error withheld W";
     else
       d.forwardGate = "aligned; W allowed";
+    if (snapLeg_ && error < 1.2f) {
+      d.forward = true;
+      d.forwardGate = "off-mesh snap leg; forward relaxed";
+    }
 
     bool blocked = false;
-    if (nav && d.forward) {
+    if (nav && d.forward && !swimming_ && !snapLeg_) {
       Position ahead{s.position.x + 1.15f * std::cos(s.facing),
                      s.position.y + 1.15f * std::sin(s.facing), s.position.z};
       Position grounded;
       if (nav->pick(ahead.x, ahead.y, s.position.z, grounded))
         ahead.z = grounded.z;
       blocked = !nav->walkableSegment(s.position, ahead);
-      if (blocked) {
-        d.forward = false;
-        d.forwardGate = "mesh probe blocked W";
-      }
+      probeBlocked_ = blocked;
+      if (blocked)
+        d.forwardGate = "mesh probe advisory";
     }
 
     bool tallVmap = false;
@@ -388,16 +457,20 @@ public:
       float dummyErr = d.headingError;
       bool dummyFwd = d.forward;
       if (unstick_.step(s.position, s.facing, d.forward, d.headingError, now,
-                        dummyErr, dummyFwd)) {
+                        dummyErr, dummyFwd, swimming_)) {
         d.headingError = dummyErr;
         d.forward = dummyFwd;
         d.turn = std::abs(d.headingError) > 0.04f
                      ? (d.headingError > 0 ? 1 : -1)
                      : 0;
         d.jump = unstick_.consumeJump();
-        if (d.jump && tallVmap) {
+        if (d.jump && (tallVmap || swimming_)) {
           d.jump = false;
           d.jumpReason.clear();
+        }
+        if (swimming_) {
+          d.forwardGate = "swimming; surface heading";
+          d.jump = false;
         }
         if (d.jump)
           d.jumpReason = unstick_.lastJumpReason();
@@ -427,18 +500,32 @@ public:
       bestAlong_ = pr.s;
       progressTime_ = now;
     }
-    if (now - progressTime_ > (outdoor_ ? 2200 : 3000))
+    if (swimming_ && d.forward)
+      d.forwardGate = "swimming; surface heading";
+    if (wasSwimming_ && !swimming_)
+      unstick_.suppressJumpUntil(now + 700);
+    wasSwimming_ = swimming_;
+
+    const uint64_t progressLimit =
+        swimming_ ? 3600 : (outdoor_ ? 2200 : 3000);
+    if (now - progressTime_ > progressLimit)
       return recover(keyboardTurns_
                          ? "No forward progress. Check W/A/D bindings or an "
                            "obstacle."
                          : "No forward progress. Check W binding or an "
                            "obstacle.");
 
-    if (blocked && outdoor_ && error <= 0.22f && now - lastPlan_ > 900)
+    // Probe misses are advisory. Replan only when the character is also not
+    // advancing along the route.
+    if (blocked && outdoor_ && error <= 0.22f && now >= progressTime_ &&
+        now - progressTime_ > 700 && now - lastPlan_ > 900)
       return recover("Forward path is blocked by the ground mesh.");
 
     wantProgress_ = d.forward;
     d.waypoint = next_;
+    if ((d.aim.x == 0.f && d.aim.y == 0.f && d.aim.z == 0.f) &&
+        !points_.empty())
+      d.aim = points_[std::min(next_, points_.size() - 1)];
     return d;
   }
 };
