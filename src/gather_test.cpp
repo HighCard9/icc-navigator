@@ -433,7 +433,7 @@ int main() {
   assert(stuck.phase() == GatherPhase::GoToNode);
   uint64_t stuckNow = 10;
   for (int n = 0; n < 6; ++n) {
-    stuckNow += 26000;
+    stuckNow += 46000;
     auto stuckTick = stuck.step(obs, stuckNow, route, pick);
     assert(stuckTick.stopReason.empty());
     stuckNow += 1600;

@@ -286,6 +286,9 @@ int main() {
     const char *name = mode == Mode::Wasd ? "WASD" : "mouse";
     expect(r.arrived, std::string(name) + " completes the outdoor route");
     expect(!r.clipped, std::string(name) + " does not clip trunk cutouts");
+    expect(r.jumps == 0, std::string(name) +
+                             " does not jump on a clean route with corners (got " +
+                             std::to_string(r.jumps) + ")");
     expect(r.offRoute == 0,
            std::string(name) + " has no spurious off-route replans (got " +
                std::to_string(r.offRoute) + ")");
@@ -328,6 +331,59 @@ int main() {
     expect(r.arrived, "route still completes after repeated unstick");
     std::cout << "snags jumps=" << r.jumps << " unstickStarts=" << r.unstickStarts
               << " arrived=" << r.arrived << " stop=" << r.stop << "\n";
+  }
+
+  // Turning in place must not jump, even if the start heading is reversed.
+  {
+    auto r = simulateController(nav, start, goal, Mode::Wasd, trunks, 3.14159265f,
+                                0, 0);
+    expect(r.jumps == 0, "no jumps while turning in place (got " +
+                             std::to_string(r.jumps) + ")");
+    expect(r.arrived, "route still completes after the initial in-place turn");
+  }
+
+  // A slow-to-turn corner withholds W; that is not a jump stall.
+  {
+    MotionController motion;
+    auto s = character({26.2f, 9.4f, 0});
+    s.facing = 0.f;
+    motion.setOutdoor(true);
+    motion.setKeyboardTurns(true);
+    auto plannedCorner = nav.route({26.2f, 9.4f, 0}, {27.f, 31.f, 0});
+    expect(plannedCorner.complete, "corner route exists for slow-turn check");
+    motion.begin(plannedCorner.points, s, 0);
+    int jumps = 0;
+    for (uint64_t now = 50; now <= 1600; now += 50) {
+      auto d = motion.step(s, now, &nav);
+      if (d.jump)
+        ++jumps;
+      // Slow turn: facing barely changes, W stays withheld by heading error.
+      s.facing = RouteFollower::angle(s.facing + 0.01f);
+    }
+    expect(jumps == 0, "no jumps at a slow-to-turn corner (got " +
+                           std::to_string(jumps) + ")");
+  }
+
+  // Low obstacle: W held, aligned, position frozen -> one jump.
+  {
+    MotionController motion;
+    auto s = character({8.f, 9.f, 0});
+    s.facing = 0.f;
+    motion.setOutdoor(true);
+    motion.setKeyboardTurns(true);
+    motion.begin({{8.f, 9.f, 0}, {22.f, 9.f, 0}}, s, 0);
+    int jumps = 0;
+    bool sawForward = false;
+    for (uint64_t now = 50; now <= 2200; now += 50) {
+      auto d = motion.step(s, now, &nav);
+      if (d.forward)
+        sawForward = true;
+      if (d.jump)
+        ++jumps;
+    }
+    expect(sawForward, "blocked character was allowed to hold W");
+    expect(jumps == 1, "one jump fires when W is held and position stalls (got " +
+                           std::to_string(jumps) + ")");
   }
 
   // Wide sections keep ~1.25 yd clearance even though a ~1 yd pinch exists.

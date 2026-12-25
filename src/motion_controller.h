@@ -21,7 +21,13 @@ struct MotionCommand {
   bool replan = false;
   std::string stopReason;
   std::string replanReason;
+  std::string jumpReason;
+  std::string forwardGate;
   size_t waypoint = 0;
+  int unstickAttempts = 0;
+  float stallMs = 0;
+  float stallDisp = 0;
+  Position aim{};
 };
 
 class MotionController {
@@ -194,6 +200,7 @@ public:
     previous_ = s.position;
     lastPlan_ = now;
     active_ = !points.empty();
+    unstick_.suppressJumpUntil(now + 1000);
     if (active_)
       skipBehindAlongTrack(s.position);
   }
@@ -256,7 +263,7 @@ public:
     float unstickError = 0;
     bool unstickForward = false;
     if (unstick_.active()) {
-      unstick_.step(s.position, s.facing, true, now, unstickError,
+      unstick_.step(s.position, s.facing, true, 0.f, now, unstickError,
                     unstickForward);
       d.headingError = unstickError;
       d.forward = unstickForward;
@@ -264,6 +271,10 @@ public:
                    ? (d.headingError > 0 ? 1 : -1)
                    : 0;
       d.jump = unstick_.consumeJump();
+      d.unstickAttempts = unstick_.attempts();
+      d.stallMs = unstick_.lastStallMs();
+      d.stallDisp = unstick_.lastStallDisp();
+      d.forwardGate = "unstick maneuver";
       wantProgress_ = d.forward;
       if (unstick_.consumeFinished()) {
         d.replan = outdoor_;
@@ -273,6 +284,7 @@ public:
     }
 
     Position pursuit = lookahead(s.position, pr);
+    d.aim = pursuit;
     float rawHeading =
         std::atan2(pursuit.y - s.position.y, pursuit.x - s.position.x);
     if (haveHeading_ && keyboardTurns_ &&
@@ -293,9 +305,14 @@ public:
     d.turn = error > 0.030f ? (d.headingError > 0 ? 1 : -1) : 0;
     // Turn in place through sharp corners so a 50 ms WASD tick cannot walk
     // through the bend and then hunt left/right.
-    d.forward = error < (sharp ? 0.14f : 0.42f);
+    d.forward = error < (sharp ? 0.18f : 0.42f);
     if (error > 0.42f)
       d.forward = false;
+    if (!d.forward)
+      d.forwardGate = sharp ? "sharp corner: turn in place"
+                            : "heading error withheld W";
+    else
+      d.forwardGate = "aligned; W allowed";
 
     bool blocked = false;
     if (nav && d.forward) {
@@ -305,29 +322,39 @@ public:
       if (nav->pick(ahead.x, ahead.y, s.position.z, grounded))
         ahead.z = grounded.z;
       blocked = !nav->walkableSegment(s.position, ahead);
-      if (blocked)
+      if (blocked) {
         d.forward = false;
+        d.forwardGate = "mesh probe blocked W";
+      }
     }
 
-    // Stuck detection uses displacement, not the current W flag. A mesh-edge
-    // block that releases W must not reset the unstick timer.
-    const bool trying =
-        d.forward || blocked || error < 0.55f || unstick_.attempts() > 0;
-    if (outdoor_ && trying) {
+    // Jump/unstick only after W was actually allowed and the character is
+    // aligned. Mesh-edge or lookahead blocks alone must not hop.
+    if (outdoor_) {
       float dummyErr = d.headingError;
-      bool dummyFwd = true;
-      if (unstick_.step(s.position, s.facing, true, now, dummyErr, dummyFwd)) {
+      bool dummyFwd = d.forward;
+      if (unstick_.step(s.position, s.facing, d.forward, d.headingError, now,
+                        dummyErr, dummyFwd)) {
         d.headingError = dummyErr;
         d.forward = dummyFwd;
         d.turn = std::abs(d.headingError) > 0.04f
                      ? (d.headingError > 0 ? 1 : -1)
                      : 0;
         d.jump = unstick_.consumeJump();
+        if (d.jump)
+          d.jumpReason = unstick_.lastJumpReason();
+        d.unstickAttempts = unstick_.attempts();
+        d.stallMs = unstick_.lastStallMs();
+        d.stallDisp = unstick_.lastStallDisp();
+        d.forwardGate = d.jump ? "unstick jump" : "unstick sidestep";
         wantProgress_ = d.forward;
         haveUnstickAnchor_ = true;
         unstickAnchor_ = s.position;
         return d;
       }
+      d.unstickAttempts = unstick_.attempts();
+      d.stallMs = unstick_.lastStallMs();
+      d.stallDisp = unstick_.lastStallDisp();
     } else if (!outdoor_) {
       // Indoor keeps the original hard mesh stop via the caller.
     }

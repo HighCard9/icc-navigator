@@ -67,3 +67,5 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/outdoor_recovery_test.cpp -o .ch
 .checks/outdoor_recovery_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/outdoor_closed_loop_test.cpp vendor/Detour/Source/*.cpp -o .checks/outdoor_closed_loop_test
 .checks/outdoor_closed_loop_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/gather_loop_nav_test.cpp vendor/Detour/Source/*.cpp -o .checks/gather_loop_nav_test
+.checks/gather_loop_nav_test

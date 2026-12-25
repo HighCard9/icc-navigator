@@ -1,0 +1,269 @@
+#pragma once
+#include "navigation.h"
+#include "routed_patrol.h"
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <vector>
+
+struct MovementTickSample {
+  uint64_t t = 0;
+  uint64_t dt = 0;
+  std::string state;
+  Position pos{};
+  float facing = 0;
+  float speed = 0;
+  size_t waypoint = 0;
+  Position aim{};
+  float headingError = 0;
+  bool w = false, a = false, d = false, jump = false, rightClick = false;
+  uint64_t wHeldMs = 0;
+  std::string forwardGate;
+  int unstickAttempts = 0;
+  float stallMs = 0;
+  float stallDisp = 0;
+  int replanCount = 0;
+  std::string replanReason;
+};
+
+struct MovementEvent {
+  uint64_t t = 0;
+  std::string kind;
+  std::string reason;
+};
+
+struct RouteDiagSample {
+  uint64_t t = 0;
+  std::string kind;
+  RouteResult route;
+};
+
+class MovementDiag {
+  std::deque<MovementTickSample> ticks_;
+  std::deque<MovementEvent> events_;
+  std::deque<RouteDiagSample> routes_;
+  uint64_t lastTickAt_ = 0;
+  uint64_t wHeldSince_ = 0;
+  uint64_t wHeldTotalMs_ = 0;
+  float distanceMoved_ = 0;
+  Position lastPos_{};
+  bool havePos_ = false;
+  int replans_ = 0, unsticks_ = 0, harvests_ = 0, jumps_ = 0;
+  std::string lastStop_;
+  std::string mode_;
+  RoutedPatrolLoop loopPlan_{};
+
+  static std::string esc(const std::string &s) {
+    std::string r;
+    for (unsigned char c : s) {
+      if (c == '"' || c == '\\')
+        r += '\\';
+      if (c >= 32)
+        r += char(c);
+    }
+    return r;
+  }
+
+public:
+  static constexpr uint64_t kWindowMs = 60000;
+
+  void reset(const std::string &mode) {
+    ticks_.clear();
+    events_.clear();
+    routes_.clear();
+    lastTickAt_ = wHeldSince_ = wHeldTotalMs_ = 0;
+    distanceMoved_ = 0;
+    havePos_ = false;
+    replans_ = unsticks_ = harvests_ = jumps_ = 0;
+    lastStop_.clear();
+    mode_ = mode;
+  }
+  void setLoopPlan(const RoutedPatrolLoop &plan) { loopPlan_ = plan; }
+  const RoutedPatrolLoop &loopPlan() const { return loopPlan_; }
+  void noteStop(const std::string &reason) { lastStop_ = reason; }
+  int replans() const { return replans_; }
+  int unsticks() const { return unsticks_; }
+  int harvests() const { return harvests_; }
+  int jumps() const { return jumps_; }
+  float distanceMoved() const { return distanceMoved_; }
+  uint64_t wHeldTotalMs() const { return wHeldTotalMs_; }
+
+  void event(uint64_t t, const std::string &kind, const std::string &reason) {
+    events_.push_back({t, kind, reason});
+    while (events_.size() > 400)
+      events_.pop_front();
+    if (kind == "replan")
+      ++replans_;
+    else if (kind == "unstick")
+      ++unsticks_;
+    else if (kind == "harvest")
+      ++harvests_;
+    else if (kind == "jump")
+      ++jumps_;
+    else if (kind == "stop")
+      lastStop_ = reason;
+  }
+
+  void route(uint64_t t, const std::string &kind, const RouteResult &r) {
+    routes_.push_back({t, kind, r});
+    while (routes_.size() > 80)
+      routes_.pop_front();
+  }
+
+  void tick(MovementTickSample s) {
+    if (lastTickAt_ && s.t >= lastTickAt_)
+      s.dt = s.t - lastTickAt_;
+    lastTickAt_ = s.t;
+    if (havePos_) {
+      const float step = std::hypot(s.pos.x - lastPos_.x, s.pos.y - lastPos_.y);
+      distanceMoved_ += step;
+      if (s.dt > 0)
+        s.speed = step / (float(s.dt) / 1000.f);
+    }
+    lastPos_ = s.pos;
+    havePos_ = true;
+    if (s.w) {
+      if (!wHeldSince_)
+        wHeldSince_ = s.t;
+      s.wHeldMs = s.t - wHeldSince_;
+      wHeldTotalMs_ += s.dt;
+    } else {
+      wHeldSince_ = 0;
+      s.wHeldMs = 0;
+    }
+    const uint64_t now = s.t;
+    ticks_.push_back(std::move(s));
+    while (!ticks_.empty() && now >= ticks_.front().t &&
+           now - ticks_.front().t > kWindowMs)
+      ticks_.pop_front();
+  }
+
+  void writeSummary(std::ostream &f, const char *version, const char *sha,
+                    const std::string &mode, const std::string &stop) const {
+    const std::string stopReason = stop.empty() ? lastStop_ : stop;
+    const bool keysNoMove =
+        wHeldTotalMs_ > 1500 && distanceMoved_ < 1.0f;
+    f << "  \"summary\": {\n"
+      << "    \"version\": \"" << version << "\",\n"
+      << "    \"git_sha\": \"" << sha << "\",\n"
+      << "    \"mode\": \"" << esc(mode.empty() ? mode_ : mode) << "\",\n"
+      << "    \"stop_reason\": \"" << esc(stopReason) << "\",\n"
+      << "    \"distance_moved_yd\": " << distanceMoved_ << ",\n"
+      << "    \"w_held_ms\": " << wHeldTotalMs_ << ",\n"
+      << "    \"keys_sent_but_not_moving\": " << (keysNoMove ? "true" : "false")
+      << ",\n"
+      << "    \"replans\": " << replans_ << ",\n"
+      << "    \"unsticks\": " << unsticks_ << ",\n"
+      << "    \"harvests\": " << harvests_ << ",\n"
+      << "    \"jumps\": " << jumps_ << ",\n"
+      << "    \"loop_complete\": " << (loopPlan_.complete ? "true" : "false")
+      << ",\n"
+      << "    \"loop_drawn_yd\": " << loopPlan_.drawnLength << ",\n"
+      << "    \"loop_routed_yd\": " << loopPlan_.routedLength << ",\n"
+      << "    \"loop_tiles_loaded\": " << loopPlan_.tilesLoaded << ",\n"
+      << "    \"loop_tiles_needed\": " << loopPlan_.tilesNeeded << ",\n"
+      << "    \"loop_message\": \"" << esc(loopPlan_.message) << "\",\n"
+      << "    \"loop_legs\": [";
+    for (size_t i = 0; i < loopPlan_.legs.size(); ++i) {
+      const auto &leg = loopPlan_.legs[i];
+      if (i)
+        f << ',';
+      f << "\n      {\"from\":[" << leg.from.x << ',' << leg.from.y << ','
+        << leg.from.z << "],\"to\":[" << leg.to.x << ',' << leg.to.y << ','
+        << leg.to.z << "],\"straight\":" << leg.straight
+        << ",\"path\":" << leg.pathLength << ",\"vertices\":" << leg.vertices
+        << ",\"complete\":" << (leg.complete ? "true" : "false")
+        << ",\"partial\":" << (leg.partial ? "true" : "false")
+        << ",\"end_to_goal\":" << leg.endToGoal
+        << ",\"tiles_loaded\":" << leg.tilesLoaded
+        << ",\"tiles_needed\":" << leg.tilesNeeded << ",\"clearance\":\""
+        << esc(leg.clearanceTier) << "\",\"clamps\":\"" << esc(leg.clamps)
+        << "\",\"message\":\"" << esc(leg.message) << "\"}";
+    }
+    if (!loopPlan_.legs.empty())
+      f << '\n' << "    ";
+    f << "],\n    \"last_events\": [";
+    const size_t n = events_.size();
+    const size_t start = n > 10 ? n - 10 : 0;
+    for (size_t i = start; i < n; ++i) {
+      if (i > start)
+        f << ',';
+      f << "{\"t\":" << events_[i].t << ",\"kind\":\"" << esc(events_[i].kind)
+        << "\",\"reason\":\"" << esc(events_[i].reason) << "\"}";
+    }
+    f << "]\n  }";
+  }
+
+  void writeTicks(std::ostream &f) const {
+    f << "  \"movement_ticks\": [";
+    for (size_t i = 0; i < ticks_.size(); ++i) {
+      const auto &s = ticks_[i];
+      if (i)
+        f << ',';
+      f << "\n    {\"t\":" << s.t << ",\"dt\":" << s.dt << ",\"state\":\""
+        << esc(s.state) << "\",\"pos\":[" << s.pos.x << ',' << s.pos.y << ','
+        << s.pos.z << "],\"facing\":" << s.facing << ",\"speed\":" << s.speed
+        << ",\"waypoint\":" << s.waypoint << ",\"aim\":[" << s.aim.x << ','
+        << s.aim.y << ',' << s.aim.z << "],\"heading_error\":" << s.headingError
+        << ",\"w\":" << (s.w ? "true" : "false")
+        << ",\"a\":" << (s.a ? "true" : "false")
+        << ",\"d\":" << (s.d ? "true" : "false")
+        << ",\"jump\":" << (s.jump ? "true" : "false")
+        << ",\"right_click\":" << (s.rightClick ? "true" : "false")
+        << ",\"w_held_ms\":" << s.wHeldMs << ",\"forward_gate\":\""
+        << esc(s.forwardGate) << "\",\"unstick_attempts\":" << s.unstickAttempts
+        << ",\"stall_ms\":" << s.stallMs << ",\"stall_disp\":" << s.stallDisp
+        << ",\"replans\":" << s.replanCount << ",\"replan_reason\":\""
+        << esc(s.replanReason) << "\"}";
+    }
+    if (!ticks_.empty())
+      f << '\n' << "  ";
+    f << "]";
+  }
+
+  void writeEvents(std::ostream &f) const {
+    f << "  \"movement_events\": [";
+    for (size_t i = 0; i < events_.size(); ++i) {
+      if (i)
+        f << ',';
+      f << "\n    {\"t\":" << events_[i].t << ",\"kind\":\""
+        << esc(events_[i].kind) << "\",\"reason\":\"" << esc(events_[i].reason)
+        << "\"}";
+    }
+    if (!events_.empty())
+      f << '\n' << "  ";
+    f << "]";
+  }
+
+  void writeRoutes(std::ostream &f) const {
+    f << "  \"route_requests\": [";
+    for (size_t i = 0; i < routes_.size(); ++i) {
+      const auto &s = routes_[i];
+      const auto &r = s.route;
+      if (i)
+        f << ',';
+      f << "\n    {\"t\":" << s.t << ",\"kind\":\"" << esc(s.kind)
+        << "\",\"start\":[" << r.requestedStart.x << ',' << r.requestedStart.y
+        << ',' << r.requestedStart.z << "],\"goal\":[" << r.requestedGoal.x
+        << ',' << r.requestedGoal.y << ',' << r.requestedGoal.z
+        << "],\"straight\":" << r.straightDistance
+        << ",\"path\":" << r.distance << ",\"vertices\":" << r.vertexCount
+        << ",\"complete\":" << (r.complete ? "true" : "false")
+        << ",\"partial\":" << (r.partial ? "true" : "false")
+        << ",\"end\":[" << r.pathEnd.x << ',' << r.pathEnd.y << ',' << r.pathEnd.z
+        << "],\"end_to_goal\":" << r.endToGoal
+        << ",\"tiles_loaded\":" << r.tilesLoaded
+        << ",\"tiles_needed\":" << r.tilesNeeded
+        << ",\"tiles_loaded_corridor\":" << r.tilesLoadedAlongCorridor
+        << ",\"corridor_margin\":" << r.corridorMargin << ",\"clamps\":\""
+        << esc(r.clamps) << "\",\"clearance\":\"" << esc(r.clearanceTier)
+        << "\",\"message\":\"" << esc(r.message) << "\"}";
+    }
+    if (!routes_.empty())
+      f << '\n' << "  ";
+    f << "]";
+  }
+};

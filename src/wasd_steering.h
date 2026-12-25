@@ -19,7 +19,9 @@ public:
   static constexpr float kSharp = 1.04719755f; // 60 degrees
   static constexpr uint64_t kLeadMs = 90;
   static constexpr uint64_t kSettleMs = 120;
-  static constexpr float kReverseEnter = 0.52f;
+  // Below the sharp-corner W gate so a residual reverse cannot freeze with W
+  // off and A/D idle, but high enough to ignore tiny opposite corrections.
+  static constexpr float kReverseEnter = 0.16f;
   static constexpr uint64_t kHoldMs = 90;
   static constexpr uint64_t kMinPulseMs = 50;
   static constexpr uint64_t kMaxPulseMs = 80;

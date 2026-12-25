@@ -1,6 +1,9 @@
 ICC NAVIGATOR 0.13.0 EXPERIMENTAL -- OUTDOOR MOTION CONTROLLER
-Click-to-move and gathering share one outdoor controller. Wide routes keep
-wall clearance through a local pinch, and corridor tiles stay loaded.
+Click-to-move and gathering share one outdoor controller. Gathering routes
+the whole closed patrol loop through Detour, then walks that cached path.
+Jump only fires after W has been held and the character stays stuck. Export
+diagnostics writes a timestamped movement summary, and logs/ keeps a rolling
+navigator log beside the executable.
 
 ICC NAVIGATOR 0.12.1 EXPERIMENTAL -- OUTDOOR WASD RELIABILITY
 Straight outdoor walking no longer rebuilds the route every 1.2 seconds.

@@ -68,6 +68,9 @@ public:
   }
   const std::vector<Position> &points() const { return points_; }
   float length() const { return length_; }
+  float vertexS(size_t i) const {
+    return i < prefix_.size() ? prefix_[i] : 0.f;
+  }
   bool closed() const { return points_.size() >= 3 && length_ > 8.f; }
   float wrap(float s) const {
     if (length_ <= 0)

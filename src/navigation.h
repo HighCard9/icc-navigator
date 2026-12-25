@@ -11,10 +11,23 @@ struct Position {
 };
 struct RouteResult {
   bool complete = false;
+  bool partial = false;
   std::string message;
   std::vector<Position> points;
   float distance = 0;
   float startSnap = 0, endSnap = 0;
+  Position requestedStart{};
+  Position requestedGoal{};
+  Position pathEnd{};
+  float straightDistance = 0;
+  float endToGoal = 0;
+  int vertexCount = 0;
+  int tilesLoaded = 0;
+  int tilesNeeded = 0;
+  int tilesLoadedAlongCorridor = 0;
+  float corridorMargin = 0;
+  std::string clamps;
+  std::string clearanceTier;
 };
 class Navigation {
 public:
@@ -26,6 +39,10 @@ public:
             int mapId = 631);
   bool prepare(Position around, float radiusYards = 800.f);
   bool prepareCorridor(Position start, Position end, float marginYards = 800.f);
+  bool prepareBox(float minX, float maxX, float minY, float maxY);
+  void resetCorridorKeep();
+  void countTilesInBox(float minX, float maxX, float minY, float maxY,
+                       int &needed, int &loaded) const;
   RouteResult route(Position start, Position end);
   bool pick(float x, float y, float z, Position &out);
   bool onGround(Position point);

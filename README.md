@@ -7,13 +7,15 @@ Version **0.13.0 experimental** replaces the outdoor follower/reroute/unstick st
 
 Click-to-move and gather now share one 50 ms controller: bend-aware lookahead, along-track waypoint progress, WASD holds instead of sub-tick pulses, and unstick that can jump again after a later snag. Outdoor routes keep about 1.25 yards of wall clearance on wide sections and narrow only at a local pinch. Loading nearby tiles no longer evicts the rest of the active corridor.
 
+Gathering routes the entire closed patrol loop through the same Detour + clearance pipeline as click-to-move, then walks that cached navmesh polyline. Node detours and rejoins are full routes onto the routed loop, planned once per phase. Jump fires only after W has been held and the character stays aligned without moving for about 0.9 seconds. Export diagnostics writes a timestamped JSON file with a movement summary, 60 seconds of ticks, events, and per-route/loop planning details. A rolling log is kept in `logs/navigator-YYYYMMDD.log` next to the executable.
+
 ## Outdoor WASD reliability in 0.12.1
 
 - Live outdoor replans no longer fire every 1.2 seconds while the character is already on-route. Recovery still runs for off-route slips, hill/ledge Z-drops, sustained forward-guard blocks, and genuine stalls. A 1.5 second replan cooldown and a multi-second stuck window stop false `"still stuck after multiple live replans"` trips while sprinting.
 - `follower.replace` skips leading waypoints that sit behind or within about 4 yards of a moving character, so a freshly snapped Detour path cannot reverse pursuit.
 - Background WASD waits about 100 ms after releasing A/D before another pulse, uses a wider deadband, and ignores a single >90° noisy reverse frame.
 - Brushing a tree-trunk navmesh cutout outdoors no longer hard-stops immediately. Nearby walkable ground is snapped and the route is rebuilt; ICC still stops at once if the live position leaves the indoor mesh.
-- If W is held and the character moves less than 0.6 yards in about 1.2 seconds, Navigator taps jump first, then a 55° sidestep on the next snag.
+- Jump is reserved for a real stall: W held, facing within about 25° of the aim point, and less than 0.5 yards of movement for 0.9 seconds. One jump per stall, then a sidestep, with a cooldown between jumps. Turning in place, withheld W, harvest, and mesh-edge blocks alone do not hop.
 - Extra `ICCNavigator.exe` copies can still Start Move / Start Gather when F8 `RegisterHotKey` is already owned; every instance polls F8 on the movement timer.
 
 ## WoW world map artwork in 0.12.0

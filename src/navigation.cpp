@@ -225,13 +225,56 @@ bool Navigation::prepareCorridor(Position start, Position end,
     return false;
   if (!lazy_)
     return true;
-  corridorMinX_ = std::min(start.x, end.x) - marginYards;
-  corridorMaxX_ = std::max(start.x, end.x) + marginYards;
-  corridorMinY_ = std::min(start.y, end.y) - marginYards;
-  corridorMaxY_ = std::max(start.y, end.y) + marginYards;
-  haveCorridorKeep_ = true;
+  const float minX = std::min(start.x, end.x) - marginYards;
+  const float maxX = std::max(start.x, end.x) + marginYards;
+  const float minY = std::min(start.y, end.y) - marginYards;
+  const float maxY = std::max(start.y, end.y) + marginYards;
+  return prepareBox(minX, maxX, minY, maxY);
+}
+bool Navigation::prepareBox(float minX, float maxX, float minY, float maxY) {
+  if (!mesh_ || !std::isfinite(minX) || !std::isfinite(maxX) ||
+      !std::isfinite(minY) || !std::isfinite(maxY))
+    return false;
+  if (minX > maxX)
+    std::swap(minX, maxX);
+  if (minY > maxY)
+    std::swap(minY, maxY);
+  if (!lazy_)
+    return true;
+  if (haveCorridorKeep_) {
+    corridorMinX_ = std::min(corridorMinX_, minX);
+    corridorMaxX_ = std::max(corridorMaxX_, maxX);
+    corridorMinY_ = std::min(corridorMinY_, minY);
+    corridorMaxY_ = std::max(corridorMaxY_, maxY);
+  } else {
+    corridorMinX_ = minX;
+    corridorMaxX_ = maxX;
+    corridorMinY_ = minY;
+    corridorMaxY_ = maxY;
+    haveCorridorKeep_ = true;
+  }
   return loadWorldBox(corridorMinX_, corridorMaxX_, corridorMinY_,
                       corridorMaxY_);
+}
+void Navigation::resetCorridorKeep() {
+  haveCorridorKeep_ = false;
+  corridorMinX_ = corridorMaxX_ = corridorMinY_ = corridorMaxY_ = 0;
+  refreshKeepBox();
+}
+void Navigation::countTilesInBox(float minX, float maxX, float minY, float maxY,
+                                 int &needed, int &loaded) const {
+  needed = loaded = 0;
+  if (minX > maxX)
+    std::swap(minX, maxX);
+  if (minY > maxY)
+    std::swap(minY, maxY);
+  for (const auto &tile : index_) {
+    if (!overlapsWorld(tile.bmin, tile.bmax, minX, maxX, minY, maxY))
+      continue;
+    ++needed;
+    if (tile.loaded)
+      ++loaded;
+  }
 }
 bool Navigation::load(const std::filesystem::path &dir, std::string &error,
                       int mapId) {
@@ -312,12 +355,36 @@ bool Navigation::load(const std::filesystem::path &dir, std::string &error,
 }
 RouteResult Navigation::route(Position start, Position end) {
   RouteResult r;
+  r.requestedStart = start;
+  r.requestedGoal = end;
+  r.straightDistance = valid(start) && valid(end)
+                           ? std::hypot(end.x - start.x, end.y - start.y)
+                           : 0;
+  auto finishDiag = [&]() {
+    r.vertexCount = int(r.points.size());
+    r.tilesLoaded = tiles_;
+    if (!r.points.empty()) {
+      r.pathEnd = r.points.back();
+      r.endToGoal = std::hypot(r.pathEnd.x - r.requestedGoal.x,
+                               r.pathEnd.y - r.requestedGoal.y);
+    }
+    const float minX = std::min(r.requestedStart.x, r.requestedGoal.x);
+    const float maxX = std::max(r.requestedStart.x, r.requestedGoal.x);
+    const float minY = std::min(r.requestedStart.y, r.requestedGoal.y);
+    const float maxY = std::max(r.requestedStart.y, r.requestedGoal.y);
+    int needed = 0, loaded = 0;
+    countTilesInBox(minX, maxX, minY, maxY, needed, loaded);
+    r.tilesNeeded = needed;
+    r.tilesLoadedAlongCorridor = loaded;
+  };
   if (!query_) {
     r.message = "Navigation data is not loaded.";
+    finishDiag();
     return r;
   }
   if (!valid(start) || !valid(end)) {
     r.message = "Coordinates must be finite world coordinates.";
+    finishDiag();
     return r;
   }
   if (lazy_ || outdoor()) {
@@ -326,15 +393,20 @@ RouteResult Navigation::route(Position start, Position end) {
   }
   if (outdoor()) {
     Position snappedEnd;
-    if (snapDestination(end.x, end.y, end.z, snappedEnd))
+    if (snapDestination(end.x, end.y, end.z, snappedEnd)) {
+      if (std::hypot(snappedEnd.x - end.x, snappedEnd.y - end.y) > 0.2f)
+        r.clamps = "destination snapped to walkable ground";
       end = snappedEnd;
+    }
   }
   if (lazy_) {
     float margin = 900.f;
     bool found = false;
     for (int attempt = 0; attempt < 4; ++attempt) {
+      r.corridorMargin = margin;
       if (!prepareCorridor(start, end, margin)) {
         r.message = "Could not load outdoor navigation tiles for this route.";
+        finishDiag();
         return r;
       }
       auto a = toNav(start), b = toNav(end);
@@ -350,9 +422,13 @@ RouteResult Navigation::route(Position start, Position end) {
         break;
       }
       margin *= 1.8f;
+      if (!r.clamps.empty())
+        r.clamps += "; ";
+      r.clamps += "widened corridor tile margin";
     }
     if (!found && (!prepare(start, 900.f) || !prepare(end, 900.f))) {
       r.message = "Could not load outdoor navigation tiles for this route.";
+      finishDiag();
       return r;
     }
   }
@@ -371,10 +447,12 @@ RouteResult Navigation::route(Position start, Position end) {
   auto stb = query_->findNearestPoly(b.data(), endExt, &filter, &rb, sb);
   if (dtStatusFailed(sta) || !ra) {
     r.message = "Start is outside the ground mesh on this floor.";
+    finishDiag();
     return r;
   }
   if (dtStatusFailed(stb) || !rb) {
     r.message = "Destination is outside the ground mesh on this floor.";
+    finishDiag();
     return r;
   }
   r.startSnap = distance(start, toWorld(sa));
@@ -385,6 +463,7 @@ RouteResult Navigation::route(Position start, Position end) {
   if (r.startSnap > 3.5f ||
       (outdoor() ? endHorizontal > endLimit : r.endSnap > 3.5f)) {
     r.message = "Endpoint is too far from walkable ground.";
+    finishDiag();
     return r;
   }
   const int pathCap = lazy_ ? 8192 : 4096;
@@ -392,12 +471,55 @@ RouteResult Navigation::route(Position start, Position end) {
   int count = 0;
   auto st = query_->findPath(ra, rb, sa, sb, &filter, corridor.data(), &count,
                              corridor.size());
+  auto pathPartial = [&]() {
+    return dtStatusDetail(st, DT_PARTIAL_RESULT) || count <= 0 ||
+           corridor[count - 1] != rb;
+  };
+  if (lazy_ && (dtStatusFailed(st) || pathPartial())) {
+    r.corridorMargin = std::max(r.corridorMargin, 1600.f);
+    prepareCorridor(start, end, r.corridorMargin);
+    if (!r.clamps.empty())
+      r.clamps += "; ";
+    r.clamps += "retried after widening tiles to 1600 yd";
+    sta = query_->findNearestPoly(a.data(), startExt, &filter, &ra, sa);
+    stb = query_->findNearestPoly(b.data(), endExt, &filter, &rb, sb);
+    if (!dtStatusFailed(sta) && ra && !dtStatusFailed(stb) && rb) {
+      count = 0;
+      st = query_->findPath(ra, rb, sa, sb, &filter, corridor.data(), &count,
+                            corridor.size());
+    }
+  }
+  const bool partial = !dtStatusFailed(st) && pathPartial() && count > 0;
+  r.partial = partial || dtStatusDetail(st, DT_PARTIAL_RESULT);
   if (dtStatusFailed(st) || dtStatusDetail(st, DT_OUT_OF_NODES) ||
-      dtStatusDetail(st, DT_BUFFER_TOO_SMALL) ||
-      dtStatusDetail(st, DT_PARTIAL_RESULT) || count <= 0 ||
-      corridor[count - 1] != rb) {
+      dtStatusDetail(st, DT_BUFFER_TOO_SMALL) || count <= 0 ||
+      (!outdoor() && (r.partial || corridor[count - 1] != rb))) {
     r.message = "No complete ground route. A teleport, elevator, off-mesh link "
                 "or missing connection may be needed.";
+    finishDiag();
+    return r;
+  }
+  if (r.partial && corridor[count - 1] != rb) {
+    float partialEnd[3]{};
+    bool over = false;
+    if (dtStatusFailed(query_->closestPointOnPoly(corridor[count - 1], sb,
+                                                 partialEnd, &over))) {
+      r.message = "No complete ground route. A teleport, elevator, off-mesh link "
+                  "or missing connection may be needed.";
+      finishDiag();
+      return r;
+    }
+    sb[0] = partialEnd[0];
+    sb[1] = partialEnd[1];
+    sb[2] = partialEnd[2];
+    rb = corridor[count - 1];
+    if (!r.clamps.empty())
+      r.clamps += "; ";
+    r.clamps += "Detour DT_PARTIAL_RESULT; following reachable prefix";
+  } else if (r.partial) {
+    r.message = "No complete ground route. A teleport, elevator, off-mesh link "
+                "or missing connection may be needed.";
+    finishDiag();
     return r;
   }
   for (int i = 0; i < count; ++i) {
@@ -406,6 +528,7 @@ RouteResult Navigation::route(Position start, Position end) {
     if (dtStatusFailed(mesh_->getTileAndPolyByRef(corridor[i], &tile, &poly)) ||
         poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION) {
       r.message = "Route requires an unsupported off-mesh transition.";
+      finishDiag();
       return r;
     }
   }
@@ -419,6 +542,7 @@ RouteResult Navigation::route(Position start, Position end) {
   if (dtStatusFailed(st) || dtStatusDetail(st, DT_BUFFER_TOO_SMALL) || n < 1 ||
       !(flags[n - 1] & DT_STRAIGHTPATH_END)) {
     r.message = "Route waypoint buffer incomplete.";
+    finishDiag();
     return r;
   }
   for (int i = 0; i < n; ++i)
@@ -444,17 +568,27 @@ RouteResult Navigation::route(Position start, Position end) {
     r.message =
         "Cannot fit the wall-clearance route here. Choose a destination "
         "in a wider passage or away from the wall.";
+    r.clearanceTier = "failed";
+    finishDiag();
     return r;
   }
   for (size_t i = 1; i < r.points.size(); ++i)
     r.distance += distance(r.points[i - 1], r.points[i]);
-  r.complete = true;
-  if (used >= wallMargin - 0.01f)
-    r.message = "Ground route with 1.25-yard target wall clearance (tapered at "
-                "endpoints). Doors and moving obstacles are not evaluated.";
-  else
-    r.message = "Outdoor route follows the walkable centerline through a "
-                "narrow pass.";
+  r.clearanceTier = used >= wallMargin - 0.01f ? "1.25yd" : "centerline";
+  if (r.partial) {
+    r.complete = false;
+    r.message = "Partial outdoor route ended before the requested goal.";
+  } else {
+    r.complete = true;
+    if (used >= wallMargin - 0.01f)
+      r.message =
+          "Ground route with 1.25-yard target wall clearance (tapered at "
+          "endpoints). Doors and moving obstacles are not evaluated.";
+    else
+      r.message = "Outdoor route follows the walkable centerline through a "
+                  "narrow pass.";
+  }
+  finishDiag();
   return r;
 }
 

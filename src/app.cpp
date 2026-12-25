@@ -23,6 +23,9 @@
 #include "windows_world_map.h"
 #include "outdoor_recovery.h"
 #include "navigator_log.h"
+#include "routed_patrol.h"
+#include "movement_diag.h"
+#include "build_info.h"
 #include "stop_hotkey.h"
 #include <algorithm>
 #include <cmath>
@@ -89,8 +92,13 @@ LiveReroute liveReroute;
 OutdoorGroundRecovery outdoorGround;
 OutdoorUnstick outdoorUnstick;
 MotionController motion;
+MotionCommand lastMotionCmd;
 GatherController gather;
 PatrolLoop patrol;
+RoutedPatrolLoop routedPatrol;
+MovementDiag moveDiag;
+uint64_t unreachableSince = 0;
+GatherPhase lastGatherPhase = GatherPhase::Idle;
 int interactVk = 'G';
 Position gatherGoal{};
 bool gatherHasGoal = false;
@@ -335,6 +343,42 @@ void log(const std::wstring &s) {
 void logMotion(const char *event, const std::string &reason) {
   navigatorLog().write(event, reason);
 }
+void recordMovementTick(uint64_t now, const ClientState &state,
+                        const char *phase, bool rightClick) {
+  MovementTickSample sample;
+  sample.t = now;
+  sample.state = phase;
+  sample.pos = state.position;
+  sample.facing = state.facing;
+  sample.waypoint = lastMotionCmd.waypoint;
+  sample.aim = lastMotionCmd.aim;
+  sample.headingError = lastMotionCmd.headingError;
+  sample.forwardGate = lastMotionCmd.forwardGate;
+  sample.unstickAttempts = lastMotionCmd.unstickAttempts;
+  sample.stallMs = lastMotionCmd.stallMs;
+  sample.stallDisp = lastMotionCmd.stallDisp;
+  sample.replanCount = moveDiag.replans();
+  sample.replanReason = lastMotionCmd.replanReason;
+  sample.jump = lastMotionCmd.jump;
+  sample.rightClick = rightClick;
+  if (backgroundWasd) {
+    sample.w = wasdInput.wHeld();
+    sample.a = wasdInput.aHeld();
+    sample.d = wasdInput.dHeld();
+  } else {
+    sample.w = lastMotionCmd.forward;
+  }
+  moveDiag.tick(sample);
+  std::ostringstream line;
+  line << "dt=" << sample.dt << " state=" << sample.state << " xyz="
+       << sample.pos.x << "," << sample.pos.y << "," << sample.pos.z
+       << " face=" << sample.facing << " wp=" << sample.waypoint
+       << " err=" << sample.headingError << " W=" << sample.w
+       << " A=" << sample.a << " D=" << sample.d
+       << " gate=" << sample.forwardGate
+       << " stall=" << sample.stallMs << "/" << sample.stallDisp;
+  navigatorLog().write("tick", line.str());
+}
 HWND child(const wchar_t *type, const wchar_t *text, int id, DWORD style = 0) {
   HWND h = CreateWindowExW(type == std::wstring(L"EDIT") ? WS_EX_CLIENTEDGE : 0,
                            type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 1,
@@ -495,11 +539,16 @@ void stopMovement(const std::wstring &reason) {
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
   logMotion("stop", narrow(reason));
+  moveDiag.event(GetTickCount64(), "stop", narrow(reason));
+  moveDiag.noteStop(narrow(reason));
+  unreachableSince = 0;
+  lastGatherPhase = GatherPhase::Idle;
   movementControls();
 }
 void plan() {
   route = {};
   if (readCoordinates()) {
+    nav.resetCorridorKeep();
     nav.prepare(start, 900.f);
     nav.prepare(goal, 900.f);
     nav.prepareCorridor(start, goal);
@@ -509,6 +558,8 @@ void plan() {
         goal = snapped;
     }
     route = nav.route(start, goal);
+    moveDiag.route(GetTickCount64(), "plan", route);
+    navigatorLog().write("route", route.message);
     frameRoute();
     std::wostringstream s;
     s << widen(route.message);
@@ -663,6 +714,9 @@ WowClient *movementClient() {
       return c.get();
   return nullptr;
 }
+bool routeUsable(const RouteResult &r) {
+  return r.complete || (r.partial && r.points.size() >= 2);
+}
 bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
                     bool replaceActive) {
   if (!liveReroute.replanReady(now) && motion.active())
@@ -679,38 +733,36 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   nav.prepareCorridor(from, dest);
   refreshWasdHeartbeat();
   auto next = nav.route(from, dest);
-  refreshWasdHeartbeat();
-  if (!next.complete) {
-    logMotion("replan-fail", next.message);
-    if (!liveReroute.noteFailure()) {
-      if (gatherMode) {
-        liveReroute.reset(now, client.state.position);
-        gather.abandonAndAdvance(
-            now, "Unreachable gather goal; advancing the patrol loop.");
-        gatherHasGoal = false;
-        motion.stop();
-        outdoorUnstick.kick(now);
-        return false;
-      }
-      stopMovement(L"Stopped: repeated live replans found no route from the "
-                   L"current position.");
-    }
-    return false;
+  if (!routeUsable(next) && outdoorLiveReroute()) {
+    nav.prepareCorridor(from, dest, 1600.f);
+    next = nav.route(from, dest);
   }
-  if (!liveReroute.noteSuccess(client.state.position, now)) {
+  refreshWasdHeartbeat();
+  moveDiag.route(now, "replan", next);
+  if (!routeUsable(next)) {
+    logMotion("replan-fail", next.message);
+    moveDiag.event(now, "replan", std::string("failed: ") + next.message);
+    liveReroute.noteFailure();
+    if (!unreachableSince)
+      unreachableSince = now;
+    if (now - unreachableSince < 45000)
+      return false;
     if (gatherMode) {
       liveReroute.reset(now, client.state.position);
       gather.abandonAndAdvance(
-          now, "Gather replan stayed stuck; advancing the patrol loop.");
+          now, "Unreachable gather goal; advancing the patrol loop.");
       gatherHasGoal = false;
       motion.stop();
-      outdoorUnstick.kick(now);
+      unreachableSince = 0;
       return false;
     }
-    stopMovement(L"Stopped: still stuck after multiple live replans.");
+    stopMovement(L"Stopped: destination stayed unreachable for 45 seconds.");
     return false;
   }
+  liveReroute.noteSuccess(client.state.position, now);
+  unreachableSince = 0;
   logMotion("replan", next.message);
+  moveDiag.event(now, "replan", next.message);
   route = std::move(next);
   start = client.state.position;
   if (replaceActive && motion.active())
@@ -725,6 +777,7 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
 bool driveMotion(WowClient &client, Position dest, uint64_t now, bool &forward,
                  float &headingError, int &turn, std::wstring &stopReason) {
   auto cmd = motion.step(client.state, now, &nav);
+  lastMotionCmd = cmd;
   if (cmd.replan && outdoorLiveReroute()) {
     if (!applyLiveRoute(client, dest, now, true) && !moving)
       return false;
@@ -752,8 +805,19 @@ bool driveMotion(WowClient &client, Position dest, uint64_t now, bool &forward,
   forward = cmd.forward;
   headingError = cmd.headingError;
   turn = cmd.turn;
-  if (cmd.jump)
+  if (cmd.jump) {
     pulseJump();
+    std::ostringstream jump;
+    jump << (cmd.jumpReason.empty() ? "stall jump" : cmd.jumpReason)
+         << " stall_ms=" << cmd.stallMs << " disp=" << cmd.stallDisp
+         << " heading=" << cmd.headingError
+         << " attempts=" << cmd.unstickAttempts;
+    logMotion("jump", jump.str());
+    moveDiag.event(now, "jump", jump.str());
+  }
+  if (!cmd.replanReason.empty())
+    moveDiag.event(now, "replan", cmd.replanReason);
+  lastMotionCmd = cmd;
   return true;
 }
 void startMovement() {
@@ -880,7 +944,26 @@ void startGather() {
     return;
   }
   applyProfession();
-  gather.setLoop(patrol);
+  snapPatrolToMesh();
+  routedPatrol = planRoutedPatrol(nav, patrol);
+  moveDiag.reset(movementModeName());
+  moveDiag.setLoopPlan(routedPatrol);
+  moveDiag.event(GetTickCount64(), "loop-plan", routedPatrol.message);
+  navigatorLog().write("loop-plan", routedPatrol.message);
+  for (const auto &leg : routedPatrol.legs) {
+    std::ostringstream line;
+    line << "leg straight=" << leg.straight << " path=" << leg.pathLength
+         << " verts=" << leg.vertices << " partial=" << (leg.partial ? 1 : 0)
+         << " complete=" << (leg.complete ? 1 : 0)
+         << " tiles=" << leg.tilesLoaded << "/" << leg.tilesNeeded
+         << " clearance=" << leg.clearanceTier;
+    navigatorLog().write("loop-leg", line.str());
+  }
+  if (!routedPatrol.complete) {
+    stopMovement(widen("Cannot route the patrol loop: " + routedPatrol.message));
+    return;
+  }
+  gather.setLoop(routedPatrol.routed);
   interactVk = readInteractVk();
   keyboard.setInteractVk(interactVk);
   wasdInput.setInteractVk(interactVk);
@@ -907,13 +990,16 @@ void gatherTick(WowClient &client, uint64_t now) {
   if (scan)
     obs.scan = *scan;
   auto routeFn = [&](Position a, Position b) {
+    loadLoopTiles(nav, routedPatrol.complete ? routedPatrol.routed : patrol,
+                  400.f);
     nav.prepare(a, 900.f);
     nav.prepare(b, 900.f);
     nav.prepareCorridor(a, b);
-    return nav.route(a, b);
+    auto planned = nav.route(a, b);
+    moveDiag.route(now, "gather-score", planned);
+    return planned;
   };
   auto pickFn = [&](Position guess, Position &hit) {
-    nav.prepare(guess, 80.f);
     return nav.pick(guess.x, guess.y, guess.z, hit);
   };
   auto cmd = gather.step(obs, now, routeFn, pickFn);
@@ -922,9 +1008,25 @@ void gatherTick(WowClient &client, uint64_t now) {
       stopMovement(widen(cmd.stopReason));
     return;
   }
+  if (cmd.phase != lastGatherPhase) {
+    moveDiag.event(now, "state",
+                   std::string(gatherPhaseName(cmd.phase)) + " | " + cmd.status);
+    lastGatherPhase = cmd.phase;
+    gatherHasGoal = false;
+    motion.stop();
+  }
   bool forward = false;
   float headingError = 0;
   int turn = 0;
+  auto beginPoints = [&](const std::vector<Position> &points) {
+    route.points = points;
+    route.complete = points.size() >= 2;
+    motion.begin(points, client.state, now);
+    motion.setOutdoor(true);
+    motion.setKeyboardTurns(backgroundWasd);
+    liveReroute.reset(now, client.state.position);
+    gatherHasGoal = route.complete;
+  };
   if (cmd.faceNode) {
     headingError = RouteFollower::angle(
         std::atan2(cmd.face.y - client.state.position.y,
@@ -932,41 +1034,61 @@ void gatherTick(WowClient &client, uint64_t now) {
         client.state.facing);
     turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
   } else if (cmd.moving) {
-    const bool outdoor = outdoorLiveReroute();
-    if (!gatherHasGoal ||
-        RouteFollower::horizontal(gatherGoal, cmd.goal) > 2.0f) {
-      nav.prepareCorridor(client.state.position, cmd.goal);
-      route = nav.route(client.state.position, cmd.goal);
-      gatherGoal = cmd.goal;
-      gatherHasGoal = route.complete;
-      if (route.complete) {
-        motion.begin(route.points, client.state, now);
-        motion.setOutdoor(outdoor);
-        motion.setKeyboardTurns(backgroundWasd);
-        liveReroute.reset(now, client.state.position);
+    if (cmd.phase == GatherPhase::Patrol) {
+      if (!motion.active()) {
+        auto slice = gather.patrolSlice(client.state.position);
+        if (slice.size() >= 2) {
+          gatherGoal = slice.back();
+          beginPoints(slice);
+          moveDiag.event(now, "patrol-slice",
+                         "following routed loop, " +
+                             std::to_string(slice.size()) + " points");
+        }
+      } else if (motion.distanceToRoute(client.state.position) > 4.2f) {
+        Position back = nearestForwardLoopPoint(
+            gather.loop(), client.state.position, gather.progress());
+        applyLiveRoute(client, back, now, false);
       }
-    } else if (outdoor && gatherHasGoal &&
-               liveReroute.shouldPeriodicReplan(
-                   now, motion.distanceToRoute(client.state.position),
-                   motion.forwarding())) {
-      applyLiveRoute(client, cmd.goal, now, true);
-    }
-    if (gatherHasGoal) {
-      std::wstring stopReason;
-      bool arrived = false;
-      if (!driveMotion(client, cmd.goal, now, forward, headingError, turn,
-                       stopReason)) {
-        if (!moving)
-          return;
-        gatherHasGoal = false;
-        motion.stop();
-      } else if (stopReason == L"arrived") {
-        arrived = true;
-        gatherHasGoal = false;
-        motion.stop();
-        forward = false;
+      if (gatherHasGoal) {
+        std::wstring stopReason;
+        if (!driveMotion(client, gatherGoal, now, forward, headingError, turn,
+                         stopReason)) {
+          if (!moving)
+            return;
+          gatherHasGoal = false;
+          motion.stop();
+        } else if (stopReason == L"arrived") {
+          gatherHasGoal = false;
+          motion.stop();
+          forward = false;
+        }
       }
-      (void)arrived;
+    } else {
+      if (!gatherHasGoal) {
+        loadLoopTiles(nav, routedPatrol.routed, 400.f);
+        nav.prepareCorridor(client.state.position, cmd.goal);
+        route = nav.route(client.state.position, cmd.goal);
+        moveDiag.route(now, cmd.phase == GatherPhase::GoToNode ? "node-detour"
+                                                               : "rejoin",
+                       route);
+        gatherGoal = cmd.goal;
+        if (routeUsable(route))
+          beginPoints(route.points);
+      }
+      if (gatherHasGoal) {
+        std::wstring stopReason;
+        if (!driveMotion(client, cmd.goal, now, forward, headingError, turn,
+                         stopReason)) {
+          if (!moving)
+            return;
+          gatherHasGoal = false;
+          motion.stop();
+        } else if (stopReason == L"arrived") {
+          gatherHasGoal = false;
+          motion.stop();
+          forward = false;
+        }
+      }
     }
   } else {
     gatherHasGoal = false;
@@ -980,8 +1102,14 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   commandSteer(forward, dx, client.state.facing, headingError, now,
                cmd.faceNode);
-  if (cmd.interact)
+  if (cmd.interact) {
     harvestInteract(client, cmd, now);
+    moveDiag.event(now, "harvest",
+                   std::string("attempt ") + std::to_string(cmd.interactAttempt) +
+                       " " + narrow(gatherClickDiag));
+  }
+  recordMovementTick(now, client.state, gatherPhaseName(cmd.phase),
+                     cmd.interact);
   movementStatus = widen(std::string(gatherPhaseName(cmd.phase)) + " | " +
                          cmd.status) +
                    L" F8 stops.";
@@ -1362,10 +1490,15 @@ void movementTick() {
     if (dpsMode)
       dpsDriver.begin(client->state, now);
     else if (gatherMode) {
-      if (!gather.start(now, client->state.position)) {
-        stopMovement(L"Closed patrol loop is missing.");
+      if (!routedPatrol.complete)
+        routedPatrol = planRoutedPatrol(nav, patrol);
+      if (!routedPatrol.complete ||
+          !gather.start(now, client->state.position)) {
+        stopMovement(L"Closed routed patrol loop is missing.");
         return;
       }
+      gather.setLoop(routedPatrol.routed);
+      moveDiag.event(now, "state", "gather started on routed loop");
     } else {
       motion.begin(route.points, client->state, now);
       motion.setOutdoor(outdoorLiveReroute());
@@ -1439,6 +1572,9 @@ void movementTick() {
   std::wstring stopReason;
   if (!driveMotion(*client, goal, now, forward, headingError, turn,
                    stopReason)) {
+    if (moving && outdoorLiveReroute() && unreachableSince &&
+        now - unreachableSince < 45000)
+      return;
     if (moving)
       stopMovement(stopReason.empty()
                        ? L"Stopped: live replan could not recover."
@@ -1470,6 +1606,7 @@ void movementTick() {
     }
   }
   commandSteer(forward, mousePixels, client->state.facing, headingError, now);
+  recordMovementTick(now, client->state, "navigating", false);
   if (now - lastMotionLog >= 500) {
     std::wostringstream trace;
     trace << L"Move PID " << movementPid << L" XYZ " << client->state.position.x
@@ -1555,7 +1692,11 @@ void capture(bool end) {
   movementControls();
 }
 void exportReport() {
-  wchar_t file[MAX_PATH] = L"ICC_Navigator_diagnostics.json";
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  wchar_t file[MAX_PATH]{};
+  swprintf(file, MAX_PATH, L"ICC_Navigator_diag_%04d%02d%02d_%02d%02d%02d.json",
+           st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
   OPENFILENAMEW of{};
   of.lStructSize = sizeof(of);
   of.hwndOwner = mainWindow;
@@ -1572,7 +1713,11 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.11.0\",\n  \"mode\": \""
+  f << "{\n";
+  moveDiag.writeSummary(f, kNavigatorVersion, ICC_NAVIGATOR_GIT_SHA,
+                        movementModeName(), narrow(movementStatus));
+  f << ",\n  \"build\": \"ICC Navigator " << kNavigatorVersion
+    << "\",\n  \"git_sha\": \"" << ICC_NAVIGATOR_GIT_SHA << "\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundWasd ? wasdInput.diagnostics()
                                     : backgroundInput.diagnostics()))
@@ -1631,7 +1776,13 @@ void exportReport() {
     auto p = route.points[i];
     f << '[' << p.x << ',' << p.y << ',' << p.z << ']';
   }
-  f << "],\n  \"events\": [";
+  f << "],\n";
+  moveDiag.writeTicks(f);
+  f << ",\n";
+  moveDiag.writeEvents(f);
+  f << ",\n";
+  moveDiag.writeRoutes(f);
+  f << ",\n  \"events\": [";
   for (size_t i = 0; i < logLines.size(); ++i) {
     if (i)
       f << ',';
@@ -1937,6 +2088,8 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     DeleteObject(pen);
   };
   strokePath(patrol.points(), RGB(120, 220, 120), 2, patrol.closed());
+  if (routedPatrol.complete)
+    strokePath(routedPatrol.routed.points(), RGB(80, 200, 255), 2, true);
   if (route.complete)
     strokePath(route.points, CYAN, 3, false);
   auto dot = [&](Position p, COLORREF color, int size) {
@@ -2579,7 +2732,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.12.0  /  WoW 3.3.5a 12340  /  World map artwork + live reroute",
+           L"0.13.0  /  WoW 3.3.5a 12340  /  Routed gather loop + movement diagnostics",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP  /  click to set destination", MUTED,
            smallFont);
@@ -2626,6 +2779,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   if (!count || count >= 32768)
     return 1;
   appDir = fs::path(path).parent_path();
+  navigatorLog().setDirectory(appDir / L"logs");
+  navigatorLog().write("start", std::string("ICC Navigator ") + kNavigatorVersion +
+                                    " " + ICC_NAVIGATOR_GIT_SHA);
   font = CreateFontW(-D(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                      CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -2650,7 +2806,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator",       L"ICC Navigator 0.12.0 - World map artwork",
+      0, L"ICCNavigator",       L"ICC Navigator 0.13.0 - Routed gather loop",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(1080), nullptr, nullptr, instance, nullptr);
   if (!window)

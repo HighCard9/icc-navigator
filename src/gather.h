@@ -3,6 +3,7 @@
 #include "gather_nodes.h"
 #include "nearby_objects.h"
 #include "patrol_loop.h"
+#include "routed_patrol.h"
 #include <cmath>
 #include <functional>
 #include <string>
@@ -233,10 +234,15 @@ class GatherController {
       sProg_ = proj.s;
   }
   Position patrolGoal() const {
-    return loop_.pointAt(sProg_ + 18.f);
+    const float look = std::min(std::max(80.f, loop_.length() * 0.25f),
+                                std::max(24.f, loop_.length() * 0.5f));
+    return loop_.pointAt(sProg_ + look);
   }
 
 public:
+  std::vector<Position> patrolSlice(Position player) const {
+    return sliceLoopForward(loop_, player);
+  }
   void setProfession(GatherProfession profession) { profession_ = profession; }
   GatherProfession profession() const { return profession_; }
   void setLoop(PatrolLoop loop) { loop_ = std::move(loop); }
@@ -403,7 +409,7 @@ public:
       float dist = gatherHorizontal(obs.player.position, target_.position);
       if (dist <= 4.8f) {
         enter(GatherPhase::Harvest, now, "In interact range; harvesting.");
-      } else if (now - phaseAt_ > 25000) {
+      } else if (now - phaseAt_ > 45000) {
         skipNode(targetGuid_, now);
         targetGuid_ = 0;
         enter(GatherPhase::Stuck, now, "Could not reach the node.");
@@ -527,7 +533,7 @@ public:
           rejoinGoal_ = plan.point;
           rejoinS_ = plan.sRejoin;
           status_ = plan.message;
-        } else if (now - phaseAt_ > 25000) {
+        } else if (now - phaseAt_ > 45000) {
           enter(GatherPhase::Stuck, now, plan.message.c_str());
         } else {
           cmd.status = plan.message;
@@ -539,7 +545,7 @@ public:
           enter(GatherPhase::Patrol, now, "Rejoined the patrol loop.");
           cmd.moving = true;
           cmd.goal = patrolGoal();
-        } else if (now - phaseAt_ > 25000) {
+        } else if (now - phaseAt_ > 45000) {
           enter(GatherPhase::Stuck, now, "Forward rejoin timed out.");
         } else {
           cmd.moving = true;

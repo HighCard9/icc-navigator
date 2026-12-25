@@ -38,53 +38,63 @@ int main() {
   float error = 0;
   bool forward = true;
   Position pos{0, 0, 0};
-  assert(!unstick.step(pos, 0, true, 0, error, forward));
+  assert(!unstick.step(pos, 0, true, 0.f, 0, error, forward));
   pos.x = 2.0f;
-  assert(!unstick.step(pos, 0, true, 400, error, forward));
+  assert(!unstick.step(pos, 0, true, 0.f, 400, error, forward));
   pos.x = 4.0f;
-  assert(!unstick.step(pos, 0, true, 800, error, forward));
+  assert(!unstick.step(pos, 0, true, 0.f, 800, error, forward));
 
   unstick.reset();
   pos = {1, 1, 0};
-  assert(!unstick.step(pos, 0.2f, true, 0, error, forward));
+  assert(!unstick.step(pos, 0.2f, true, 0.05f, 0, error, forward));
   pos.x = 1.2f;
-  assert(!unstick.step(pos, 0.2f, true, 600, error, forward));
+  assert(!unstick.step(pos, 0.2f, true, 0.05f, 400, error, forward));
   pos.x = 1.3f;
-  assert(unstick.step(pos, 0.2f, true, 1200, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 0.05f, 900, error, forward));
   assert(unstick.jumping() && unstick.consumeJump());
   assert(forward);
-  assert(unstick.step(pos, 0.2f, true, 1400, error, forward));
-  assert(!unstick.step(pos, 0.2f, true, 1700, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 0.05f, 1100, error, forward));
+  assert(!unstick.step(pos, 0.2f, true, 0.05f, 1400, error, forward));
   assert(!unstick.jumping());
 
   pos.x = 1.35f;
-  assert(!unstick.step(pos, 0.2f, true, 1800, error, forward));
+  assert(!unstick.step(pos, 0.2f, true, 0.05f, 1500, error, forward));
   pos.x = 1.40f;
-  assert(unstick.step(pos, 0.2f, true, 3000, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 0.05f, 2400, error, forward));
   assert(unstick.active() && !unstick.jumping());
   assert(unstick.lastSide() == 1);
   assert(error > 0.8f && error < 1.1f);
   assert(!forward);
-  assert(unstick.step(pos, 0.2f, true, 3200, error, forward));
-  assert(unstick.step(pos, 1.1f, true, 3500, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 0.05f, 2600, error, forward));
+  assert(unstick.step(pos, 1.1f, true, 0.05f, 2900, error, forward));
   assert(forward);
-  assert(!unstick.step(pos, 1.1f, true, 4400, error, forward));
+  assert(!unstick.step(pos, 1.1f, true, 0.05f, 3800, error, forward));
   assert(unstick.consumeFinished());
   assert(!unstick.active());
 
   pos.x = 1.45f;
-  assert(!unstick.step(pos, 1.1f, true, 4500, error, forward));
+  assert(!unstick.step(pos, 1.1f, true, 0.05f, 3900, error, forward));
   pos.x = 1.50f;
-  assert(unstick.step(pos, 1.1f, true, 5700, error, forward));
+  assert(unstick.step(pos, 1.1f, true, 0.05f, 4800, error, forward));
   assert(unstick.lastSide() == -1);
   assert(error < -0.8f && error > -1.1f);
 
+  // Turning in place or W withheld must not jump.
+  unstick.reset();
+  pos = {2, 2, 0};
+  assert(!unstick.step(pos, 0.f, false, 0.8f, 0, error, forward));
+  assert(!unstick.step(pos, 0.f, false, 0.8f, 1200, error, forward));
+  assert(!unstick.jumping());
+  unstick.reset();
+  assert(!unstick.step(pos, 0.f, true, 0.80f, 0, error, forward));
+  assert(!unstick.step(pos, 0.f, true, 0.80f, 1200, error, forward));
+  assert(!unstick.jumping());
+
   unstick.reset();
   unstick.kick(6000);
-  assert(unstick.active() && unstick.jumping() && unstick.consumeJump());
+  assert(!unstick.jumping());
+  assert(!unstick.consumeJump());
 
-  // Outdoor lookahead aims 4.5-6 yards along the polyline instead of a tight
-  // side vertex, so heading stays smooth on dense Recast clusters.
   {
     RouteFollower follower;
     auto s = character({0.2f, 0, 0});
@@ -103,6 +113,6 @@ int main() {
     assert(std::abs(step.headingError) < 0.20f);
   }
 
-  std::cout << "PASS: F8 fallback, outdoor off-mesh grace/snap, jump-then-detour "
-               "unstick, and outdoor lookahead smoothing\n";
+  std::cout << "PASS: F8 fallback, outdoor off-mesh grace/snap, W-held stall "
+               "jump-then-detour, and outdoor lookahead smoothing\n";
 }
