@@ -543,8 +543,38 @@ int main() {
   assert(live.valid && live.gatherValid && live.castingSpellId == 2366 &&
          live.inCombat && live.mapIdValid && live.mapId == 0);
 
+  // Failed routes and skipped nodes must not jump patrol progress ahead.
+  {
+    GatherController hold;
+    hold.setLoop(loop);
+    hold.setProfession(GatherProfession::Herbalism);
+    player.position = at(0, 0);
+    player.health = 100;
+    player.inCombat = false;
+    NearbySnapshot empty;
+    empty.valid = true;
+    obs = {player, empty};
+    hold.start(0, player.position);
+    auto patrol = hold.step(obs, 10, route, pick);
+    assert(patrol.phase == GatherPhase::Patrol);
+    const float started = hold.progress();
+    hold.abandonAndAdvance(20, "Route failed; stay on the current segment.");
+    assert(std::abs(hold.progress() - started) < 0.01f);
+    player.position = at(20, 0);
+    obs.player = player;
+    hold.step(obs, 40, route, pick);
+    // Rejoin may plan forward, but recorded progress stays until arrival.
+    assert(hold.progress() + 0.01f >= started);
+    assert(loop.forwardDelta(started, hold.progress()) < 12.1f);
+    assert(!gatherRouteRetryDue(true, 0, 1000));
+    assert(gatherRouteRetryDue(false, 0, 10));
+    assert(!gatherRouteRetryDue(false, 100, 400));
+    assert(gatherRouteRetryDue(false, 100, 600));
+  }
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
-               "close-range harvest, skip expiry, and stuck recovery\n";
+               "close-range harvest, skip expiry, stuck recovery, and "
+               "non-jumping patrol progress\n";
 }

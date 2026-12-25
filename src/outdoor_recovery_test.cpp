@@ -48,36 +48,56 @@ int main() {
   pos = {1, 1, 0};
   assert(!unstick.step(pos, 0.2f, true, 0, error, forward));
   pos.x = 1.2f;
-  assert(!unstick.step(pos, 0.2f, true, 600, error, forward));
+  assert(!unstick.step(pos, 0.2f, true, 400, error, forward));
   pos.x = 1.3f;
-  assert(unstick.step(pos, 0.2f, true, 1200, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 800, error, forward));
   assert(unstick.jumping() && unstick.consumeJump());
   assert(forward);
-  assert(unstick.step(pos, 0.2f, true, 1400, error, forward));
-  assert(!unstick.step(pos, 0.2f, true, 1700, error, forward));
-  assert(!unstick.jumping());
-
-  pos.x = 1.35f;
-  assert(!unstick.step(pos, 0.2f, true, 1800, error, forward));
-  pos.x = 1.40f;
-  assert(unstick.step(pos, 0.2f, true, 3000, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 1000, error, forward));
+  // Jump did not clear the trunk: start the wide detour on the same tick.
+  assert(unstick.step(pos, 0.2f, true, 1250, error, forward));
   assert(unstick.active() && !unstick.jumping());
   assert(unstick.lastSide() == 1);
-  assert(error > 0.8f && error < 1.1f);
+  assert(error > 1.35f && error < 1.50f); // 82 degrees
   assert(!forward);
-  assert(unstick.step(pos, 0.2f, true, 3200, error, forward));
-  assert(unstick.step(pos, 1.1f, true, 3500, error, forward));
+  assert(unstick.step(pos, 0.2f, true, 1500, error, forward));
+  assert(unstick.step(pos, 1.55f, true, 1850, error, forward));
   assert(forward);
-  assert(!unstick.step(pos, 1.1f, true, 4400, error, forward));
+  assert(!unstick.step(pos, 1.55f, true, 3400, error, forward));
   assert(unstick.consumeFinished());
   assert(!unstick.active());
 
-  pos.x = 1.45f;
-  assert(!unstick.step(pos, 1.1f, true, 4500, error, forward));
-  pos.x = 1.50f;
-  assert(unstick.step(pos, 1.1f, true, 5700, error, forward));
+  pos.x = 1.35f;
+  assert(!unstick.step(pos, 1.55f, true, 3500, error, forward));
+  pos.x = 1.40f;
+  assert(unstick.step(pos, 1.55f, true, 4300, error, forward));
   assert(unstick.lastSide() == -1);
-  assert(error < -0.8f && error > -1.1f);
+  assert(error < -1.70f && error > -1.80f); // attempt 3 escalates to 100 degrees
+
+  // A jump that actually displaces the character does not start a detour.
+  unstick.reset();
+  pos = {2, 2, 0};
+  assert(!unstick.step(pos, 0, true, 0, error, forward));
+  assert(unstick.step(pos, 0, true, 800, error, forward));
+  assert(unstick.jumping());
+  pos.x = 2.7f;
+  assert(!unstick.step(pos, 0, true, 1250, error, forward));
+  assert(!unstick.active() && !unstick.jumping());
+
+  // Attempt 3+ escalates to a 100-degree / 2000 ms swing.
+  unstick.reset();
+  pos = {4, 4, 0};
+  assert(!unstick.step(pos, 0, true, 0, error, forward));
+  assert(unstick.step(pos, 0, true, 800, error, forward)); // jump
+  assert(unstick.step(pos, 0, true, 1250, error, forward)); // first 82° detour
+  assert(unstick.lastTurnRadians() > 1.40f &&
+         unstick.lastTurnRadians() < 1.46f);
+  assert(!unstick.step(pos, 1.43f, true, 3400, error, forward));
+  assert(unstick.consumeFinished());
+  assert(unstick.step(pos, 1.43f, true, 4200, error, forward));
+  assert(unstick.attempts() >= 3);
+  assert(unstick.lastTurnRadians() > 1.70f &&
+         unstick.lastTurnRadians() < 1.78f);
 
   unstick.reset();
   unstick.kick(6000);
@@ -133,7 +153,7 @@ int main() {
     assert(pursuit.x < 3.4f);
   }
 
-  std::cout << "PASS: F8 fallback, outdoor off-mesh grace/snap, jump-then-detour "
+  std::cout << "PASS: F8 fallback, outdoor off-mesh grace/snap, wide oak-trunk "
                "unstick, outdoor lookahead smoothing, and bend-shortened trunk "
                "corners\n";
 }

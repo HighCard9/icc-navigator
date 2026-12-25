@@ -105,6 +105,13 @@ inline const GatherNode *findNode(const std::vector<GatherNode> &nodes,
 
 // Approach a walkable point 3.5-4.5 yd from the node, inside the 5 yd
 // default interact range.
+inline bool gatherRouteRetryDue(bool hasGoal, uint64_t lastAttempt, uint64_t now,
+                                uint64_t throttleMs = 500) {
+  if (hasGoal)
+    return false;
+  return lastAttempt == 0 || now - lastAttempt >= throttleMs;
+}
+
 inline bool planApproachPoint(Position player, Position node, GatherPickFn pick,
                               Position &out) {
   const float ranges[] = {4.0f, 3.6f, 4.4f, 3.5f, 4.5f};
@@ -167,10 +174,6 @@ class GatherController {
     expireSkipped(now);
     return skipped_.count(guid) != 0;
   }
-  void advanceAlongLoop() {
-    if (loop_.closed())
-      sProg_ = loop_.wrap(sProg_ + 18.f);
-  }
 
   void enter(GatherPhase phase, uint64_t now, const char *status) {
     if (phase == GatherPhase::Rejoin || phase_ == GatherPhase::Rejoin) {
@@ -229,7 +232,10 @@ class GatherController {
     if (!proj.valid)
       return;
     float ahead = loop_.forwardDelta(sProg_, proj.s);
-    if (ahead < loop_.length() * 0.5f)
+    // Record only the progress the character actually walked. A failed route,
+    // node skip, or projection onto a later crossing must not jump s ahead of
+    // unvisited loop segments.
+    if (ahead > 0.02f && ahead <= 12.f)
       sProg_ = proj.s;
   }
   Position patrolGoal() const {
@@ -275,7 +281,6 @@ public:
     targetGuid_ = 0;
     taps_ = interactTries_ = 0;
     sawCast_ = sawLoot_ = waitingLoot_ = false;
-    advanceAlongLoop();
     enter(GatherPhase::Rejoin, now, status);
   }
 
@@ -556,7 +561,6 @@ public:
       if (now - phaseAt_ > 1500) {
         skipNode(targetGuid_, now);
         targetGuid_ = 0;
-        advanceAlongLoop();
         enter(GatherPhase::Rejoin, now, "Recovering from a stuck gather step.");
       }
     }

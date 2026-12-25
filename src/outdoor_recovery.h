@@ -40,14 +40,36 @@ class OutdoorUnstick {
   bool finished_ = false;
   bool jumpPulse_ = false;
   bool haveSample_ = false;
+  uint64_t activeTurnMs_ = kTurnMs;
+  uint64_t activeWalkMs_ = kWalkMs;
+  float activeTurnRadians_ = kTurnRadians;
+
+  void beginManeuver(float facing, uint64_t now, float &headingError,
+                     bool &forward) {
+    active_ = true;
+    jumping_ = false;
+    side_ = ((attempts_++ - 1) % 2 == 0) ? 1 : -1;
+    const bool escalate = attempts_ >= 3;
+    activeTurnRadians_ = escalate ? kEscalateTurnRadians : kTurnRadians;
+    activeTurnMs_ = kTurnMs;
+    activeWalkMs_ = escalate ? kEscalateWalkMs : kWalkMs;
+    holdFacing_ =
+        RouteFollower::angle(facing + float(side_) * activeTurnRadians_);
+    turnUntil_ = now + activeTurnMs_;
+    maneuverUntil_ = now + activeTurnMs_ + activeWalkMs_;
+    headingError = RouteFollower::angle(holdFacing_ - facing);
+    forward = false;
+  }
 
 public:
-  static constexpr float kStuckYards = 0.6f;
-  static constexpr uint64_t kStuckMs = 1200;
+  static constexpr float kStuckYards = 0.5f;
+  static constexpr uint64_t kStuckMs = 800;
   static constexpr uint64_t kJumpMs = 450;
-  static constexpr uint64_t kTurnMs = 400;
-  static constexpr uint64_t kWalkMs = 900;
-  static constexpr float kTurnRadians = 0.9599310886f; // 55 degrees
+  static constexpr uint64_t kTurnMs = 550;
+  static constexpr uint64_t kWalkMs = 1600;
+  static constexpr float kTurnRadians = 1.4311699866f; // 82 degrees
+  static constexpr uint64_t kEscalateWalkMs = 2000;
+  static constexpr float kEscalateTurnRadians = 1.7453292520f; // 100 degrees
 
   void reset() {
     samplePos_ = {};
@@ -56,11 +78,15 @@ public:
     side_ = 1;
     attempts_ = 0;
     active_ = jumping_ = finished_ = jumpPulse_ = haveSample_ = false;
+    activeTurnMs_ = kTurnMs;
+    activeWalkMs_ = kWalkMs;
+    activeTurnRadians_ = kTurnRadians;
   }
   bool active() const { return active_ || jumping_; }
   bool jumping() const { return jumping_; }
   int lastSide() const { return side_; }
   int attempts() const { return attempts_; }
+  float lastTurnRadians() const { return activeTurnRadians_; }
   bool consumeJump() {
     const bool pulse = jumpPulse_;
     jumpPulse_ = false;
@@ -88,10 +114,18 @@ public:
       forward = true;
       if (now >= jumpUntil_) {
         jumping_ = false;
-        sampleAt_ = now;
-        samplePos_ = pos;
-        haveSample_ = true;
-        return false;
+        const bool cleared =
+            haveSample_ &&
+            RouteFollower::horizontal(pos, samplePos_) >= kStuckYards;
+        if (cleared || !haveSample_) {
+          sampleAt_ = now;
+          samplePos_ = pos;
+          haveSample_ = true;
+          return false;
+        }
+        // Jump did not clear a solid trunk: start the wide detour now.
+        beginManeuver(facing, now, headingError, forward);
+        return true;
       }
       return true;
     }
@@ -142,13 +176,7 @@ public:
       forward = true;
       return true;
     }
-    active_ = true;
-    side_ = ((attempts_++ - 1) % 2 == 0) ? 1 : -1;
-    holdFacing_ = RouteFollower::angle(facing + float(side_) * kTurnRadians);
-    turnUntil_ = now + kTurnMs;
-    maneuverUntil_ = now + kTurnMs + kWalkMs;
-    headingError = RouteFollower::angle(holdFacing_ - facing);
-    forward = false;
+    beginManeuver(facing, now, headingError, forward);
     return true;
   }
 };

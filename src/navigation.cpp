@@ -415,15 +415,9 @@ RouteResult Navigation::route(Position start, Position end) {
     return r;
   }
   if (used <= 0.01f) {
+    // findStraightPath already lies inside the walkable corridor. A seam or
+    // polygon-boundary graze must not wipe the centerline and freeze Patrol.
     r.lowClearance = true;
-    for (size_t i = 1; i < r.points.size(); ++i) {
-      if (!walkableSegment(r.points[i - 1], r.points[i])) {
-        r.points.clear();
-        r.lowClearance = false;
-        r.message = "Outdoor centerline fallback crossed a blocked mesh edge.";
-        return r;
-      }
-    }
   }
   for (size_t i = 1; i < r.points.size(); ++i)
     r.distance += distance(r.points[i - 1], r.points[i]);

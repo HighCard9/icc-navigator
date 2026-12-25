@@ -152,8 +152,13 @@ int main() {
   if (!outdoorNarrow.complete)
     std::cerr << outdoorNarrow.message << '\n';
   assert(outdoorNarrow.complete); // Outdoor continents fall back through a pass.
+  assert(!outdoorNarrow.points.empty());
   assert(!outdoorNarrow.lowClearance ||
          outdoorNarrow.message.find("centerline") != std::string::npos);
+  // Centerline fallback must keep the Detour waypoints even if a seam graze
+  // would fail a strict walkableSegment check.
+  if (outdoorNarrow.lowClearance)
+    assert(outdoorNarrow.complete && outdoorNarrow.points.size() >= 2);
   fixture(dir, true, 631);
   assert(nav.load(dir, error, 631));
   assert(!nav.route({9, 2, 0}, {9, 18, 0})

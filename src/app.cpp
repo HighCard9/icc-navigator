@@ -92,6 +92,7 @@ PatrolLoop patrol;
 int interactVk = 'G';
 Position gatherGoal{};
 bool gatherHasGoal = false;
+uint64_t lastGatherRouteAt = 0;
 uint64_t lastGatherClickLog = 0;
 bool gatherClickProjected = false, gatherCameraValid = false;
 float gatherClickX = 0, gatherClickY = 0, gatherCameraFov = 0;
@@ -498,6 +499,7 @@ void stopMovement(const std::wstring &reason) {
   outdoorUnstick.reset();
   armed = moving = dpsMode = gatherMode = false;
   gatherHasGoal = false;
+  lastGatherRouteAt = 0;
   movementStatus = reason;
   if (!backgroundStopped)
     movementStatus = L"Native input release is still pending. Stop manually "
@@ -697,7 +699,7 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
       if (gatherMode) {
         liveReroute.reset(now, client.state.position);
         gather.abandonAndAdvance(
-            now, "Unreachable gather goal; advancing the patrol loop.");
+            now, "Unreachable gather goal; rejoining the current patrol.");
         gatherHasGoal = false;
         follower.stop();
         outdoorUnstick.kick(now);
@@ -712,7 +714,7 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
     if (gatherMode) {
       liveReroute.reset(now, client.state.position);
       gather.abandonAndAdvance(
-          now, "Gather replan stayed stuck; advancing the patrol loop.");
+          now, "Gather replan stayed stuck; rejoining the current patrol.");
       gatherHasGoal = false;
       follower.stop();
       outdoorUnstick.kick(now);
@@ -893,6 +895,7 @@ void startGather() {
   countdownUntil = GetTickCount64() + 5000;
   armed = true;
   gatherHasGoal = false;
+  lastGatherRouteAt = 0;
   movementControls();
   movementStatus = L"Gathering starts in 5 seconds. Harvest right-clicks the "
                    L"projected node; the interact key is a camera-fail "
@@ -934,8 +937,14 @@ void gatherTick(WowClient &client, uint64_t now) {
     turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
   } else if (cmd.moving) {
     const bool outdoor = outdoorLiveReroute();
-    if (!gatherHasGoal ||
-        RouteFollower::horizontal(gatherGoal, cmd.goal) > 2.0f) {
+    const bool gatherGoalMoved =
+        RouteFollower::horizontal(gatherGoal, cmd.goal) > 2.0f;
+    const bool retryFailedRoute =
+        !gatherHasGoal &&
+        (gatherGoalMoved ||
+         gatherRouteRetryDue(false, lastGatherRouteAt, now));
+    if (retryFailedRoute || (gatherHasGoal && gatherGoalMoved)) {
+      lastGatherRouteAt = now;
       nav.prepareCorridor(client.state.position, cmd.goal);
       route = nav.route(client.state.position, cmd.goal);
       gatherGoal = cmd.goal;
@@ -1004,7 +1013,7 @@ void gatherTick(WowClient &client, uint64_t now) {
         ahead = grounded;
       blocked = !nav.walkableSegment(p, ahead);
     }
-    // Keep unstick's jump / 55° detour walking. Clearing forward here every
+    // Keep unstick's jump / wide detour walking. Clearing forward here every
     // tick is what froze the character against tree trunks.
     if (blocked && !outdoorUnstickClearsForwardBlock(outdoorUnstick.active()))
       forward = false;
