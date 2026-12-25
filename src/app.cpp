@@ -4,6 +4,7 @@
 #include "map_profiles.h"
 #include "map_view.h"
 #include "movement.h"
+#include "motion_controller.h"
 #include "wasd_steering.h"
 #include "live_reroute.h"
 #include "windows_input.h"
@@ -85,6 +86,7 @@ ForwardGuard forwardGuard;
 LiveReroute liveReroute;
 OutdoorGroundRecovery outdoorGround;
 OutdoorUnstick outdoorUnstick;
+MotionController motion;
 GatherController gather;
 PatrolLoop patrol;
 int interactVk = 'G';
@@ -356,6 +358,7 @@ void stopMovement(const std::wstring &reason) {
   if (backgroundWasd)
     log(wasdInput.diagnostics());
   follower.stop();
+  motion.stop();
   gather.stop();
   forwardGuard.reset();
   outdoorGround.reset();
@@ -541,7 +544,7 @@ WowClient *movementClient() {
 }
 bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
                     bool replaceActive) {
-  if (!liveReroute.replanReady(now) && follower.active())
+  if (!liveReroute.replanReady(now) && motion.active())
     return true;
   refreshWasdHeartbeat();
   Position from = client.state.position;
@@ -568,38 +571,48 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   }
   route = std::move(next);
   start = client.state.position;
-  if (replaceActive && follower.active())
-    follower.replace(route.points, client.state, now);
+  if (replaceActive && motion.active())
+    motion.replace(route.points, client.state, now);
   else
-    follower.begin(route.points, client.state, now);
-  follower.setLiveReplan(outdoorLiveReroute());
-  follower.setKeyboardTurns(backgroundWasd);
+    motion.begin(route.points, client.state, now);
+  motion.setOutdoor(outdoorLiveReroute());
+  motion.setKeyboardTurns(backgroundWasd);
   forwardGuard.reset();
   return true;
 }
-void applyOutdoorUnstick(WowClient &client, Position dest, uint64_t now,
-                         MotionDecision &decision, bool &forward,
-                         float &headingError, int &turn) {
-  if (!outdoorLiveReroute())
-    return;
-  float unstickError = headingError;
-  bool unstickForward = forward;
-  if (outdoorUnstick.step(client.state.position, client.state.facing, forward,
-                          now, unstickError, unstickForward)) {
-    headingError = unstickError;
-    forward = unstickForward;
-    turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
-    decision.headingError = headingError;
-    decision.forward = forward;
-    decision.turn = turn;
-    if (outdoorUnstick.consumeJump())
-      pulseJump();
-    return;
+bool driveMotion(WowClient &client, Position dest, uint64_t now, bool &forward,
+                 float &headingError, int &turn, std::wstring &stopReason) {
+  auto cmd = motion.step(client.state, now, &nav);
+  if (cmd.replan && outdoorLiveReroute()) {
+    if (!applyLiveRoute(client, dest, now, true) && !moving)
+      return false;
+    cmd = motion.step(client.state, now, &nav);
   }
-  if (outdoorUnstick.consumeJump())
+  if (!cmd.stopReason.empty()) {
+    if (outdoorLiveReroute() && applyLiveRoute(client, dest, now, false))
+      cmd = motion.step(client.state, now, &nav);
+    else {
+      stopReason = widen(cmd.stopReason);
+      return false;
+    }
+  }
+  if (!cmd.stopReason.empty()) {
+    stopReason = widen(cmd.stopReason);
+    return false;
+  }
+  if (cmd.arrived) {
+    forward = false;
+    headingError = 0;
+    turn = 0;
+    stopReason = L"arrived";
+    return true;
+  }
+  forward = cmd.forward;
+  headingError = cmd.headingError;
+  turn = cmd.turn;
+  if (cmd.jump)
     pulseJump();
-  if (outdoorUnstick.consumeFinished())
-    applyLiveRoute(client, dest, now, true);
+  return true;
 }
 void startMovement() {
   int i = selectedClient();
@@ -783,70 +796,43 @@ void gatherTick(WowClient &client, uint64_t now) {
       gatherGoal = cmd.goal;
       gatherHasGoal = route.complete;
       if (route.complete) {
-        follower.begin(route.points, client.state, now);
-        follower.setLiveReplan(outdoor);
-        follower.setKeyboardTurns(backgroundWasd);
+        motion.begin(route.points, client.state, now);
+        motion.setOutdoor(outdoor);
+        motion.setKeyboardTurns(backgroundWasd);
         liveReroute.reset(now, client.state.position);
       }
     } else if (outdoor && gatherHasGoal &&
                liveReroute.shouldPeriodicReplan(
-                   now, follower.distanceToRoute(client.state.position),
-                   follower.forwarding())) {
+                   now, motion.distanceToRoute(client.state.position),
+                   motion.forwarding())) {
       applyLiveRoute(client, cmd.goal, now, true);
     }
     if (gatherHasGoal) {
-      auto decision = follower.step(client.state, now);
-      if (!decision.stopReason.empty()) {
-        if (outdoor && applyLiveRoute(client, cmd.goal, now, false)) {
-          decision = follower.step(client.state, now);
-        } else {
-          gatherHasGoal = false;
-          follower.stop();
-        }
-      } else if (decision.replan && outdoor) {
-        if (!applyLiveRoute(client, cmd.goal, now, true) && !moving)
+      std::wstring stopReason;
+      bool arrived = false;
+      if (!driveMotion(client, cmd.goal, now, forward, headingError, turn,
+                       stopReason)) {
+        if (!moving)
           return;
-        decision = follower.step(client.state, now);
-      }
-      if (decision.arrived) {
         gatherHasGoal = false;
-        follower.stop();
-      } else if (decision.stopReason.empty() && !decision.replan) {
-        forward = decision.forward;
-        headingError = decision.headingError;
-        turn = decision.turn;
-        applyOutdoorUnstick(client, cmd.goal, now, decision, forward,
-                            headingError, turn);
+        motion.stop();
+      } else if (stopReason == L"arrived") {
+        arrived = true;
+        gatherHasGoal = false;
+        motion.stop();
+        forward = false;
       }
+      (void)arrived;
     }
   } else {
     gatherHasGoal = false;
-    follower.stop();
+    motion.stop();
   }
   int dx = 0;
   if (!backgroundWasd) {
     dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
     if (mouseSteering.blocksForward())
       forward = false;
-  }
-  bool blocked = false;
-  if (forward) {
-    const auto p = client.state.position;
-    Position ahead{p.x + 1.1f * std::cos(client.state.facing),
-                   p.y + 1.1f * std::sin(client.state.facing), p.z};
-    nav.prepare(p, 80.f);
-    Position grounded;
-    if (nav.pick(ahead.x, ahead.y, p.z, grounded))
-      ahead = grounded;
-    blocked = !nav.walkableSegment(p, ahead);
-    if (blocked)
-      forward = false;
-  }
-  if (outdoorLiveReroute() && gatherHasGoal && !outdoorUnstick.active() &&
-      forwardGuard.shouldStop(blocked, headingError, true)) {
-    if (!applyLiveRoute(client, gatherGoal, now, true) && !moving)
-      return;
-    forward = false;
   }
   commandSteer(forward, dx, client.state.facing, headingError, now,
                cmd.faceNode);
@@ -1205,9 +1191,9 @@ void movementTick() {
         return;
       }
     } else {
-      follower.begin(route.points, client->state, now);
-      follower.setLiveReplan(outdoorLiveReroute());
-      follower.setKeyboardTurns(backgroundWasd);
+      motion.begin(route.points, client->state, now);
+      motion.setOutdoor(outdoorLiveReroute());
+      motion.setKeyboardTurns(backgroundWasd);
       liveReroute.reset(now, client->state.position);
     }
     mouseSteering.reset(client->state.facing,
@@ -1238,9 +1224,9 @@ void movementTick() {
     if (ground == OutdoorGroundRecovery::Recover && !dpsMode) {
       if (gatherMode) {
         if (gatherHasGoal)
-          applyLiveRoute(*client, gatherGoal, now, follower.active());
+          applyLiveRoute(*client, gatherGoal, now, motion.active());
       } else {
-        applyLiveRoute(*client, goal, now, follower.active());
+        applyLiveRoute(*client, goal, now, motion.active());
       }
     }
     lastGroundCheck = now;
@@ -1257,29 +1243,24 @@ void movementTick() {
   }
   if (outdoorLiveReroute() &&
       liveReroute.shouldPeriodicReplan(
-          now, follower.distanceToRoute(client->state.position),
-          follower.forwarding())) {
+          now, motion.distanceToRoute(client->state.position),
+          motion.forwarding())) {
     if (!applyLiveRoute(*client, goal, now, true) && !moving)
       return;
   }
-  auto decision = follower.step(client->state, now);
-  if (decision.replan && outdoorLiveReroute()) {
-    if (!applyLiveRoute(*client, goal, now, true) && !moving)
-      return;
-    decision = follower.step(client->state, now);
+  bool forward = false;
+  float headingError = 0;
+  int turn = 0;
+  std::wstring stopReason;
+  if (!driveMotion(*client, goal, now, forward, headingError, turn,
+                   stopReason)) {
+    if (moving)
+      stopMovement(stopReason.empty()
+                       ? L"Stopped: live replan could not recover."
+                       : L"Stopped: " + stopReason);
+    return;
   }
-  if (!decision.stopReason.empty()) {
-    if (outdoorLiveReroute() && applyLiveRoute(*client, goal, now, false))
-      decision = follower.step(client->state, now);
-    else {
-      if (moving)
-        stopMovement(widen(decision.stopReason.empty()
-                               ? "Stopped: live replan could not recover."
-                               : decision.stopReason));
-      return;
-    }
-  }
-  if (decision.arrived) {
+  if (stopReason == L"arrived") {
     stopMovement(unfocusedMovement()
                      ? L"Arrived. Movement key releases requested."
                      : L"Arrived. Movement keys released.");
@@ -1287,72 +1268,36 @@ void movementTick() {
   }
   int mousePixels = 0;
   if (!backgroundWasd) {
-    mousePixels = mouseSteering.step(client->state.facing, decision.headingError,
-                                     decision.turn != 0, now);
+    mousePixels = mouseSteering.step(client->state.facing, headingError,
+                                     turn != 0, now);
     if (mouseSteering.blocksForward())
-      decision.forward = false;
-  } else {
-    decision.forward = true;
+      forward = false;
   }
-  bool blocked = false;
-  if (decision.forward) {
+  if (!outdoorLiveReroute() && forward) {
     const auto p = client->state.position;
     Position ahead{p.x + 1.1f * std::cos(client->state.facing),
                    p.y + 1.1f * std::sin(client->state.facing), p.z};
-    refreshWasdHeartbeat();
-    nav.prepare(p, 80.f);
-    refreshWasdHeartbeat();
-    Position grounded;
-    if (nav.pick(ahead.x, ahead.y, p.z, grounded))
-      ahead = grounded;
-    blocked = !nav.walkableSegment(p, ahead);
-    if (blocked)
-      decision.forward = false;
-    if (!outdoorUnstick.active() &&
-        forwardGuard.shouldStop(blocked, decision.headingError,
-                                outdoorMapId(mapProfiles[selectedMap].id))) {
-      if (outdoorLiveReroute()) {
-        if (!applyLiveRoute(*client, goal, now, true) && !moving)
-          return;
-        decision.forward = false;
-      } else {
-        stopMovement(L"Stopped: a mesh boundary is directly ahead. Recalculate "
-                     L"the route.");
-        return;
-      }
+    if (!nav.walkableSegment(p, ahead) &&
+        forwardGuard.shouldStop(true, headingError, false)) {
+      stopMovement(L"Stopped: a mesh boundary is directly ahead. Recalculate "
+                   L"the route.");
+      return;
     }
   }
-  {
-    bool forward = decision.forward;
-    float headingError = decision.headingError;
-    int turn = decision.turn;
-    applyOutdoorUnstick(*client, goal, now, decision, forward, headingError,
-                        turn);
-    decision.forward = forward;
-    decision.headingError = headingError;
-    decision.turn = turn;
-    if (!backgroundWasd && outdoorUnstick.active()) {
-      mousePixels = mouseSteering.step(client->state.facing, headingError,
-                                       turn != 0, now);
-      if (mouseSteering.blocksForward())
-        decision.forward = false;
-    }
-  }
-  commandSteer(decision.forward, mousePixels, client->state.facing,
-               decision.headingError, now);
+  commandSteer(forward, mousePixels, client->state.facing, headingError, now);
   if (now - lastMotionLog >= 500) {
     std::wostringstream trace;
     trace << L"Move PID " << movementPid << L" XYZ " << client->state.position.x
           << L"," << client->state.position.y << L","
           << client->state.position.z << L" facing=" << client->state.facing
-          << L" error=" << decision.headingError << L" mouse_dx=" << mousePixels
-          << L" W=" << decision.forward << L" background_mouse="
-          << backgroundMouse << L" background_wasd=" << backgroundWasd;
+          << L" error=" << headingError << L" mouse_dx=" << mousePixels
+          << L" W=" << forward << L" background_mouse=" << backgroundMouse
+          << L" background_wasd=" << backgroundWasd;
     log(trace.str());
     lastMotionLog = now;
   }
   movementStatus =
-      L"Moving: waypoint " + std::to_wstring(decision.waypoint + 1) + L" / " +
+      L"Moving: waypoint " + std::to_wstring(motion.waypoint() + 1) + L" / " +
       std::to_wstring(route.points.size()) +
       (backgroundWasd ? L". Background WASD (PostMessage); F8 stops."
                       : backgroundMouse

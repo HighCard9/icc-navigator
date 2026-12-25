@@ -103,9 +103,8 @@ public:
       return true;
     }
     if (!wantForward) {
-      sampleAt_ = now;
-      samplePos_ = pos;
-      haveSample_ = true;
+      // Releasing W for a mesh probe is not progress. Keep the stuck sample
+      // so a blocked character can still jump / sidestep.
       return false;
     }
     if (!haveSample_) {
@@ -115,6 +114,10 @@ public:
       return false;
     }
     if (RouteFollower::horizontal(pos, samplePos_) >= kStuckYards) {
+      // A later snag is a new recovery, so jump is available again.
+      if (attempts_ > 0 &&
+          RouteFollower::horizontal(pos, samplePos_) >= 2.0f)
+        attempts_ = 0;
       sampleAt_ = now;
       samplePos_ = pos;
       return false;

@@ -1,3 +1,7 @@
+ICC NAVIGATOR 0.13.0 EXPERIMENTAL -- OUTDOOR MOTION CONTROLLER
+Click-to-move and gathering share one outdoor controller. Wide routes keep
+wall clearance through a local pinch, and corridor tiles stay loaded.
+
 ICC NAVIGATOR 0.12.1 EXPERIMENTAL -- OUTDOOR WASD RELIABILITY
 Straight outdoor walking no longer rebuilds the route every 1.2 seconds.
 Tree-trunk cutouts snap back onto nearby ground instead of hard-stopping.

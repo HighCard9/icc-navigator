@@ -70,6 +70,9 @@ void Navigation::clear() {
   directory_.clear();
   index_.clear();
   keepMinX_ = keepMaxX_ = keepMinY_ = keepMaxY_ = 0;
+  playerMinX_ = playerMaxX_ = playerMinY_ = playerMaxY_ = 0;
+  corridorMinX_ = corridorMaxX_ = corridorMinY_ = corridorMaxY_ = 0;
+  havePlayerKeep_ = haveCorridorKeep_ = false;
 }
 bool Navigation::loadIndexedTile(TileIndex &tile, std::string &error) {
   if (tile.loaded)
@@ -145,10 +148,6 @@ bool Navigation::loadWorldBox(float minX, float maxX, float minY, float maxY) {
     std::swap(minX, maxX);
   if (minY > maxY)
     std::swap(minY, maxY);
-  keepMinX_ = minX;
-  keepMaxX_ = maxX;
-  keepMinY_ = minY;
-  keepMaxY_ = maxY;
   std::string error;
   for (auto &tile : index_) {
     if (!overlapsWorld(tile.bmin, tile.bmax, minX, maxX, minY, maxY))
@@ -156,8 +155,32 @@ bool Navigation::loadWorldBox(float minX, float maxX, float minY, float maxY) {
     if (!loadIndexedTile(tile, error))
       return false;
   }
+  refreshKeepBox();
   trimLoadedTiles();
   return true;
+}
+void Navigation::refreshKeepBox() {
+  bool any = false;
+  auto absorb = [&](float minX, float maxX, float minY, float maxY) {
+    if (!any) {
+      keepMinX_ = minX;
+      keepMaxX_ = maxX;
+      keepMinY_ = minY;
+      keepMaxY_ = maxY;
+      any = true;
+      return;
+    }
+    keepMinX_ = std::min(keepMinX_, minX);
+    keepMaxX_ = std::max(keepMaxX_, maxX);
+    keepMinY_ = std::min(keepMinY_, minY);
+    keepMaxY_ = std::max(keepMaxY_, maxY);
+  };
+  if (havePlayerKeep_)
+    absorb(playerMinX_, playerMaxX_, playerMinY_, playerMaxY_);
+  if (haveCorridorKeep_)
+    absorb(corridorMinX_, corridorMaxX_, corridorMinY_, corridorMaxY_);
+  if (!any)
+    keepMinX_ = keepMaxX_ = keepMinY_ = keepMaxY_ = 0;
 }
 void Navigation::trimLoadedTiles() {
   if (!lazy_ || !mesh_ || tiles_ <= 192)
@@ -188,8 +211,12 @@ bool Navigation::prepare(Position around, float radiusYards) {
     return false;
   if (!lazy_)
     return true;
-  return loadWorldBox(around.x - radiusYards, around.x + radiusYards,
-                      around.y - radiusYards, around.y + radiusYards);
+  playerMinX_ = around.x - radiusYards;
+  playerMaxX_ = around.x + radiusYards;
+  playerMinY_ = around.y - radiusYards;
+  playerMaxY_ = around.y + radiusYards;
+  havePlayerKeep_ = true;
+  return loadWorldBox(playerMinX_, playerMaxX_, playerMinY_, playerMaxY_);
 }
 bool Navigation::prepareCorridor(Position start, Position end,
                                  float marginYards) {
@@ -198,10 +225,13 @@ bool Navigation::prepareCorridor(Position start, Position end,
     return false;
   if (!lazy_)
     return true;
-  return loadWorldBox(std::min(start.x, end.x) - marginYards,
-                      std::max(start.x, end.x) + marginYards,
-                      std::min(start.y, end.y) - marginYards,
-                      std::max(start.y, end.y) + marginYards);
+  corridorMinX_ = std::min(start.x, end.x) - marginYards;
+  corridorMaxX_ = std::max(start.x, end.x) + marginYards;
+  corridorMinY_ = std::min(start.y, end.y) - marginYards;
+  corridorMaxY_ = std::max(start.y, end.y) + marginYards;
+  haveCorridorKeep_ = true;
+  return loadWorldBox(corridorMinX_, corridorMaxX_, corridorMinY_,
+                      corridorMaxY_);
 }
 bool Navigation::load(const std::filesystem::path &dir, std::string &error,
                       int mapId) {
@@ -394,17 +424,20 @@ RouteResult Navigation::route(Position start, Position end) {
   for (int i = 0; i < n; ++i)
     r.points.push_back(toWorld(&straight[i * 3]));
   const auto centerline = r.points;
-  const float margins[] = {wallMargin, outdoorWallMargin, 0.f};
-  const int attempts = outdoor() ? 3 : 1;
   bool fitted = false;
   float used = wallMargin;
-  for (int i = 0; i < attempts; ++i) {
+  if (outdoor()) {
+    // One best-effort pass: keep 1.25 yd wherever the corridor allows it and
+    // narrow only at a local pinch instead of dropping the whole route.
     r.points = centerline;
-    if (offsetRoute(r.points, margins[i])) {
+    fitted = offsetRoute(r.points, wallMargin, true);
+    if (!fitted) {
+      r.points = centerline;
       fitted = true;
-      used = margins[i];
-      break;
+      used = 0.f;
     }
+  } else if (offsetRoute(r.points, wallMargin, false)) {
+    fitted = true;
   }
   if (!fitted) {
     r.points.clear();
@@ -419,9 +452,6 @@ RouteResult Navigation::route(Position start, Position end) {
   if (used >= wallMargin - 0.01f)
     r.message = "Ground route with 1.25-yard target wall clearance (tapered at "
                 "endpoints). Doors and moving obstacles are not evaluated.";
-  else if (used > 0.01f)
-    r.message = "Outdoor route with 0.6-yard wall clearance after the "
-                "1.25-yard corridor did not fit.";
   else
     r.message = "Outdoor route follows the walkable centerline through a "
                 "narrow pass.";
@@ -621,8 +651,22 @@ bool Navigation::walkableSegment(Position start, Position end,
   }
   return true;
 }
-bool Navigation::offsetRoute(std::vector<Position> &points,
-                             float margin) const {
+bool Navigation::snapToGround(Position &p) const {
+  float height = p.z;
+  if (heightAt(p.x, p.y, p.z, height)) {
+    p.z = height;
+    return true;
+  }
+  dtPolyRef ref;
+  Position on;
+  if (ground(p, ref, on)) {
+    p = on;
+    return true;
+  }
+  return false;
+}
+bool Navigation::offsetRoute(std::vector<Position> &points, float margin,
+                             bool bestEffort) const {
   if (points.size() < 2 || distance(points.front(), points.back()) < 0.05f)
     return true;
   if (margin <= 0.f)
@@ -644,8 +688,10 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
       return false;
     for (int j = 1; j <= count; ++j) {
       float t = float(j) / count;
-      dense.push_back({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
-                       a.z + (b.z - a.z) * t});
+      Position sample{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                      a.z + (b.z - a.z) * t};
+      snapToGround(sample);
+      dense.push_back(sample);
     }
   }
   dtQueryFilter filter;
@@ -655,7 +701,8 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
       dtPolyRef ref;
       Position on;
       if (!ground(p, ref, on)) {
-        return false;
+        if (!snapToGround(p) || !ground(p, ref, on))
+          return bestEffort;
       }
       p = on;
       auto a = toNav(p);
@@ -663,7 +710,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
       auto status = query_->findDistanceToWall(ref, a.data(), margin + 0.3f,
                                                &filter, &d, hit, normal);
       if (dtStatusFailed(status) || dtStatusDetail(status, DT_OUT_OF_NODES))
-        return false;
+        return bestEffort;
       const float wanted = required(p);
       if (d >= wanted + 0.03f)
         break;
@@ -673,7 +720,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
         const dtMeshTile *tile;
         const dtPoly *poly;
         if (dtStatusFailed(mesh_->getTileAndPolyByRef(ref, &tile, &poly)))
-          return false;
+          return bestEffort;
         float cx = 0, cz = 0;
         for (int k = 0; k < poly->vertCount; ++k) {
           cx += tile->verts[poly->verts[k] * 3];
@@ -697,13 +744,15 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
                                         visited, &count, 32);
       if (dtStatusFailed(status) ||
           dtStatusDetail(status, DT_BUFFER_TOO_SMALL) || count < 1)
-        return false;
+        return bestEffort;
       float onPoly[3];
       if (dtStatusFailed(query_->closestPointOnPoly(visited[count - 1], moved,
                                                     onPoly, nullptr)))
-        return false;
+        return bestEffort;
       p = toWorld(onPoly);
     }
+    if (bestEffort)
+      return true;
     return wallClearance(p) + 0.1f >= required(p);
   };
   for (size_t i = 1; i + 1 < dense.size(); ++i)
@@ -717,8 +766,17 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
       float t = float(i) / samples;
       Position p{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
                  a.z + (b.z - a.z) * t};
-      if (wallClearance(p, margin + 0.2f) + 0.1f < required(p))
+      if (bestEffort)
+        snapToGround(p);
+      const float have = wallClearance(p, margin + 0.2f);
+      if (!bestEffort && have + 0.1f < required(p))
         return false;
+      if (bestEffort) {
+        const float local =
+            std::min(required(p), std::min(wallClearance(a), wallClearance(b)));
+        if (have + 0.12f < local)
+          return false;
+      }
     }
     return true;
   };
@@ -734,6 +792,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
           return false;
         Position mid{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f,
                      (a.z + b.z) * 0.5f};
+        snapToGround(mid);
         if (!adjust(mid))
           return false;
         refined.push_back(mid);
@@ -754,7 +813,8 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
     while (next > i + 1 && !clear(dense[i], dense[next]))
       --next;
     if (!clear(dense[i], dense[next])) {
-      return false;
+      if (!(bestEffort && walkableSegment(dense[i], dense[next])))
+        return false;
     }
     if (distance(output.back(), dense[next]) > 0.02f)
       output.push_back(dense[next]);

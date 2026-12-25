@@ -60,12 +60,19 @@ private:
   std::filesystem::path directory_;
   std::vector<TileIndex> index_;
   float keepMinX_ = 0, keepMaxX_ = 0, keepMinY_ = 0, keepMaxY_ = 0;
+  float playerMinX_ = 0, playerMaxX_ = 0, playerMinY_ = 0, playerMaxY_ = 0;
+  float corridorMinX_ = 0, corridorMaxX_ = 0, corridorMinY_ = 0,
+        corridorMaxY_ = 0;
+  bool havePlayerKeep_ = false, haveCorridorKeep_ = false;
   void clear();
   bool loadIndexedTile(TileIndex &tile, std::string &error);
   bool loadWorldBox(float minX, float maxX, float minY, float maxY);
   void trimLoadedTiles();
   bool ground(Position point, dtPolyRef &ref, Position &snapped) const;
-  bool offsetRoute(std::vector<Position> &points, float margin) const;
+  bool offsetRoute(std::vector<Position> &points, float margin,
+                   bool bestEffort = false) const;
+  void refreshKeepBox();
+  bool snapToGround(Position &p) const;
   float groundVerticalLimit() const;
   bool heightAt(float x, float y, float z, float &height) const;
 };
