@@ -71,6 +71,14 @@ public:
     finished_ = false;
     return done;
   }
+  void kick(uint64_t now) {
+    if (active_ || jumping_)
+      return;
+    jumping_ = true;
+    jumpPulse_ = true;
+    jumpUntil_ = now + kJumpMs;
+    ++attempts_;
+  }
 
   bool step(Position pos, float facing, bool wantForward, uint64_t now,
             float &headingError, bool &forward) {

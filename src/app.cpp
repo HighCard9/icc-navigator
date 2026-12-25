@@ -673,12 +673,31 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   auto next = nav.route(from, dest);
   refreshWasdHeartbeat();
   if (!next.complete) {
-    if (!liveReroute.noteFailure())
+    if (!liveReroute.noteFailure()) {
+      if (gatherMode) {
+        liveReroute.reset(now, client.state.position);
+        gather.abandonAndAdvance(
+            now, "Unreachable gather goal; advancing the patrol loop.");
+        gatherHasGoal = false;
+        follower.stop();
+        outdoorUnstick.kick(now);
+        return false;
+      }
       stopMovement(L"Stopped: repeated live replans found no route from the "
                    L"current position.");
+    }
     return false;
   }
   if (!liveReroute.noteSuccess(client.state.position, now)) {
+    if (gatherMode) {
+      liveReroute.reset(now, client.state.position);
+      gather.abandonAndAdvance(
+          now, "Gather replan stayed stuck; advancing the patrol loop.");
+      gatherHasGoal = false;
+      follower.stop();
+      outdoorUnstick.kick(now);
+      return false;
+    }
     stopMovement(L"Stopped: still stuck after multiple live replans.");
     return false;
   }
@@ -879,7 +898,8 @@ void gatherTick(WowClient &client, uint64_t now) {
   };
   auto cmd = gather.step(obs, now, routeFn, pickFn);
   if (!cmd.stopReason.empty()) {
-    stopMovement(widen(cmd.stopReason));
+    if (client.state.valid && !client.state.health)
+      stopMovement(widen(cmd.stopReason));
     return;
   }
   bool forward = false;
@@ -932,8 +952,6 @@ void gatherTick(WowClient &client, uint64_t now) {
         forward = decision.forward;
         headingError = decision.headingError;
         turn = decision.turn;
-        applyOutdoorUnstick(client, cmd.goal, now, decision, forward,
-                            headingError, turn);
       }
     }
   } else {
@@ -946,8 +964,9 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (mouseSteering.blocksForward())
       forward = false;
   }
+  const bool wantForward = forward;
   bool blocked = false;
-  if (forward) {
+  if (forward || outdoorUnstick.active()) {
     const auto p = client.state.position;
     Position ahead{p.x + 1.1f * std::cos(client.state.facing),
                    p.y + 1.1f * std::sin(client.state.facing), p.z};
@@ -956,11 +975,24 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (nav.pick(ahead.x, ahead.y, p.z, grounded))
       ahead = grounded;
     blocked = !nav.walkableSegment(p, ahead);
-    if (blocked)
+    // Keep unstick's jump / 55° detour walking. Clearing forward here every
+    // tick is what froze the character against tree trunks.
+    if (blocked && !outdoorUnstick.active())
       forward = false;
   }
-  if (outdoorLiveReroute() && gatherHasGoal && !outdoorUnstick.active() &&
-      forwardGuard.shouldStop(blocked, headingError, true)) {
+  if (cmd.moving && gatherHasGoal && outdoorLiveReroute()) {
+    MotionDecision unstickDecision{};
+    unstickDecision.forward = wantForward || blocked;
+    unstickDecision.headingError = headingError;
+    unstickDecision.turn = turn;
+    bool unstickForward = wantForward || blocked;
+    applyOutdoorUnstick(client, cmd.goal, now, unstickDecision, unstickForward,
+                        headingError, turn);
+    if (outdoorUnstick.active())
+      forward = unstickForward;
+  } else if (outdoorLiveReroute() && gatherHasGoal &&
+             !outdoorUnstick.active() && !blocked &&
+             forwardGuard.shouldStop(blocked, headingError, true)) {
     if (!applyLiveRoute(client, gatherGoal, now, true) && !moving)
       return;
     forward = false;
@@ -1190,12 +1222,25 @@ void movementTick() {
     return;
   }
   if (!unfocusedMovement() && !ForegroundInput::foregroundIs(movementPid)) {
-    stopMovement(L"Stopped: selected WoW window is not in the foreground.");
-    return;
+    if (!gatherMode) {
+      stopMovement(L"Stopped: selected WoW window is not in the foreground.");
+      return;
+    }
   }
   client->poll();
-  if (!client->state.valid || !client->state.health ||
-      client->state.guid != movementGuid) {
+  if (gatherMode) {
+    if (client->state.valid && !client->state.health) {
+      stopMovement(L"Stopped: character health is zero.");
+      return;
+    }
+    if (!client->state.valid)
+      return;
+    if (client->state.guid != movementGuid) {
+      stopMovement(L"Stopped: selected WoW client is no longer available.");
+      return;
+    }
+  } else if (!client->state.valid || !client->state.health ||
+             client->state.guid != movementGuid) {
     stopMovement(L"Stopped: " + widen(client->state.message) +
                  L" (check character/health).");
     return;
@@ -1246,7 +1291,26 @@ void movementTick() {
   }
   int fault = currentFault();
   if (fault) {
-    if (backgroundWasd) {
+    const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+    if (f8 || fault == 3) {
+      stopMovement(L"Stopped with F8.");
+      return;
+    }
+    if (gatherMode) {
+      // Gathering keeps running through manual keyboard/mouse use, focus
+      // changes, watchdog blips, and PostMessage retries. F8, Stop, a closed
+      // WoW process, and character death remain the stop conditions.
+      if (backgroundWasd) {
+        if (fault == 1 && !wasdInput.resume()) {
+          stopMovement(L"Movement client is unavailable.");
+          return;
+        }
+        if (fault != 1)
+          wasdInput.resume();
+      } else if (!backgroundMouse) {
+        keyboard.resume();
+      }
+    } else if (backgroundWasd) {
       const wchar_t *reasons[] = {
           L"",
           L"Background WASD WoW window closed, minimized, or unresponsive.",
@@ -1255,8 +1319,7 @@ void movementTick() {
           L"Background WASD PostMessage failed. Export diagnostics."};
       stopMovement(reasons[std::min(fault, 4)]);
       return;
-    }
-    if (backgroundMouse) {
+    } else if (backgroundMouse) {
       const wchar_t *reasons[] = {
           L"",
           L"Background WoW window closed, minimized, or unresponsive.",
@@ -1268,17 +1331,18 @@ void movementTick() {
           L"Navigator in front."};
       stopMovement(reasons[std::min(fault, 5)]);
       return;
+    } else {
+      const wchar_t *reasons[] = {
+          L"",
+          L"WoW lost focus.",
+          L"Movement update watchdog timed out.",
+          L"F8 was pressed.",
+          L"Windows rejected keyboard input. Check both apps run at the same "
+          L"privilege level.",
+          L"Manual keyboard or mouse input interrupted movement."};
+      stopMovement(L"Stopped: " + std::wstring(reasons[std::min(fault, 5)]));
+      return;
     }
-    const wchar_t *reasons[] = {
-        L"",
-        L"WoW lost focus.",
-        L"Movement update watchdog timed out.",
-        L"F8 was pressed.",
-        L"Windows rejected keyboard input. Check both apps run at the same "
-        L"privilege level.",
-        L"Manual keyboard or mouse input interrupted movement."};
-    stopMovement(L"Stopped: " + std::wstring(reasons[std::min(fault, 5)]));
-    return;
   }
   if (now < mouseWarmupUntil) {
     commandIdle();
@@ -1348,9 +1412,18 @@ void movementTick() {
     const auto ground = outdoorGround.check(outdoorLiveReroute(), grounded,
                                             snapped, now);
     if (ground == OutdoorGroundRecovery::Stop) {
-      stopMovement(
-          L"Stopped: live position is outside the selected ground mesh.");
-      return;
+      if (gatherMode) {
+        outdoorUnstick.kick(now);
+        if (gatherHasGoal)
+          applyLiveRoute(*client, gatherGoal, now, follower.active());
+        else
+          gather.abandonAndAdvance(
+              now, "Off-mesh gather position; advancing the patrol loop.");
+      } else {
+        stopMovement(
+            L"Stopped: live position is outside the selected ground mesh.");
+        return;
+      }
     }
     if (ground == OutdoorGroundRecovery::Recover && !dpsMode) {
       if (gatherMode) {
@@ -2291,7 +2364,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   case WM_ENTERSIZEMOVE:
   case WM_ENTERMENULOOP:
-    if (armed || moving)
+    if ((armed || moving) && !unfocusedMovement() && !gatherMode)
       stopMovement(L"Stopped while interacting with the Navigator window.");
     break;
   case WM_MOUSEWHEEL: {
@@ -2531,7 +2604,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (LOWORD(wp) >= 300 && LOWORD(wp) < 306 && HIWORD(wp) == EN_CHANGE &&
           routeLabel) {
         if (!fillingCoordinates) {
-          if (armed || moving)
+          if ((armed || moving) && !gatherMode)
             stopMovement(L"Stopped because coordinates changed.");
           if (LOWORD(wp) >= 303)
             capturedEnd = true;

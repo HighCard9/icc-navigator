@@ -261,6 +261,19 @@ public:
     ReleaseSRWLockShared(&lock_);
     return result;
   }
+  bool resume() {
+    AcquireSRWLockExclusive(&lock_);
+    const bool ok = thread_ != nullptr;
+    if (ok) {
+      fault_ = 0;
+      enabled_ = true;
+      heartbeat_ = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&lock_);
+    if (ok)
+      SetEvent(wake_);
+    return ok;
+  }
   void stop() {
     AcquireSRWLockExclusive(&lock_);
     enabled_ = false;

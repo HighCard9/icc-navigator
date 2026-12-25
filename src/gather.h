@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -133,19 +134,49 @@ class GatherController {
   GatherPhase phase_ = GatherPhase::Idle;
   GatherProfession profession_ = GatherProfession::Both;
   PatrolLoop loop_;
-  float sProg_ = 0, scanRadius_ = 90.f, hysteresis_ = 12.f;
+  float sProg_ = 0, scanRadius_ = 1000.f, hysteresis_ = 12.f;
   uint64_t targetGuid_ = 0;
   GatherNode target_{};
   Position approach_{};
+  Position rejoinGoal_{};
+  float rejoinS_ = 0;
+  bool hasRejoinGoal_ = false;
+  uint64_t rejoinPlanAt_ = 0, lastNodeRouteAt_ = 0;
   int taps_ = 0, interactTries_ = 0;
   uint64_t phaseAt_ = 0, interactAt_ = 0, harvestStartAt_ = 0, lootAt_ = 0;
   bool sawCast_ = false, sawLoot_ = false, waitingLoot_ = false;
   float bestScore_ = 1e9f;
-  std::unordered_set<uint64_t> skipped_;
+  std::unordered_map<uint64_t, uint64_t> skipped_;
   int stuckRecoveries_ = 0;
   std::string status_ = "Gathering idle.";
+  static constexpr uint64_t kSkipTtlMs = 90000;
+
+  void expireSkipped(uint64_t now) {
+    for (auto it = skipped_.begin(); it != skipped_.end();) {
+      if (now >= it->second && now - it->second >= kSkipTtlMs)
+        it = skipped_.erase(it);
+      else
+        ++it;
+    }
+  }
+  void skipNode(uint64_t guid, uint64_t now) {
+    if (guid)
+      skipped_[guid] = now;
+  }
+  bool isSkipped(uint64_t guid, uint64_t now) {
+    expireSkipped(now);
+    return skipped_.count(guid) != 0;
+  }
+  void advanceAlongLoop() {
+    if (loop_.closed())
+      sProg_ = loop_.wrap(sProg_ + 18.f);
+  }
 
   void enter(GatherPhase phase, uint64_t now, const char *status) {
+    if (phase == GatherPhase::Rejoin || phase_ == GatherPhase::Rejoin) {
+      hasRejoinGoal_ = false;
+      rejoinPlanAt_ = 0;
+    }
     phase_ = phase;
     phaseAt_ = now;
     status_ = status;
@@ -170,6 +201,8 @@ class GatherController {
     for (const auto &n : nodes) {
       if (skipped_.count(n.guid))
         continue;
+      // Horizontal filter first so Detour route() is never called for nodes
+      // outside the live object-manager scan window.
       if (gatherHorizontal(player, n.position) > scanRadius_)
         continue;
       float score = scoreNode(n, player, route);
@@ -218,6 +251,8 @@ public:
     targetGuid_ = 0;
     taps_ = interactTries_ = 0;
     sawCast_ = sawLoot_ = waitingLoot_ = false;
+    hasRejoinGoal_ = false;
+    rejoinPlanAt_ = lastNodeRouteAt_ = 0;
     status_ = "Gathering idle.";
   }
   bool start(uint64_t now, Position player) {
@@ -226,10 +261,22 @@ public:
     skipped_.clear();
     targetGuid_ = 0;
     taps_ = stuckRecoveries_ = 0;
+    hasRejoinGoal_ = false;
+    rejoinPlanAt_ = lastNodeRouteAt_ = 0;
     auto proj = loop_.project(player);
     sProg_ = proj.valid ? proj.s : 0;
     enter(GatherPhase::Patrol, now, "Patrolling the closed gather loop.");
     return true;
+  }
+  void abandonAndAdvance(uint64_t now, const char *status) {
+    if (phase_ == GatherPhase::Idle)
+      return;
+    skipNode(targetGuid_, now);
+    targetGuid_ = 0;
+    taps_ = interactTries_ = 0;
+    sawCast_ = sawLoot_ = waitingLoot_ = false;
+    advanceAlongLoop();
+    enter(GatherPhase::Rejoin, now, status);
   }
 
   GatherCommand step(const GatherObservation &obs, uint64_t now,
@@ -245,11 +292,20 @@ public:
     };
     if (phase_ == GatherPhase::Idle)
       return fail("Gathering is not active.");
-    if (!obs.player.valid || !obs.player.health)
-      return fail("Character readings unavailable or health is zero.");
-    if (!loop_.closed())
-      return fail("Closed patrol loop is missing.");
+    if (obs.player.valid && !obs.player.health)
+      return fail("Character health is zero.");
+    if (!obs.player.valid) {
+      cmd.moving = false;
+      cmd.status = "Waiting for live character readings.";
+      return cmd;
+    }
+    if (!loop_.closed()) {
+      cmd.moving = false;
+      cmd.status = "Closed patrol loop is missing.";
+      return cmd;
+    }
 
+    expireSkipped(now);
     auto nodes = collectHarvestNodes(obs.scan, profession_);
     const bool scanning = phase_ == GatherPhase::Patrol ||
                           phase_ == GatherPhase::GoToNode ||
@@ -264,31 +320,59 @@ public:
     if (phase_ == GatherPhase::Combat) {
       cmd.phase = phase_;
       cmd.status = status_;
-      if (now - phaseAt_ > 20000)
-        return fail("Combat lasted too long; gathering stopped.");
+      cmd.moving = false;
       return cmd;
     }
 
     if (scanning) {
-      if (auto *chosen = chooseNode(nodes, obs.player.position, route)) {
-        if (chosen->guid != targetGuid_ || phase_ != GatherPhase::GoToNode) {
-          target_ = *chosen;
-          targetGuid_ = chosen->guid;
-          Position approach;
-          if (planApproachPoint(obs.player.position, chosen->position, pick,
-                                approach)) {
-            approach_ = approach;
-            taps_ = interactTries_ = 0;
-            sawCast_ = sawLoot_ = waitingLoot_ = false;
-            enter(GatherPhase::GoToNode, now, "Going to a harvest node.");
-          }
+      const bool committed =
+          phase_ == GatherPhase::GoToNode && targetGuid_ != 0;
+      if (committed) {
+        if (auto *live = findNode(nodes, targetGuid_)) {
+          target_ = *live;
         } else {
-          target_ = *chosen;
+          skipNode(targetGuid_, now);
+          targetGuid_ = 0;
+          enter(GatherPhase::Rejoin, now, "Node lost; rejoining the loop.");
         }
-      } else if (phase_ == GatherPhase::GoToNode) {
-        skipped_.insert(targetGuid_);
-        targetGuid_ = 0;
-        enter(GatherPhase::Rejoin, now, "Node lost; rejoining the loop.");
+      } else {
+        bool nearby = false;
+        for (const auto &n : nodes) {
+          if (skipped_.count(n.guid))
+            continue;
+          if (gatherHorizontal(obs.player.position, n.position) > scanRadius_)
+            continue;
+          nearby = true;
+          break;
+        }
+        if (nearby) {
+          const bool fullProbe =
+              lastNodeRouteAt_ == 0 || now - lastNodeRouteAt_ >= 500;
+          GatherRouteFn probe = fullProbe ? route : GatherRouteFn{};
+          if (fullProbe)
+            lastNodeRouteAt_ = now;
+          if (auto *chosen = chooseNode(nodes, obs.player.position, probe)) {
+            if (chosen->guid != targetGuid_ ||
+                phase_ != GatherPhase::GoToNode) {
+              target_ = *chosen;
+              targetGuid_ = chosen->guid;
+              Position approach;
+              if (planApproachPoint(obs.player.position, chosen->position, pick,
+                                    approach)) {
+                approach_ = approach;
+                taps_ = interactTries_ = 0;
+                sawCast_ = sawLoot_ = waitingLoot_ = false;
+                enter(GatherPhase::GoToNode, now, "Going to a harvest node.");
+              }
+            } else {
+              target_ = *chosen;
+            }
+          }
+        } else if (phase_ == GatherPhase::GoToNode) {
+          skipNode(targetGuid_, now);
+          targetGuid_ = 0;
+          enter(GatherPhase::Rejoin, now, "Node lost; rejoining the loop.");
+        }
       }
     }
 
@@ -300,10 +384,10 @@ public:
                    std::to_string(int(loop_.length()));
     } else if (phase_ == GatherPhase::GoToNode) {
       float dist = gatherHorizontal(obs.player.position, target_.position);
-      if (dist <= 4.6f && dist >= 2.2f) {
+      if (dist <= 4.8f) {
         enter(GatherPhase::Harvest, now, "In interact range; harvesting.");
       } else if (now - phaseAt_ > 25000) {
-        skipped_.insert(targetGuid_);
+        skipNode(targetGuid_, now);
         targetGuid_ = 0;
         enter(GatherPhase::Stuck, now, "Could not reach the node.");
       } else {
@@ -365,7 +449,7 @@ public:
           cmd.interactAttempt = interactTries_ - 1;
           cmd.status = "Retrying harvest click.";
         } else {
-          skipped_.insert(targetGuid_);
+          skipNode(targetGuid_, now);
           targetGuid_ = 0;
           enter(GatherPhase::Rejoin, now,
                 "Harvest did not start; rejoining the loop.");
@@ -398,13 +482,13 @@ public:
           cmd.interactAttempt = interactTries_;
           cmd.status = "Mining vein still present; tapping again.";
         } else {
-          skipped_.insert(targetGuid_);
+          skipNode(targetGuid_, now);
           targetGuid_ = 0;
           enter(GatherPhase::Rejoin, now,
                 "Harvest finished; diagonal forward rejoin.");
         }
       } else if (sawCast_ && harvestStartAt_ && now - harvestStartAt_ > 8000) {
-        skipped_.insert(targetGuid_);
+        skipNode(targetGuid_, now);
         targetGuid_ = 0;
         enter(GatherPhase::Rejoin, now, "Harvest timed out; rejoining.");
       }
@@ -416,12 +500,25 @@ public:
           return gatherHorizontal(a, b) < 80.f;
         return route(a, b).complete;
       };
-      auto plan = planForwardRejoin(loop_, obs.player.position, sProg_, pathable);
-      if (!plan.valid) {
-        enter(GatherPhase::Stuck, now, plan.message.c_str());
-      } else {
-        sProg_ = plan.sRejoin;
-        if (gatherHorizontal(obs.player.position, plan.point) <= 2.4f) {
+      if (!hasRejoinGoal_ &&
+          (rejoinPlanAt_ == 0 || now - rejoinPlanAt_ >= 2500)) {
+        rejoinPlanAt_ = now;
+        auto plan =
+            planForwardRejoin(loop_, obs.player.position, sProg_, pathable);
+        if (plan.valid) {
+          hasRejoinGoal_ = true;
+          rejoinGoal_ = plan.point;
+          rejoinS_ = plan.sRejoin;
+          status_ = plan.message;
+        } else if (now - phaseAt_ > 25000) {
+          enter(GatherPhase::Stuck, now, plan.message.c_str());
+        } else {
+          cmd.status = plan.message;
+        }
+      }
+      if (phase_ == GatherPhase::Rejoin && hasRejoinGoal_) {
+        if (gatherHorizontal(obs.player.position, rejoinGoal_) <= 6.5f) {
+          sProg_ = rejoinS_;
           enter(GatherPhase::Patrol, now, "Rejoined the patrol loop.");
           cmd.moving = true;
           cmd.goal = patrolGoal();
@@ -429,8 +526,8 @@ public:
           enter(GatherPhase::Stuck, now, "Forward rejoin timed out.");
         } else {
           cmd.moving = true;
-          cmd.goal = plan.point;
-          cmd.status = plan.message;
+          cmd.goal = rejoinGoal_;
+          cmd.status = status_;
         }
       }
     }
@@ -438,9 +535,11 @@ public:
     if (phase_ == GatherPhase::Stuck) {
       cmd.moving = false;
       cmd.status = status_;
-      if (++stuckRecoveries_ > 3)
-        return fail("Gathering stayed stuck after repeated recoveries.");
+      ++stuckRecoveries_;
       if (now - phaseAt_ > 1500) {
+        skipNode(targetGuid_, now);
+        targetGuid_ = 0;
+        advanceAlongLoop();
         enter(GatherPhase::Rejoin, now, "Recovering from a stuck gather step.");
       }
     }

@@ -3,9 +3,10 @@
 #define NOMINMAX
 #include <windows.h>
 
-// External, input-only right click. Never steals focus. Moves the real cursor
-// only when the target HWND is already foreground so WoW's GetCursorPos pick
-// ray can hit; unfocused windows receive posted client coordinates only.
+// External, input-only right click. Background WASD gathering saves the
+// cursor, places it on the projected node for WoW's GetCursorPos pick ray,
+// posts the click, then restores the cursor. Focus is raised only when
+// another window covers the target pixel.
 inline bool clientArea(HWND hwnd, int &w, int &h) {
   RECT r{};
   if (!hwnd || !GetClientRect(hwnd, &r) || r.right < 10 || r.bottom < 10)
@@ -24,6 +25,72 @@ inline bool moveCursorIfForeground(HWND hwnd, int clientX, int clientY) {
 
 inline LPARAM packClientPoint(int clientX, int clientY) {
   return MAKELPARAM(clientX, clientY);
+}
+
+inline bool hwndUncoveredAt(HWND hwnd, POINT screenPt) {
+  HWND hit = WindowFromPoint(screenPt);
+  if (!hit)
+    return false;
+  if (hit == hwnd)
+    return true;
+  return IsChild(hwnd, hit) != FALSE;
+}
+
+inline bool clampClientPoint(HWND hwnd, int &clientX, int &clientY) {
+  int w = 0, h = 0;
+  if (!clientArea(hwnd, w, h))
+    return false;
+  if (clientX < 0)
+    clientX = 0;
+  if (clientY < 0)
+    clientY = 0;
+  if (clientX >= w)
+    clientX = w - 1;
+  if (clientY >= h)
+    clientY = h - 1;
+  return true;
+}
+
+// Save the real cursor, place it on the projected node so WoW 3.3.5a's
+// Direct3D GetCursorPos() pick ray hits the GameObject, right-click, then
+// restore the cursor. Focus is stolen only when another window covers the
+// target pixel.
+inline bool postGatherCursorRightClick(HWND hwnd, int clientX, int clientY) {
+  if (!clampClientPoint(hwnd, clientX, clientY))
+    return false;
+  POINT savedPos{};
+  if (!GetCursorPos(&savedPos))
+    return false;
+  HWND prevFg = GetForegroundWindow();
+  POINT pt{clientX, clientY};
+  if (!ClientToScreen(hwnd, &pt))
+    return false;
+
+  const bool uncovered = hwndUncoveredAt(hwnd, pt);
+  const bool raise = !uncovered && prevFg != hwnd;
+  if (raise) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid)
+      AllowSetForegroundWindow(pid);
+    AllowSetForegroundWindow(ASFW_ANY);
+    SetForegroundWindow(hwnd);
+    Sleep(15);
+  }
+
+  const LPARAM lp = packClientPoint(clientX, clientY);
+  bool ok = SetCursorPos(pt.x, pt.y) != FALSE;
+  if (ok)
+    ok = PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp) != FALSE;
+  if (ok)
+    ok = PostMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, lp) != FALSE;
+  Sleep(30);
+  if (!PostMessageW(hwnd, WM_RBUTTONUP, 0, lp))
+    ok = false;
+  SetCursorPos(savedPos.x, savedPos.y);
+  if (raise && prevFg && IsWindow(prevFg))
+    SetForegroundWindow(prevFg);
+  return ok;
 }
 
 inline bool postBackgroundRightClick(HWND hwnd, int clientX, int clientY) {

@@ -232,6 +232,170 @@ int main() {
   assert(resumed.phase == GatherPhase::Rejoin ||
          resumed.phase == GatherPhase::Patrol);
 
+  // Combat stays paused past 20s and resumes when the flag clears.
+  GatherController longCombat;
+  longCombat.setLoop(loop);
+  player.position = at(0, 0);
+  player.health = 100;
+  player.inCombat = false;
+  player.gatherValid = true;
+  obs = {player, {}};
+  obs.scan.valid = true;
+  longCombat.start(0, player.position);
+  longCombat.step(obs, 10, route, pick);
+  player.inCombat = true;
+  obs.player = player;
+  auto stillPaused = longCombat.step(obs, 20, route, pick);
+  assert(stillPaused.phase == GatherPhase::Combat && !stillPaused.moving);
+  stillPaused = longCombat.step(obs, 25000, route, pick);
+  assert(stillPaused.stopReason.empty());
+  assert(stillPaused.phase == GatherPhase::Combat && !stillPaused.moving);
+  stillPaused = longCombat.step(obs, 45000, route, pick);
+  assert(stillPaused.stopReason.empty());
+  assert(longCombat.phase() == GatherPhase::Combat);
+  player.inCombat = false;
+  obs.player = player;
+  auto afterCombat = longCombat.step(obs, 45100, route, pick);
+  assert(afterCombat.stopReason.empty());
+  assert(afterCombat.phase == GatherPhase::Rejoin ||
+         afterCombat.phase == GatherPhase::Patrol);
+  player.health = 0;
+  player.inCombat = true;
+  obs.player = player;
+  auto died = longCombat.step(obs, 45200, route, pick);
+  assert(!died.stopReason.empty());
+
+  // Rejoin plans a Detour route once on entry, then steers to the cache.
+  GatherController rejoinCtrl;
+  rejoinCtrl.setLoop(loop);
+  player.position = at(20, -10);
+  player.health = 100;
+  player.inCombat = false;
+  obs = {player, {}};
+  obs.scan.valid = true;
+  int rejoinRoutes = 0;
+  auto countingRoute = [&](Position a, Position b) {
+    ++rejoinRoutes;
+    RouteResult r;
+    r.complete = true;
+    r.distance = gatherHorizontal(a, b);
+    r.points = {a, b};
+    return r;
+  };
+  rejoinCtrl.start(0, player.position);
+  rejoinCtrl.step(obs, 10, countingRoute, pick);
+  player.inCombat = true;
+  obs.player = player;
+  rejoinCtrl.step(obs, 20, countingRoute, pick);
+  player.inCombat = false;
+  obs.player = player;
+  auto rejoinTick = rejoinCtrl.step(obs, 30, countingRoute, pick);
+  assert(rejoinTick.phase == GatherPhase::Rejoin);
+  assert(rejoinRoutes >= 1);
+  int afterEntry = rejoinRoutes;
+  for (uint64_t t = 80; t <= 400; t += 50) {
+    rejoinTick = rejoinCtrl.step(obs, t, countingRoute, pick);
+    assert(rejoinTick.phase == GatherPhase::Rejoin);
+    assert(rejoinTick.moving);
+  }
+  assert(rejoinRoutes == afterEntry);
+
+  // Close-range harvest: walking inside 2.2 yd still starts Harvest.
+  GatherController close;
+  close.setLoop(loop);
+  close.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot closeScan;
+  closeScan.valid = true;
+  closeScan.objects = {herb(21, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.health = 100;
+  player.inCombat = false;
+  obs = {player, closeScan};
+  close.start(0, player.position);
+  auto closeTick = close.step(obs, 10, route, pick);
+  if (close.phase() != GatherPhase::Harvest) {
+    player.position = at(3.0f, 0);
+    obs.player = player;
+    closeTick = close.step(obs, 60, route, pick);
+  }
+  assert(gatherHorizontal(player.position, at(4, 0)) <= 1.01f);
+  assert(close.phase() == GatherPhase::Harvest);
+
+  // Live object-manager nodes beyond the old 90 yd cap remain eligible.
+  GatherController farNode;
+  farNode.setLoop(loop);
+  farNode.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot farScan;
+  farScan.valid = true;
+  farScan.objects = {herb(22, 1617, at(120, 0))};
+  player.position = at(0, 0);
+  obs = {player, farScan};
+  farNode.start(0, player.position);
+  auto farTick = farNode.step(obs, 10, route, pick);
+  assert(farTick.phase == GatherPhase::GoToNode ||
+         farTick.phase == GatherPhase::Harvest);
+  assert(farNode.targetGuid() == 22);
+
+  // Stuck recoveries skip the node and keep the loop alive.
+  GatherController stuck;
+  stuck.setLoop(loop);
+  stuck.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot stuckScan;
+  stuckScan.valid = true;
+  stuckScan.objects = {herb(23, 1617, at(30, 20))};
+  player.position = at(0, 0);
+  obs = {player, stuckScan};
+  stuck.start(0, player.position);
+  stuck.step(obs, 10, route, pick);
+  assert(stuck.phase() == GatherPhase::GoToNode);
+  uint64_t stuckNow = 10;
+  for (int n = 0; n < 6; ++n) {
+    stuckNow += 26000;
+    auto stuckTick = stuck.step(obs, stuckNow, route, pick);
+    assert(stuckTick.stopReason.empty());
+    stuckNow += 1600;
+    stuckTick = stuck.step(obs, stuckNow, route, pick);
+    assert(stuckTick.stopReason.empty());
+    assert(stuck.phase() != GatherPhase::Idle);
+  }
+
+  // Skipped nodes expire so a respawned herb can be targeted again.
+  GatherController skipExpire;
+  skipExpire.setLoop(loop);
+  skipExpire.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot skipScan;
+  skipScan.valid = true;
+  skipScan.objects = {herb(24, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.facing = 0;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, skipScan};
+  skipExpire.start(0, player.position);
+  skipExpire.step(obs, 10, route, pick);
+  assert(skipExpire.phase() == GatherPhase::Harvest);
+  player.castingSpellId = 2366;
+  obs.player = player;
+  skipExpire.step(obs, 40, route, pick);
+  player.castingSpellId = 0;
+  player.lootOpen = true;
+  obs.player = player;
+  skipExpire.step(obs, 80, route, pick);
+  player.lootOpen = false;
+  obs.player = player;
+  skipExpire.step(obs, 120, route, pick);
+  assert(skipExpire.phase() == GatherPhase::Rejoin ||
+         skipExpire.phase() == GatherPhase::Patrol);
+  player.position = at(3, 0);
+  obs.player = player;
+  auto stillSkipped = skipExpire.step(obs, 200, route, pick);
+  assert(stillSkipped.phase != GatherPhase::GoToNode &&
+         stillSkipped.phase != GatherPhase::Harvest);
+  auto afterExpire = skipExpire.step(obs, 90200, route, pick);
+  assert(afterExpire.phase == GatherPhase::GoToNode ||
+         afterExpire.phase == GatherPhase::Harvest);
+  assert(skipExpire.targetGuid() == 24);
+
   // GameObject memory fixture.
   std::map<uint32_t, unsigned char> memory;
   auto put = [&](uint32_t a, auto v) {
@@ -298,5 +462,6 @@ int main() {
 
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
-               "harvest/multi-tap/combat transitions\n";
+               "harvest/multi-tap/combat transitions, cached rejoin routes, "
+               "close-range harvest, skip expiry, and stuck recovery\n";
 }
