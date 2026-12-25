@@ -30,12 +30,13 @@ wall-clearance driving. Bundled ICC/Stormwind mesh files were not present
 in this checkout, so those original mesh samples were skipped.
 No live Windows/WoW testing is available here.
 
-BUILD OUTPUTS (0.10.0 gathering)
-ICCNavigator.exe: 994304 bytes; SHA256 ebcd739a4e9a7e21b7fcc3773e675bf619bf61bc2893834c91e6571d6615698d
-ICCInputHost32.exe: 202752 bytes; SHA256 cab6af949d0038a9c392270b4e12eb938186d760892c9ac1c7daa29a92ce4d70
-ICCInput32.dll: 373248 bytes; SHA256 321d4f1fc96fce845e2a1352210b867d35428880e01f248375b3ed6fa70753b6
+BUILD OUTPUTS (0.10.0 gathering + outdoor live-test fixes)
+ICCNavigator.exe: 996864 bytes; SHA256 df9dca680b8504b19706abe4535c002b31c8cda3e4c695e7b1668f4ccd5f9382
+ICCInputHost32.exe: 202752 bytes; SHA256 70a5e55b770b6d3916a689b2cb94f82a23e296b72f8feb8fbe8efa0d4f229ecf
+ICCInput32.dll: 373248 bytes; SHA256 425969d7b1c18d913d75f8c287d67c1d8cbde0934665e136a1a5031e8e9ee76f
 
-Linux `bash check-linux.sh` passed, including the new gather tests.
+Linux `bash check-linux.sh` passed, including gather tests and outdoor hill-pick,
+slope lookahead, clearance fallback, and forward-guard checks.
 Windows x64 GUI, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
 No live Windows/WoW gathering test is available here.
 

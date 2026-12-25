@@ -29,8 +29,10 @@ public:
   RouteResult route(Position start, Position end);
   bool pick(float x, float y, float z, Position &out);
   static constexpr float wallMargin = 1.25f;
+  static constexpr float outdoorWallMargin = 0.6f;
   float wallClearance(Position point, float radius = 3.0f) const;
   bool walkableSegment(Position start, Position end, float margin = 0) const;
+  bool outdoor() const;
   int tileCount() const { return tiles_; }
   int indexedTileCount() const { return int(index_.size()); }
   int polygonCount() const { return polygons_; }
@@ -61,5 +63,7 @@ private:
   bool loadWorldBox(float minX, float maxX, float minY, float maxY);
   void trimLoadedTiles();
   bool ground(Position point, dtPolyRef &ref, Position &snapped) const;
-  bool offsetRoute(std::vector<Position> &points) const;
+  bool offsetRoute(std::vector<Position> &points, float margin) const;
+  float groundVerticalLimit() const;
+  bool heightAt(float x, float y, float z, float &height) const;
 };

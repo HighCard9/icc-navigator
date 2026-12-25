@@ -13,7 +13,7 @@ The patrol is a closed loop parameterized by arc length. After a harvest the cha
 
 ## Outdoor continents in 0.9.0
 
-Select Eastern Kingdoms (map 0), Kalimdor (map 1), Outland (map 530), Northrend (map 571), or Icecrown Citadel (map 631). Attach a character, click the map to place a destination marker, then **Start move**. The route is planned from the live player position and walked with the existing W + right-mouse steering. Click-to-Move is not used.
+Select Eastern Kingdoms (map 0), Kalimdor (map 1), Outland (map 530), Northrend (map 571), or Icecrown Citadel (map 631). Attach a character, click the map to place a destination marker, then **Start move**. The route is planned from the live player position and walked with the existing W + right-mouse steering. Click-to-Move is not used. Outdoor map clicks snap to the walkable height at that `(x, y)`, preferring the layer nearest the player. Narrow outdoor passes fall back from 1.25-yard clearance to 0.6 yards and then the walkable centerline. The default movement mode is foreground W + mouse.
 
 Outdoor meshes load tiles around the player, the visible map, and the current route so a full continent does not have to sit in memory at once. The bundled Stormwind subset in `data/mmaps` still works when a full Eastern Kingdoms drop is absent. If both exist, the dataset with more map-0 tiles is used.
 

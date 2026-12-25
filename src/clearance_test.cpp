@@ -1,6 +1,7 @@
 #include "navigation.h"
 #include "DetourNavMeshBuilder.h"
 #include <cassert>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -45,7 +46,7 @@ void drive(Navigation &nav, const std::vector<Position> &path, unsigned delay) {
 }
 
 // A flat 20x20-yard square with a solid central building, or a two-yard lane.
-void fixture(const std::filesystem::path &dir, bool narrow) {
+void fixture(const std::filesystem::path &dir, bool narrow, int mapId = 0) {
   std::filesystem::create_directories(dir);
   std::vector<unsigned short> verts, polys;
   std::vector<unsigned short> flags;
@@ -100,10 +101,13 @@ void fixture(const std::filesystem::path &dir, bool narrow) {
   config.tileWidth = config.tileHeight = 20;
   config.maxTiles = 1;
   config.maxPolys = 256;
-  std::ofstream(dir / "000.mmap", std::ios::binary)
+  char mmapName[16], tileName[32];
+  std::snprintf(mmapName, sizeof(mmapName), "%03d.mmap", mapId);
+  std::snprintf(tileName, sizeof(tileName), "%03d0000.mmtile", mapId);
+  std::ofstream(dir / mmapName, std::ios::binary)
       .write(reinterpret_cast<char *>(&config), sizeof(config));
   uint32_t header[] = {0x4d4d4150, DT_NAVMESH_VERSION, 5, uint32_t(size), 0};
-  std::ofstream file(dir / "0000000.mmtile", std::ios::binary);
+  std::ofstream file(dir / tileName, std::ios::binary);
   file.write(reinterpret_cast<char *>(header), sizeof(header));
   file.write(reinterpret_cast<char *>(data), size);
   dtFree(data);
@@ -142,14 +146,20 @@ int main() {
   assert(nav.route(b, a).complete);
   assert(nav.route({0.2f, 2, 0}, b)
              .complete); // Ramp out of an endpoint near a wall.
-  fixture(dir, true);
+  fixture(dir, true, 0);
   assert(nav.load(dir, error, 0));
+  auto outdoorNarrow = nav.route({9, 2, 0}, {9, 18, 0});
+  if (!outdoorNarrow.complete)
+    std::cerr << outdoorNarrow.message << '\n';
+  assert(outdoorNarrow.complete); // Outdoor continents fall back through a pass.
+  fixture(dir, true, 631);
+  assert(nav.load(dir, error, 631));
   assert(!nav.route({9, 2, 0}, {9, 18, 0})
-              .complete); // Never silently fall back to hugging walls.
+              .complete); // ICC keeps the strict 1.25-yard rejection.
   assert(nav.route({9, 2, 0}, {9, 2, 0}).complete);
   std::filesystem::remove_all(dir);
   std::cout << "PASS: solid-building detour, full-segment clearance (minimum "
             << minimum
             << " yd), delayed corner driving, reverse route, endpoint taper, "
-               "narrow-passage rejection\n";
+               "outdoor narrow-passage fallback, ICC narrow-passage rejection\n";
 }

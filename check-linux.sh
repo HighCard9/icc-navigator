@@ -43,3 +43,5 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/camera_test.cpp -o .checks/camer
 .checks/camera_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/gather_test.cpp -o .checks/gather_test
 .checks/gather_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/outdoor_fix_test.cpp vendor/Detour/Source/*.cpp -o .checks/outdoor_fix_test
+.checks/outdoor_fix_test

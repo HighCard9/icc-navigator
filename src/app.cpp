@@ -13,6 +13,7 @@
 #include "gather.h"
 #include "gather_nodes.h"
 #include "patrol_loop.h"
+#include "forward_guard.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -62,10 +63,11 @@ bool canvasPanning = false;
 POINT canvasPanFrom{};
 bool capturedStart = false, capturedEnd = false;
 bool fillingCoordinates = false, hotkeyReady = false, inputReady = false;
-bool backgroundInputReady = false, backgroundMouse = true;
+bool backgroundInputReady = false, backgroundMouse = false;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
 bool gatherMode = false, drawingLoop = false;
+ForwardGuard forwardGuard;
 GatherController gather;
 PatrolLoop patrol;
 int interactVk = 'G';
@@ -283,6 +285,7 @@ void stopMovement(const std::wstring &reason) {
     log(backgroundInput.diagnostics());
   follower.stop();
   gather.stop();
+  forwardGuard.reset();
   armed = moving = dpsMode = gatherMode = false;
   gatherHasGoal = false;
   movementStatus = reason;
@@ -496,7 +499,12 @@ void snapPatrolToMesh() {
   for (auto p : patrol.points()) {
     Position hit = p;
     nav.prepare(p, 400.f);
-    nav.pick(p.x, p.y, p.z, hit);
+    float preferZ = p.z;
+    int i = selectedClient();
+    if (i >= 0 && i < static_cast<int>(clients.size()) &&
+        clients[i]->state.valid)
+      preferZ = clients[i]->state.position.z;
+    nav.pick(p.x, p.y, preferZ, hit);
     snapped.push_back(hit);
   }
   patrol.setPoints(std::move(snapped));
@@ -629,6 +637,9 @@ void gatherTick(WowClient &client, uint64_t now) {
     Position ahead{p.x + 1.1f * std::cos(client.state.facing),
                    p.y + 1.1f * std::sin(client.state.facing), p.z};
     nav.prepare(p, 80.f);
+    Position grounded;
+    if (nav.pick(ahead.x, ahead.y, p.z, grounded))
+      ahead = grounded;
     if (!nav.walkableSegment(p, ahead))
       forward = false;
   }
@@ -1030,7 +1041,14 @@ void movementTick() {
     Position ahead{p.x + 1.1f * std::cos(client->state.facing),
                    p.y + 1.1f * std::sin(client->state.facing), p.z};
     nav.prepare(p, 80.f);
-    if (!nav.walkableSegment(p, ahead)) {
+    Position grounded;
+    if (nav.pick(ahead.x, ahead.y, p.z, grounded))
+      ahead = grounded;
+    const bool blocked = !nav.walkableSegment(p, ahead);
+    if (blocked)
+      decision.forward = false;
+    if (forwardGuard.shouldStop(blocked, decision.headingError,
+                                outdoorMapId(mapProfiles[selectedMap].id))) {
       stopMovement(L"Stopped: a mesh boundary is directly ahead. Recalculate "
                    L"the route.");
       return;
@@ -1246,11 +1264,19 @@ void placeDestinationFromClick(HWND h, int sx, int sy) {
     Position click = screenToWorld(view, sx, sy, rc.right, rc.bottom);
     nav.prepare(click, 700.f);
     Position hit;
-    if (!nav.pick(click.x, click.y, floorZ, hit)) {
+    float preferZ = floorZ;
+    int selected = selectedClient();
+    if (selected >= 0 && selected < static_cast<int>(clients.size())) {
+      clients[selected]->poll();
+      if (clients[selected]->state.valid)
+        preferZ = clients[selected]->state.position.z;
+    }
+    if (!nav.pick(click.x, click.y, preferZ, hit)) {
       routeStatus = L"No walkable ground at that click. Zoom in and click the mesh.";
       showRouteStatus();
       return;
     }
+    floorZ = hit.z;
     patrol.add(hit);
     gather.setLoop(patrol);
     routeStatus = L"Patrol waypoint added. Click more points to close the loop, "
@@ -1265,11 +1291,19 @@ void placeDestinationFromClick(HWND h, int sx, int sy) {
   Position click = screenToWorld(view, sx, sy, rc.right, rc.bottom);
   nav.prepare(click, 700.f);
   Position hit;
-  if (!nav.pick(click.x, click.y, floorZ, hit)) {
+  float preferZ = floorZ;
+  int preview = selectedClient();
+  if (preview >= 0 && preview < static_cast<int>(clients.size())) {
+    clients[preview]->poll();
+    if (clients[preview]->state.valid)
+      preferZ = clients[preview]->state.position.z;
+  }
+  if (!nav.pick(click.x, click.y, preferZ, hit)) {
     routeStatus = L"No walkable ground at that click. Zoom in and click the mesh.";
     showRouteStatus();
     return;
   }
+  floorZ = hit.z;
   int i = selectedClient();
   if (i >= 0 && i < static_cast<int>(clients.size())) {
     clients[i]->poll();
@@ -1666,7 +1700,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(movementCombo, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(
                      L"Movement: background native W + mouse (test)"));
-    SendMessageW(movementCombo, CB_SETCURSEL, 1, 0);
+    SendMessageW(movementCombo, CB_SETCURSEL, 0, 0);
     child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
     child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
     routeLabel = child(L"STATIC", routeStatus.c_str(), 201);
