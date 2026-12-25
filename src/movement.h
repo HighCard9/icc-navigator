@@ -8,7 +8,9 @@ struct MotionDecision {
   bool forward = false;
   int turn = 0; // +1 left (increasing facing), -1 right.
   bool arrived = false;
+  bool replan = false;
   std::string stopReason;
+  std::string replanReason;
   size_t waypoint = 0;
   float headingError = 0;
 };
@@ -21,7 +23,7 @@ class RouteFollower {
   Position previous_{};
   float bestDistance_ = 1e9f, bestTurnError_ = 4;
   bool wasTurning_ = false, active_ = false;
-  bool forward_ = false;
+  bool forward_ = false, keyboardTurns_ = false, liveReplan_ = false;
   uint64_t settleUntil_ = 0;
 
   static Position mix(Position a, Position b, float t) {
@@ -102,14 +104,55 @@ public:
     settleUntil_ = 0;
     active_ = !points.empty();
   }
+  void setKeyboardTurns(bool keyboard) { keyboardTurns_ = keyboard; }
+  void setLiveReplan(bool enabled) { liveReplan_ = enabled; }
+  bool active() const { return active_; }
+  bool forwarding() const { return forward_; }
   void stop() { active_ = false; }
+  void replace(const std::vector<Position> &points, const ClientState &s,
+               uint64_t now) {
+    const bool keepForward = forward_;
+    points_ = points;
+    next_ = points.size() > 1 ? 1 : 0;
+    previousTime_ = progressTime_ = now;
+    previous_ = s.position;
+    bestDistance_ = 1e9f;
+    bestTurnError_ = 4;
+    wasTurning_ = false;
+    settleUntil_ = 0;
+    active_ = !points.empty();
+    if (!active_ || points.size() < 2) {
+      forward_ = false;
+      return;
+    }
+    float heading =
+        angle(std::atan2(points[1].y - s.position.y, points[1].x - s.position.x) -
+              s.facing);
+    // Keep W if the new heading is still aligned after a slip recovery.
+    forward_ = keepForward && std::abs(heading) < 0.35f;
+  }
   MotionDecision step(const ClientState &s, uint64_t now) {
     MotionDecision d;
     auto fail = [&](const char *reason) {
       active_ = false;
       d.forward = false;
       d.turn = 0;
+      d.replan = false;
       d.stopReason = reason;
+      return d;
+    };
+    auto recover = [&](const char *reason) {
+      if (!liveReplan_)
+        return fail(reason);
+      d.forward = false;
+      d.turn = 0;
+      d.replan = true;
+      d.replanReason = reason;
+      previous_ = s.position;
+      previousTime_ = now;
+      progressTime_ = now;
+      bestDistance_ = 1e9f;
+      bestTurnError_ = 4;
       return d;
     };
     if (!active_)
@@ -125,7 +168,9 @@ public:
     float dt = (now - previousTime_) / 1000.0f;
     if (horizontal(s.position, previous_) > std::max(2.0f, dt * 14.0f) ||
         std::abs(s.position.z - previous_.z) > 4)
-      return fail("Position jumped unexpectedly. Recalculate the route.");
+      return recover("Position jumped unexpectedly. Recalculate the route.");
+    if (liveReplan_ && std::abs(s.position.z - previous_.z) > 2.0f)
+      return recover("Height dropped after a hill or ledge slip.");
     previous_ = s.position;
     previousTime_ = now;
     const size_t previousWaypoint = next_;
@@ -159,7 +204,7 @@ public:
                        from.z + t * (target.z - from.z)};
     if (horizontal(s.position, projected) > 3 ||
         std::abs(s.position.z - projected.z) > 3)
-      return fail("Character left the planned ground route. Recalculate.");
+      return recover("Character left the planned ground route. Recalculate.");
     d.headingError =
         angle(std::atan2(pursuit.y - s.position.y, pursuit.x - s.position.x) -
               s.facing);
@@ -186,16 +231,19 @@ public:
         progressTime_ = now;
         bestTurnError_ = error;
       }
-      if (now - progressTime_ > 3000)
-        return fail("Mouse turning is not responding. Check mouselook and "
-                    "close game menus.");
+      if (now - progressTime_ > (liveReplan_ ? 900 : 3000))
+        return recover(keyboardTurns_
+                           ? "Keyboard turning is not responding. Check A/D "
+                             "bindings and close game menus."
+                           : "Mouse turning is not responding. Check mouselook "
+                             "and close game menus.");
     } else {
       if (wasTurning_ || distance < bestDistance_ - 0.15f) {
         progressTime_ = now;
         bestDistance_ = distance;
       }
-      if (now - progressTime_ > 3000)
-        return fail("No forward progress. Check W binding or an obstacle.");
+      if (now - progressTime_ > (liveReplan_ ? 900 : 3000))
+        return recover("No forward progress. Check W binding or an obstacle.");
     }
     wasTurning_ = !d.forward;
     return d;

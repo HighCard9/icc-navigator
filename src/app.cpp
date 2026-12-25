@@ -4,8 +4,11 @@
 #include "map_profiles.h"
 #include "map_view.h"
 #include "movement.h"
+#include "wasd_steering.h"
+#include "live_reroute.h"
 #include "windows_input.h"
 #include "windows_bridge_input.h"
+#include "windows_postmessage_input.h"
 #include "background_messages.h"
 #include "flame_trails.h"
 #include "marrowgar.h"
@@ -64,10 +67,12 @@ POINT canvasPanFrom{};
 bool capturedStart = false, capturedEnd = false;
 bool fillingCoordinates = false, hotkeyReady = false, inputReady = false;
 bool backgroundInputReady = false, backgroundMouse = false;
+bool wasdInputReady = false, backgroundWasd = false;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
 bool gatherMode = false, drawingLoop = false;
 ForwardGuard forwardGuard;
+LiveReroute liveReroute;
 GatherController gather;
 PatrolLoop patrol;
 int interactVk = 'G';
@@ -91,16 +96,57 @@ std::wstring movementStatus =
     L"Capture a destination, walk away, then Start move. F8 stops.";
 ForegroundInput keyboard;
 BackgroundInput backgroundInput;
+PostMessageWasdInput wasdInput;
 BackgroundMouseProbe backgroundProbe;
+WasdSteering wasdSteering;
 bool movementWorkerReady() {
+  if (backgroundWasd)
+    return wasdInputReady;
   return backgroundMouse ? backgroundInputReady : inputReady;
 }
+bool unfocusedMovement() { return backgroundMouse || backgroundWasd; }
+bool outdoorLiveReroute() {
+  return outdoorMapId(mapProfiles[selectedMap].id);
+}
 const char *movementModeName() {
+  if (backgroundWasd)
+    return "Background WASD (PostMessage)";
   return backgroundMouse ? "background native W + mouse (experimental)"
                          : "foreground mouse";
 }
 RouteFollower follower;
 MouseSteering mouseSteering;
+void commandIdle() {
+  if (backgroundWasd)
+    wasdInput.command(false, false, false);
+  else if (backgroundMouse)
+    backgroundInput.command(false, 0);
+  else
+    keyboard.command(false, 0);
+}
+void commandSteer(bool forward, int mousePixels, float facing, float headingError,
+                  uint64_t now, bool faceOnly = false) {
+  if (backgroundWasd) {
+    auto keys = wasdSteering.step(facing, headingError, forward, faceOnly, now);
+    wasdInput.command(keys.w, keys.a, keys.d);
+  } else if (backgroundMouse)
+    backgroundInput.command(forward, mousePixels);
+  else
+    keyboard.command(forward, mousePixels);
+}
+void pulseInteract() {
+  if (backgroundWasd)
+    wasdInput.pulseInteract();
+  else if (backgroundMouse)
+    backgroundInput.pulseInteract();
+  else
+    keyboard.pulseInteract();
+}
+int currentFault() {
+  if (backgroundWasd)
+    return wasdInput.fault();
+  return backgroundMouse ? backgroundInput.fault() : keyboard.fault();
+}
 Position start = mapProfiles[0].sampleStart, goal = mapProfiles[0].sampleEnd;
 fs::path appDir;
 std::wstring attachStatus =
@@ -281,8 +327,12 @@ void movementControls();
 void stopMovement(const std::wstring &reason) {
   keyboard.stop();
   bool backgroundStopped = backgroundInput.stop();
+  bool wasdStopped = wasdInput.stop();
+  wasdSteering.stop();
   if (backgroundMouse)
     log(backgroundInput.diagnostics());
+  if (backgroundWasd)
+    log(wasdInput.diagnostics());
   follower.stop();
   gather.stop();
   forwardGuard.reset();
@@ -292,6 +342,9 @@ void stopMovement(const std::wstring &reason) {
   if (!backgroundStopped)
     movementStatus = L"Native input release is still pending. Stop manually "
                      L"or close that WoW client; export diagnostics.";
+  if (!wasdStopped)
+    movementStatus = L"Background WASD key release is still pending. Close "
+                     L"that WoW client if a key remains held.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
   movementControls();
@@ -299,7 +352,14 @@ void stopMovement(const std::wstring &reason) {
 void plan() {
   route = {};
   if (readCoordinates()) {
+    nav.prepare(start, 900.f);
+    nav.prepare(goal, 900.f);
     nav.prepareCorridor(start, goal);
+    if (nav.outdoor()) {
+      Position snapped;
+      if (nav.snapDestination(goal.x, goal.y, goal.z, snapped))
+        goal = snapped;
+    }
     route = nav.route(start, goal);
     frameRoute();
     std::wostringstream s;
@@ -435,6 +495,33 @@ WowClient *movementClient() {
       return c.get();
   return nullptr;
 }
+bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
+                    bool replaceActive) {
+  nav.prepare(client.state.position, 900.f);
+  nav.prepare(dest, 900.f);
+  nav.prepareCorridor(client.state.position, dest);
+  auto next = nav.route(client.state.position, dest);
+  if (!next.complete) {
+    if (!liveReroute.noteFailure())
+      stopMovement(L"Stopped: repeated live replans found no route from the "
+                   L"current position.");
+    return false;
+  }
+  if (!liveReroute.noteSuccess(client.state.position, now)) {
+    stopMovement(L"Stopped: still stuck after multiple live replans.");
+    return false;
+  }
+  route = std::move(next);
+  start = client.state.position;
+  if (replaceActive && follower.active())
+    follower.replace(route.points, client.state, now);
+  else
+    follower.begin(route.points, client.state, now);
+  follower.setLiveReplan(outdoorLiveReroute());
+  follower.setKeyboardTurns(backgroundWasd);
+  forwardGuard.reset();
+  return true;
+}
 void startMovement() {
   int i = selectedClient();
   if (armed || moving || !hotkeyReady || !movementWorkerReady() ||
@@ -464,12 +551,15 @@ void startMovement() {
   armed = true;
   movementControls();
   movementStatus =
-      backgroundMouse
-          ? L"Background native W + mouse test starts in 5 seconds. Leave "
-            L"Navigator "
-            L"in front; keep mouse still during the turn check. F8 stops."
-          : L"Starting in 5 seconds. Switch to the selected WoW window. "
-            L"Close chat; release keys. F8 cancels.";
+      backgroundWasd
+          ? L"Background WASD starts in 5 seconds. WoW may stay unfocused. "
+            L"No CTM or DLL. F8 stops."
+          : backgroundMouse
+                ? L"Background native W + mouse test starts in 5 seconds. Leave "
+                  L"Navigator "
+                  L"in front; keep mouse still during the turn check. F8 stops."
+                : L"Starting in 5 seconds. Switch to the selected WoW window. "
+                  L"Close chat; release keys. F8 cancels.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
 }
@@ -559,6 +649,8 @@ void startGather() {
   gather.setLoop(patrol);
   interactVk = readInteractVk();
   keyboard.setInteractVk(interactVk);
+  wasdInput.setInteractVk(interactVk);
+  backgroundInput.setInteractVk(interactVk);
   gatherMode = true;
   dpsMode = false;
   movementPid = client.pid;
@@ -580,6 +672,8 @@ void gatherTick(WowClient &client, uint64_t now) {
   if (scan)
     obs.scan = *scan;
   auto routeFn = [&](Position a, Position b) {
+    nav.prepare(a, 900.f);
+    nav.prepare(b, 900.f);
     nav.prepareCorridor(a, b);
     return nav.route(a, b);
   };
@@ -602,24 +696,40 @@ void gatherTick(WowClient &client, uint64_t now) {
         client.state.facing);
     turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
   } else if (cmd.moving) {
+    const bool outdoor = outdoorLiveReroute();
     if (!gatherHasGoal ||
         RouteFollower::horizontal(gatherGoal, cmd.goal) > 2.0f) {
       nav.prepareCorridor(client.state.position, cmd.goal);
       route = nav.route(client.state.position, cmd.goal);
       gatherGoal = cmd.goal;
       gatherHasGoal = route.complete;
-      if (route.complete)
+      if (route.complete) {
         follower.begin(route.points, client.state, now);
+        follower.setLiveReplan(outdoor);
+        follower.setKeyboardTurns(backgroundWasd);
+        liveReroute.reset(now, client.state.position);
+      }
+    } else if (outdoor && gatherHasGoal && liveReroute.periodicDue(now)) {
+      applyLiveRoute(client, cmd.goal, now, true);
     }
     if (gatherHasGoal) {
       auto decision = follower.step(client.state, now);
       if (!decision.stopReason.empty()) {
+        if (outdoor && applyLiveRoute(client, cmd.goal, now, false)) {
+          decision = follower.step(client.state, now);
+        } else {
+          gatherHasGoal = false;
+          follower.stop();
+        }
+      } else if (decision.replan && outdoor) {
+        if (!applyLiveRoute(client, cmd.goal, now, true) && !moving)
+          return;
+        decision = follower.step(client.state, now);
+      }
+      if (decision.arrived) {
         gatherHasGoal = false;
         follower.stop();
-      } else if (decision.arrived) {
-        gatherHasGoal = false;
-        follower.stop();
-      } else {
+      } else if (decision.stopReason.empty() && !decision.replan) {
         forward = decision.forward;
         headingError = decision.headingError;
         turn = decision.turn;
@@ -629,9 +739,13 @@ void gatherTick(WowClient &client, uint64_t now) {
     gatherHasGoal = false;
     follower.stop();
   }
-  int dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
-  if (mouseSteering.blocksForward())
-    forward = false;
+  int dx = 0;
+  if (!backgroundWasd) {
+    dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
+    if (mouseSteering.blocksForward())
+      forward = false;
+  }
+  bool blocked = false;
   if (forward) {
     const auto p = client.state.position;
     Position ahead{p.x + 1.1f * std::cos(client.state.facing),
@@ -640,19 +754,20 @@ void gatherTick(WowClient &client, uint64_t now) {
     Position grounded;
     if (nav.pick(ahead.x, ahead.y, p.z, grounded))
       ahead = grounded;
-    if (!nav.walkableSegment(p, ahead))
+    blocked = !nav.walkableSegment(p, ahead);
+    if (blocked)
       forward = false;
   }
-  if (backgroundMouse)
-    backgroundInput.command(forward, dx);
-  else
-    keyboard.command(forward, dx);
-  if (cmd.interact) {
-    if (backgroundMouse)
-      backgroundInput.pulseInteract();
-    else
-      keyboard.pulseInteract();
+  if (outdoorLiveReroute() && gatherHasGoal &&
+      forwardGuard.shouldStop(blocked, headingError, true)) {
+    if (!applyLiveRoute(client, gatherGoal, now, true) && !moving)
+      return;
+    forward = false;
   }
+  commandSteer(forward, dx, client.state.facing, headingError, now,
+               cmd.faceNode);
+  if (cmd.interact)
+    pulseInteract();
   movementStatus = widen(std::string(gatherPhaseName(cmd.phase)) + " | " +
                          cmd.status) +
                    L" F8 stops.";
@@ -770,10 +885,7 @@ void dpsTick(WowClient &client, uint64_t now) {
       bool danger = !hazards.pointClear(state.position, 4.25f);
       if (!dpsPlanTime || now - dpsPlanTime >= 200 ||
           dpsStorm != boss->boneStorm || danger) {
-        if (backgroundMouse)
-          backgroundInput.command(false, 0);
-        else
-          keyboard.command(false, 0);
+        commandIdle();
         dpsPlan = marrowgar::plan(state.position, *boss, hazards, walk);
         dpsPlanTime = now;
         dpsWaypoint = 1;
@@ -839,14 +951,14 @@ void dpsTick(WowClient &client, uint64_t now) {
       dpsPlanTime = 0;
     }
   }
-  int dx = mouseSteering.step(state.facing, decision.headingError,
-                              decision.turn != 0, now);
-  if (mouseSteering.blocksForward())
-    decision.forward = false;
-  if (backgroundMouse)
-    backgroundInput.command(decision.forward, dx);
-  else
-    keyboard.command(decision.forward, dx);
+  int dx = 0;
+  if (!backgroundWasd) {
+    dx = mouseSteering.step(state.facing, decision.headingError,
+                            decision.turn != 0, now);
+    if (mouseSteering.blocksForward())
+      decision.forward = false;
+  }
+  commandSteer(decision.forward, dx, state.facing, decision.headingError, now);
   movementStatus =
       widen(error.empty() ? dpsPlan.status : error) + L" F8 stops.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
@@ -876,7 +988,7 @@ void movementTick() {
     stopMovement(L"Movement client is unavailable.");
     return;
   }
-  if (!backgroundMouse && !ForegroundInput::foregroundIs(movementPid)) {
+  if (!unfocusedMovement() && !ForegroundInput::foregroundIs(movementPid)) {
     stopMovement(L"Stopped: selected WoW window is not in the foreground.");
     return;
   }
@@ -902,11 +1014,15 @@ void movementTick() {
       return;
     }
     std::wstring inputError;
+    if (backgroundWasd && !wasdInput.begin(*client, inputError)) {
+      stopMovement(inputError);
+      return;
+    }
     if (backgroundMouse && !backgroundInput.begin(*client, inputError)) {
       stopMovement(inputError);
       return;
     }
-    if (!backgroundMouse && !keyboard.begin(movementPid)) {
+    if (!unfocusedMovement() && !keyboard.begin(movementPid)) {
       stopMovement(L"Could not start input control. Release W and mouse "
                    L"buttons, focus WoW, then retry.");
       return;
@@ -921,12 +1037,24 @@ void movementTick() {
     lastGroundCheck = now;
     armed = false;
     moving = true;
-    log((backgroundMouse ? L"Background native W + mouse test started for PID "
-                         : L"Mouse movement started for PID ") +
+    log((backgroundWasd ? L"Background WASD started for PID "
+                        : backgroundMouse
+                              ? L"Background native W + mouse test started for PID "
+                              : L"Mouse movement started for PID ") +
         std::to_wstring(movementPid));
   }
-  int fault = backgroundMouse ? backgroundInput.fault() : keyboard.fault();
+  int fault = currentFault();
   if (fault) {
+    if (backgroundWasd) {
+      const wchar_t *reasons[] = {
+          L"",
+          L"Background WASD WoW window closed, minimized, or unresponsive.",
+          L"Background WASD input watchdog timed out.",
+          L"Stopped with F8.",
+          L"Background WASD PostMessage failed. Export diagnostics."};
+      stopMovement(reasons[std::min(fault, 4)]);
+      return;
+    }
     if (backgroundMouse) {
       const wchar_t *reasons[] = {
           L"",
@@ -952,10 +1080,7 @@ void movementTick() {
     return;
   }
   if (now < mouseWarmupUntil) {
-    if (backgroundMouse)
-      backgroundInput.command(false, 0);
-    else
-      keyboard.command(false, 0);
+    commandIdle();
     return;
   }
   if (backgroundMouse && !followerStarted) {
@@ -995,11 +1120,16 @@ void movementTick() {
         stopMovement(L"Closed patrol loop is missing.");
         return;
       }
-    } else
+    } else {
       follower.begin(route.points, client->state, now);
+      follower.setLiveReplan(outdoorLiveReroute());
+      follower.setKeyboardTurns(backgroundWasd);
+      liveReroute.reset(now, client->state.position);
+    }
     mouseSteering.reset(client->state.facing,
                         backgroundMouse ? backgroundProbe.gain() : 0.006f,
                         backgroundMouse);
+    wasdSteering.reset(client->state.facing, now);
     followerStarted = true;
   }
   if (now - lastGroundCheck >= 250) {
@@ -1022,20 +1152,43 @@ void movementTick() {
     gatherTick(*client, now);
     return;
   }
+  if (outdoorLiveReroute() && liveReroute.periodicDue(now)) {
+    if (!applyLiveRoute(*client, goal, now, true) && !moving)
+      return;
+  }
   auto decision = follower.step(client->state, now);
+  if (decision.replan && outdoorLiveReroute()) {
+    if (!applyLiveRoute(*client, goal, now, true) && !moving)
+      return;
+    decision = follower.step(client->state, now);
+  }
   if (!decision.stopReason.empty()) {
-    stopMovement(widen(decision.stopReason));
-    return;
+    if (outdoorLiveReroute() && applyLiveRoute(*client, goal, now, false))
+      decision = follower.step(client->state, now);
+    else {
+      if (moving)
+        stopMovement(widen(decision.stopReason.empty()
+                               ? "Stopped: live replan could not recover."
+                               : decision.stopReason));
+      return;
+    }
   }
   if (decision.arrived) {
-    stopMovement(backgroundMouse ? L"Arrived. W/right-mouse releases requested."
-                                 : L"Arrived. Movement keys released.");
+    stopMovement(unfocusedMovement()
+                     ? L"Arrived. Movement key releases requested."
+                     : L"Arrived. Movement keys released.");
     return;
   }
-  int mousePixels = mouseSteering.step(
-      client->state.facing, decision.headingError, decision.turn != 0, now);
-  if (mouseSteering.blocksForward())
-    decision.forward = false;
+  int mousePixels = 0;
+  if (!backgroundWasd) {
+    mousePixels = mouseSteering.step(client->state.facing, decision.headingError,
+                                     decision.turn != 0, now);
+    if (mouseSteering.blocksForward())
+      decision.forward = false;
+  } else {
+    decision.forward = true;
+  }
+  bool blocked = false;
   if (decision.forward) {
     const auto p = client->state.position;
     Position ahead{p.x + 1.1f * std::cos(client->state.facing),
@@ -1044,20 +1197,24 @@ void movementTick() {
     Position grounded;
     if (nav.pick(ahead.x, ahead.y, p.z, grounded))
       ahead = grounded;
-    const bool blocked = !nav.walkableSegment(p, ahead);
+    blocked = !nav.walkableSegment(p, ahead);
     if (blocked)
       decision.forward = false;
     if (forwardGuard.shouldStop(blocked, decision.headingError,
                                 outdoorMapId(mapProfiles[selectedMap].id))) {
-      stopMovement(L"Stopped: a mesh boundary is directly ahead. Recalculate "
-                   L"the route.");
-      return;
+      if (outdoorLiveReroute()) {
+        if (!applyLiveRoute(*client, goal, now, true) && !moving)
+          return;
+        decision.forward = false;
+      } else {
+        stopMovement(L"Stopped: a mesh boundary is directly ahead. Recalculate "
+                     L"the route.");
+        return;
+      }
     }
   }
-  if (backgroundMouse)
-    backgroundInput.command(decision.forward, mousePixels);
-  else
-    keyboard.command(decision.forward, mousePixels);
+  commandSteer(decision.forward, mousePixels, client->state.facing,
+               decision.headingError, now);
   if (now - lastMotionLog >= 500) {
     std::wostringstream trace;
     trace << L"Move PID " << movementPid << L" XYZ " << client->state.position.x
@@ -1065,15 +1222,17 @@ void movementTick() {
           << client->state.position.z << L" facing=" << client->state.facing
           << L" error=" << decision.headingError << L" mouse_dx=" << mousePixels
           << L" W=" << decision.forward << L" background_mouse="
-          << backgroundMouse;
+          << backgroundMouse << L" background_wasd=" << backgroundWasd;
     log(trace.str());
     lastMotionLog = now;
   }
   movementStatus =
       L"Moving: waypoint " + std::to_wstring(decision.waypoint + 1) + L" / " +
       std::to_wstring(route.points.size()) +
-      (backgroundMouse ? L". Background native W + mouse test; F8 stops."
-                       : L". F8 stops. Keep WoW focused.");
+      (backgroundWasd ? L". Background WASD (PostMessage); F8 stops."
+                      : backgroundMouse
+                            ? L". Background native W + mouse test; F8 stops."
+                            : L". F8 stops. Keep WoW focused.");
   SetWindowTextW(movementLabel, movementStatus.c_str());
 }
 void attach() {
@@ -1158,9 +1317,10 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.10.0\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.11.0\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
-    << escape(narrow(backgroundInput.diagnostics()))
+    << escape(narrow(backgroundWasd ? wasdInput.diagnostics()
+                                    : backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
     << "\",\n  \"overlay_enabled\": " << (overlayEnabled ? "true" : "false")
     << ",\n  \"overlay_status\": \"" << escape(gameOverlay.status)
@@ -1262,7 +1422,7 @@ void placeDestinationFromClick(HWND h, int sx, int sy) {
     GetClientRect(h, &rc);
     MapView view{centerX, centerY, floorZ, viewSpan};
     Position click = screenToWorld(view, sx, sy, rc.right, rc.bottom);
-    nav.prepare(click, 700.f);
+    nav.prepare(click, 900.f);
     Position hit;
     float preferZ = floorZ;
     int selected = selectedClient();
@@ -1271,7 +1431,7 @@ void placeDestinationFromClick(HWND h, int sx, int sy) {
       if (clients[selected]->state.valid)
         preferZ = clients[selected]->state.position.z;
     }
-    if (!nav.pick(click.x, click.y, preferZ, hit)) {
+    if (!nav.snapDestination(click.x, click.y, preferZ, hit)) {
       routeStatus = L"No walkable ground at that click. Zoom in and click the mesh.";
       showRouteStatus();
       return;
@@ -1289,7 +1449,7 @@ void placeDestinationFromClick(HWND h, int sx, int sy) {
   GetClientRect(h, &rc);
   MapView view{centerX, centerY, floorZ, viewSpan};
   Position click = screenToWorld(view, sx, sy, rc.right, rc.bottom);
-  nav.prepare(click, 700.f);
+  nav.prepare(click, 900.f);
   Position hit;
   float preferZ = floorZ;
   int preview = selectedClient();
@@ -1298,7 +1458,7 @@ void placeDestinationFromClick(HWND h, int sx, int sy) {
     if (clients[preview]->state.valid)
       preferZ = clients[preview]->state.position.z;
   }
-  if (!nav.pick(click.x, click.y, preferZ, hit)) {
+  if (!nav.snapDestination(click.x, click.y, preferZ, hit)) {
     routeStatus = L"No walkable ground at that click. Zoom in and click the mesh.";
     showRouteStatus();
     return;
@@ -1315,6 +1475,8 @@ void placeDestinationFromClick(HWND h, int sx, int sy) {
   }
   goal = hit;
   capturedEnd = true;
+  nav.prepare(goal, 900.f);
+  nav.prepareCorridor(start, goal);
   fillCoordinates();
   plan();
   routeStatus = route.complete
@@ -1700,6 +1862,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(movementCombo, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(
                      L"Movement: background native W + mouse (test)"));
+    SendMessageW(movementCombo, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(
+                     L"Movement: Background WASD (PostMessage)"));
     SendMessageW(movementCombo, CB_SETCURSEL, 0, 0);
     child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
     child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
@@ -1738,6 +1903,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     hotkeyReady = RegisterHotKey(h, STOP_HOTKEY, MOD_NOREPEAT, VK_F8);
     inputReady = keyboard.initialize();
     backgroundInputReady = backgroundInput.initialize();
+    wasdInputReady = wasdInput.initialize();
     if (!hotkeyReady || !movementWorkerReady()) {
       movementStatus =
           L"Movement disabled: F8 stop key or input worker unavailable. Close "
@@ -1858,12 +2024,16 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (HIWORD(wp) == CBN_SELCHANGE && !armed && !moving) {
         auto mode = SendMessageW(movementCombo, CB_GETCURSEL, 0, 0);
         backgroundMouse = mode == 1;
+        backgroundWasd = mode == 2;
         movementStatus =
-            backgroundMouse
-                ? L"Background W + mouse compatibility test. Keep WoW "
-                  L"unminimized and Navigator in front. No CTM. F8 stops."
-                : L"Faster mouse steering. Keep the selected WoW window "
-                  L"focused. F8 stops.";
+            backgroundWasd
+                ? L"Background WASD (PostMessage). WoW may stay unfocused so "
+                  L"several clients can run together. No CTM or DLL. F8 stops."
+                : backgroundMouse
+                      ? L"Background W + mouse compatibility test. Keep WoW "
+                        L"unminimized and Navigator in front. No CTM. F8 stops."
+                      : L"Faster mouse steering. Keep the selected WoW window "
+                        L"focused. F8 stops.";
         SetWindowTextW(movementLabel, movementStatus.c_str());
         movementControls();
       }
@@ -2051,7 +2221,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.10.0  /  WoW 3.3.5a 12340  /  Outdoor gathering + navigation",
+           L"0.11.0  /  WoW 3.3.5a 12340  /  Background WASD + live reroute",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP  /  click to set destination", MUTED,
            smallFont);
@@ -2069,6 +2239,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     KillTimer(h, 4);
     keyboard.shutdown();
     backgroundInput.shutdown();
+    wasdInput.shutdown();
     if (hotkeyReady)
       UnregisterHotKey(h, STOP_HOTKEY);
     KillTimer(h, 1);
@@ -2120,7 +2291,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator",       L"ICC Navigator 0.10.0 - Outdoor gathering",
+      0, L"ICCNavigator",       L"ICC Navigator 0.11.0 - Background WASD",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(1080), nullptr, nullptr, instance, nullptr);
   if (!window)

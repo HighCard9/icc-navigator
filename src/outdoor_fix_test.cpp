@@ -108,11 +108,21 @@ int main() {
     std::cerr << uphill.message << "\n";
   assert(uphill.complete);
 
+  Position offMesh;
+  assert(outdoor.snapDestination(-8.f, 10.f, 0.f, offMesh));
+  assert(offMesh.x >= -0.2f && offMesh.x < 1.5f);
+  auto snappedRoute = outdoor.route({8.f, 4.f, 4.f}, {-8.f, 10.f, 0.f});
+  if (!snappedRoute.complete)
+    std::cerr << snappedRoute.message << "\n";
+  assert(snappedRoute.complete);
+  assert(!outdoor.snapDestination(-30.f, 10.f, 0.f, offMesh));
+
   writeRamp(root / "631", 631);
   Navigation icc;
   assert(icc.load(root / "631", error, 631));
   Position iccHit;
   assert(!icc.pick(10.f, 12.f, 0.f, iccHit)); // ICC keeps the tight floor slice.
+  assert(!icc.snapDestination(-8.f, 10.f, 42.f, iccHit));
 
   ForwardGuard guard;
   assert(!guard.shouldStop(true, 0.8f, true));  // turning: never abort
@@ -130,6 +140,6 @@ int main() {
   assert(guard.shouldStop(true, 0.05f, false));
 
   std::filesystem::remove_all(root);
-  std::cout << "PASS: outdoor hill pick, slope lookahead, ICC tight pick, "
-               "forward-guard turn/transient handling\n";
+  std::cout << "PASS: outdoor hill pick, slope lookahead, destination snap, "
+               "ICC tight pick, forward-guard turn/transient handling\n";
 }

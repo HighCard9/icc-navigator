@@ -45,3 +45,7 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/gather_test.cpp -o .checks/gathe
 .checks/gather_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/outdoor_fix_test.cpp vendor/Detour/Source/*.cpp -o .checks/outdoor_fix_test
 .checks/outdoor_fix_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/wasd_steering_test.cpp -o .checks/wasd_steering_test
+.checks/wasd_steering_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/live_reroute_test.cpp vendor/Detour/Source/*.cpp -o .checks/live_reroute_test
+.checks/live_reroute_test

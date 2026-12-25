@@ -1,3 +1,23 @@
+ICC Navigator 0.11.0 -- Background WASD, live outdoor reroute, destination snap
+
+CHANGES
+Background WASD (PostMessage) posts W/A/D and the gather interact key to the
+selected WoW HWND without SetForegroundWindow or SendInput. WasdSteering
+calibrates turn rate, uses hysteresis and timed pulses, and holds W on curves.
+Outdoor click-to-marker and gather legs replan from the live position after
+slips. Outdoor destination snaps search up to 20 yards after loading tiles.
+
+VERIFICATION
+Linux `bash check-linux.sh` passed, including WASD calibration/deadband/pulse/release,
+live replan recovery, and outdoor destination snap.
+Windows x64 GUI, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW test is available here.
+
+BUILD OUTPUTS (0.11.0)
+ICCNavigator.exe: 1022976 bytes; SHA256 9da33bd060d3f9794594f42a092e8b44286ea5e1684dc523038bc41a41b7a974
+ICCInputHost32.exe: 202752 bytes; SHA256 25a61dcfee64b430b0d7c5d52f62143ed0faaec50042f8ad476f95608bbc3000
+ICCInput32.dll: 373760 bytes; SHA256 306af13008ffd8bc6475c8e3e40d8847d38bb2bd4564f18dbed5f23ae1e10c76
+
 ICC Navigator 0.10.0 -- outdoor herb and ore gathering
 
 CHANGES

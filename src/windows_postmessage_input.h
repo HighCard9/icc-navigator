@@ -1,0 +1,271 @@
+#pragma once
+#include "postmessage_keys.h"
+#include "windows_client.h"
+#include <string>
+
+// Unfocused keyboard driver. Posts WM_KEYDOWN/WM_KEYUP to the selected WoW
+// HWND. This mode never calls SetForegroundWindow or SendInput.
+class PostMessageWasdInput {
+  SRWLOCK lock_ = SRWLOCK_INIT;
+  HANDLE wake_ = nullptr, thread_ = nullptr, process_ = nullptr;
+  HWND window_ = nullptr;
+  DWORD pid_ = 0, lastError_ = 0;
+  bool shutdown_ = false, enabled_ = false;
+  bool wantW_ = false, wantA_ = false, wantD_ = false;
+  int interactPhase_ = 0, fault_ = 0;
+  uint64_t heartbeat_ = 0, sent_ = 0;
+  PostMessageKeys keys_;
+
+  static HWND findGameWindow(DWORD pid) {
+    struct Search {
+      DWORD pid;
+      HWND known = nullptr, fallback = nullptr;
+      int knownCount = 0, fallbackCount = 0;
+    } s{pid};
+    EnumWindows(
+        [](HWND h, LPARAM p) -> BOOL {
+          auto &s = *reinterpret_cast<Search *>(p);
+          DWORD ownerPid = 0;
+          GetWindowThreadProcessId(h, &ownerPid);
+          if (ownerPid != s.pid)
+            return TRUE;
+          wchar_t name[128]{};
+          GetClassNameW(h, name, 128);
+          RECT r{};
+          const bool rect = GetClientRect(h, &r);
+          const bool owned = GetWindow(h, GW_OWNER) != nullptr;
+          if (!owned && wcsncmp(name, L"GxWindowClass", 13) == 0) {
+            s.known = h;
+            ++s.knownCount;
+          }
+          if (!owned && IsWindowVisible(h) && rect && r.right >= 100 &&
+              r.bottom >= 100) {
+            s.fallback = h;
+            ++s.fallbackCount;
+          }
+          return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&s));
+    if (s.knownCount == 1)
+      return s.known;
+    if (s.knownCount == 0 && s.fallbackCount == 1)
+      return s.fallback;
+    return nullptr;
+  }
+  bool sameTarget() const {
+    DWORD id = 0, exit = 0;
+    return process_ && GetExitCodeProcess(process_, &exit) &&
+           exit == STILL_ACTIVE && IsWindow(window_) &&
+           GetWindowThreadProcessId(window_, &id) && id == pid_;
+  }
+  bool emit(unsigned msg, uint32_t wp, uint32_t lp) {
+    if (!sameTarget()) {
+      lastError_ = ERROR_INVALID_WINDOW_HANDLE;
+      return false;
+    }
+    if (!PostMessageW(window_, msg, wp, static_cast<LPARAM>(lp))) {
+      lastError_ = GetLastError();
+      return false;
+    }
+    ++sent_;
+    return true;
+  }
+  bool release() {
+    enabled_ = false;
+    wantW_ = wantA_ = wantD_ = false;
+    interactPhase_ = 0;
+    if (!sameTarget()) {
+      keys_.reset();
+      return true;
+    }
+    return keys_.stop(
+        [&](unsigned m, uint32_t w, uint32_t l) { return emit(m, w, l); });
+  }
+  static DWORD WINAPI entry(void *p) {
+    static_cast<PostMessageWasdInput *>(p)->worker();
+    return 0;
+  }
+  void worker() {
+    for (;;) {
+      WaitForSingleObject(wake_, 20);
+      AcquireSRWLockExclusive(&lock_);
+      if (shutdown_) {
+        release();
+        ReleaseSRWLockExclusive(&lock_);
+        break;
+      }
+      if (enabled_) {
+        if (GetAsyncKeyState(VK_F8) & 0x8000)
+          fault_ = 3;
+        else if (GetTickCount64() - heartbeat_ > 250)
+          fault_ = 2;
+        else if (!sameTarget() || IsIconic(window_) ||
+                 !IsWindowVisible(window_) || IsHungAppWindow(window_))
+          fault_ = 1;
+        if (fault_)
+          release();
+        else {
+          auto post = [&](unsigned m, uint32_t w, uint32_t l) {
+            return emit(m, w, l);
+          };
+          if (!keys_.apply(post, wantW_, wantA_, wantD_)) {
+            fault_ = 4;
+            release();
+          } else if (interactPhase_ == 1) {
+            if (!keys_.interactDown(post)) {
+              fault_ = 4;
+              release();
+            } else
+              interactPhase_ = 2;
+          } else if (interactPhase_ == 2) {
+            keys_.interactUp(post);
+            interactPhase_ = 0;
+          }
+        }
+      } else if (keys_.held())
+        release();
+      ReleaseSRWLockExclusive(&lock_);
+    }
+  }
+
+public:
+  ~PostMessageWasdInput() { shutdown(); }
+  bool initialize() {
+    wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (wake_)
+      thread_ = CreateThread(nullptr, 0, entry, this, 0, nullptr);
+    return thread_ != nullptr;
+  }
+  bool begin(WowClient &client, std::wstring &error) {
+    if (!thread_ || !stop()) {
+      error = L"Background WASD worker unavailable or releases failed.";
+      return false;
+    }
+    HWND window = findGameWindow(client.pid);
+    RECT r{};
+    if (!window || IsIconic(window) || !IsWindowVisible(window) ||
+        !GetClientRect(window, &r) || r.right < 100 || r.bottom < 100) {
+      error = L"Leave the selected WoW window open and unminimized. "
+              L"Background WASD does not need focus.";
+      return false;
+    }
+    HANDLE handle = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), client.process,
+                         GetCurrentProcess(), &handle, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS)) {
+      error = L"Cannot retain the selected client process handle.";
+      return false;
+    }
+    AcquireSRWLockExclusive(&lock_);
+    if (process_)
+      CloseHandle(process_);
+    process_ = handle;
+    window_ = window;
+    pid_ = client.pid;
+    keys_.reset();
+    fault_ = 0;
+    lastError_ = 0;
+    sent_ = 0;
+    wantW_ = wantA_ = wantD_ = false;
+    interactPhase_ = 0;
+    heartbeat_ = GetTickCount64();
+    enabled_ = true;
+    ReleaseSRWLockExclusive(&lock_);
+    SetEvent(wake_);
+    return true;
+  }
+  void setInteractVk(int vk) {
+    AcquireSRWLockExclusive(&lock_);
+    unsigned scan = 0;
+    if (vk > 0)
+      scan = MapVirtualKeyW(UINT(vk), MAPVK_VK_TO_VSC);
+    keys_.setInteractVk(vk, scan);
+    ReleaseSRWLockExclusive(&lock_);
+  }
+  void command(bool w, bool a, bool d) {
+    AcquireSRWLockExclusive(&lock_);
+    if (enabled_) {
+      wantW_ = w;
+      wantA_ = a && !d;
+      wantD_ = d && !a;
+      heartbeat_ = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&lock_);
+    if (wake_)
+      SetEvent(wake_);
+  }
+  void pulseInteract() {
+    AcquireSRWLockExclusive(&lock_);
+    if (enabled_ && interactPhase_ == 0)
+      interactPhase_ = 1;
+    heartbeat_ = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock_);
+    if (wake_)
+      SetEvent(wake_);
+  }
+  int fault() {
+    AcquireSRWLockShared(&lock_);
+    int f = fault_;
+    ReleaseSRWLockShared(&lock_);
+    return f;
+  }
+  bool wHeld() {
+    AcquireSRWLockShared(&lock_);
+    bool held = keys_.wHeld();
+    ReleaseSRWLockShared(&lock_);
+    return held;
+  }
+  bool aHeld() {
+    AcquireSRWLockShared(&lock_);
+    bool held = keys_.aHeld();
+    ReleaseSRWLockShared(&lock_);
+    return held;
+  }
+  bool dHeld() {
+    AcquireSRWLockShared(&lock_);
+    bool held = keys_.dHeld();
+    ReleaseSRWLockShared(&lock_);
+    return held;
+  }
+  std::wstring diagnostics() {
+    AcquireSRWLockShared(&lock_);
+    auto s = L"postmessage_wasd pid=" + std::to_wstring(pid_) + L" hwnd=" +
+             std::to_wstring(reinterpret_cast<uintptr_t>(window_)) +
+             L" queued=" + std::to_wstring(sent_) + L" win32_error=" +
+             std::to_wstring(lastError_) + L" fault=" + std::to_wstring(fault_) +
+             L" w=" + std::to_wstring(keys_.wHeld()) + L" a=" +
+             std::to_wstring(keys_.aHeld()) + L" d=" +
+             std::to_wstring(keys_.dHeld()) + L" release_pending=" +
+             std::to_wstring(keys_.held());
+    ReleaseSRWLockShared(&lock_);
+    return s;
+  }
+  bool stop() {
+    AcquireSRWLockExclusive(&lock_);
+    bool ok = release();
+    ReleaseSRWLockExclusive(&lock_);
+    if (wake_)
+      SetEvent(wake_);
+    return ok;
+  }
+  void shutdown() {
+    if (thread_) {
+      stop();
+      AcquireSRWLockExclusive(&lock_);
+      shutdown_ = true;
+      ReleaseSRWLockExclusive(&lock_);
+      SetEvent(wake_);
+      WaitForSingleObject(thread_, INFINITE);
+      CloseHandle(thread_);
+      thread_ = nullptr;
+    }
+    if (wake_) {
+      CloseHandle(wake_);
+      wake_ = nullptr;
+    }
+    if (process_) {
+      CloseHandle(process_);
+      process_ = nullptr;
+    }
+  }
+};

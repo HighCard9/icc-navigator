@@ -130,6 +130,15 @@ int main() {
     Position hit;
     assert(nav.pick(12, 8, 0, hit));
     assert(std::abs(hit.z) < 0.2f);
+    if (mapId == 0 || mapId == 1 || mapId == 530 || mapId == 571) {
+      Position snapped;
+      assert(nav.snapDestination(86.f, 10.f, 0.f, snapped));
+      assert(snapped.x <= 80.2f && snapped.x >= 78.f);
+      auto farClick = nav.route(start, {86.f, 10.f, 40.f});
+      if (!farClick.complete)
+        std::cerr << mapId << " far click " << farClick.message << "\n";
+      assert(farClick.complete);
+    }
     auto reverse = nav.route(end, start);
     assert(reverse.complete);
     std::cout << "PASS: map " << mapId << " lazy/eager load, corridor route and "
