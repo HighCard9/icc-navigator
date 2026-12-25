@@ -12,7 +12,7 @@ class PostMessageWasdInput {
   DWORD pid_ = 0, lastError_ = 0;
   bool shutdown_ = false, enabled_ = false;
   bool wantW_ = false, wantA_ = false, wantD_ = false;
-  int interactPhase_ = 0, fault_ = 0;
+  int interactPhase_ = 0, jumpPhase_ = 0, fault_ = 0;
   uint64_t heartbeat_ = 0, sent_ = 0;
   PostMessageKeys keys_;
 
@@ -73,7 +73,7 @@ class PostMessageWasdInput {
   bool release() {
     enabled_ = false;
     wantW_ = wantA_ = wantD_ = false;
-    interactPhase_ = 0;
+    interactPhase_ = jumpPhase_ = 0;
     if (!sameTarget()) {
       keys_.reset();
       return true;
@@ -97,7 +97,7 @@ class PostMessageWasdInput {
       if (enabled_) {
         if (GetAsyncKeyState(VK_F8) & 0x8000)
           fault_ = 3;
-        else if (GetTickCount64() - heartbeat_ > 250)
+        else if (GetTickCount64() - heartbeat_ > 3000)
           fault_ = 2;
         else if (!sameTarget() || IsIconic(window_) ||
                  !IsWindowVisible(window_) || IsHungAppWindow(window_))
@@ -120,6 +120,16 @@ class PostMessageWasdInput {
           } else if (interactPhase_ == 2) {
             keys_.interactUp(post);
             interactPhase_ = 0;
+          }
+          if (!fault_ && jumpPhase_ == 1) {
+            if (!keys_.jumpDown(post)) {
+              fault_ = 4;
+              release();
+            } else
+              jumpPhase_ = 2;
+          } else if (!fault_ && jumpPhase_ == 2) {
+            keys_.jumpUp(post);
+            jumpPhase_ = 0;
           }
         }
       } else if (keys_.held())
@@ -167,7 +177,7 @@ public:
     lastError_ = 0;
     sent_ = 0;
     wantW_ = wantA_ = wantD_ = false;
-    interactPhase_ = 0;
+    interactPhase_ = jumpPhase_ = 0;
     heartbeat_ = GetTickCount64();
     enabled_ = true;
     ReleaseSRWLockExclusive(&lock_);
@@ -180,6 +190,12 @@ public:
     if (vk > 0)
       scan = MapVirtualKeyW(UINT(vk), MAPVK_VK_TO_VSC);
     keys_.setInteractVk(vk, scan);
+    ReleaseSRWLockExclusive(&lock_);
+  }
+  void heartbeat() {
+    AcquireSRWLockExclusive(&lock_);
+    if (enabled_)
+      heartbeat_ = GetTickCount64();
     ReleaseSRWLockExclusive(&lock_);
   }
   void command(bool w, bool a, bool d) {
@@ -198,6 +214,15 @@ public:
     AcquireSRWLockExclusive(&lock_);
     if (enabled_ && interactPhase_ == 0)
       interactPhase_ = 1;
+    heartbeat_ = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock_);
+    if (wake_)
+      SetEvent(wake_);
+  }
+  void pulseJump() {
+    AcquireSRWLockExclusive(&lock_);
+    if (enabled_ && jumpPhase_ == 0)
+      jumpPhase_ = 1;
     heartbeat_ = GetTickCount64();
     ReleaseSRWLockExclusive(&lock_);
     if (wake_)
