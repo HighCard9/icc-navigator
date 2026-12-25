@@ -13,5 +13,11 @@ int main() {
   pathRouteEndWrite(seq);
   assert((seq & 1) == 0);
   assert(seq == 2);
-  std::cout << "PASS: path route point validation and sequence publish\n";
+  assert(pathDiscoverDelayMs(0) == 0);
+  assert(pathDiscoverDelayMs(1) == 5000);
+  assert(pathDiscoverDelayMs(2) == 15000);
+  assert(pathDiscoverDelayMs(3) == 60000);
+  assert(pathDiscoverStopped(4));
+  std::cout << "PASS: path route point validation, sequence publish, and "
+               "discovery backoff\n";
 }

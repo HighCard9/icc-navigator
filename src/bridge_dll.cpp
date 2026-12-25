@@ -362,9 +362,10 @@ void pulse() {
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   serviceHarvest();
   if (bridgeRead(ipc->pathDrawWanted) && !pathdraw::hooked)
-    pathdraw::install(ipc, targetWindow);
+    pathdraw::requestDiscover(ipc, targetWindow);
   if (!bridgeRead(ipc->pathDrawWanted) && pathdraw::hooked)
     pathdraw::uninstall(ipc);
+  pathdraw::publishTelemetry(ipc);
   if (releasing) {
     if (downW && enqueue(8, 'W', 1, 0))
       downW = false;
@@ -537,7 +538,7 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
       }
   }
   if (bridgeRead(ipc->pathDrawWanted))
-    pathdraw::install(ipc, window);
+    pathdraw::requestDiscover(ipc, window);
   else
     pathdraw::setStatus(ipc, 0, "in-game path off");
   timer = SetTimer(nullptr, 0, 20, timerProc);

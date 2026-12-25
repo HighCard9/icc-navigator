@@ -297,7 +297,15 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     dllHarvestRetry = false;
     dllHarvestCancelRetry = false;
     noteHarvestWindow(now);
+    navigatorLog().write("harvest",
+                         std::string("dll request guid ") + std::to_string(guid) +
+                             " try " + std::to_string(dllHarvestTries + 1) +
+                             " " + harvestStopDiag);
     backgroundInput.harvestGuid(guid, dllHarvestResult);
+    navigatorLog().write(
+        "harvest",
+        std::string("dll ack result ") + harvestDllResultName(dllHarvestResult) +
+            " " + narrow(backgroundInput.harvestDetail()));
     dllHarvestGuid = guid;
     dllHarvestAt = now;
     dllHarvestCastSeen = false;
@@ -343,6 +351,12 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     return;
   if (cancelFallback)
     choice.result = "dll gather cancelled; no cast within 600 ms";
+  if (choice.usedRightClick) {
+    static uint64_t lastFallbackLog = 0;
+    if (!lastFallbackLog || now - lastFallbackLog >= 500)
+      navigatorLog().write("harvest", std::string("fallback ") + choice.result);
+    lastFallbackLog = now;
+  }
   CameraState camera = client.readCamera();
   HWND hwnd = gatherGameWindow(client.pid);
   int width = 0, height = 0;
@@ -1154,22 +1168,36 @@ void startGather() {
   applyProfession();
   snapPatrolToMesh();
   routedPatrol = planRoutedPatrol(nav, patrol);
+  if (!routedPatrol.drawn.points().empty())
+    patrol = routedPatrol.drawn;
   moveDiag.reset(movementModeName());
   moveDiag.setLoopPlan(routedPatrol);
   moveDiag.event(GetTickCount64(), "loop-plan", routedPatrol.message);
   navigatorLog().write("loop-plan", routedPatrol.message);
+  for (const auto &adj : routedPatrol.adjustments) {
+    std::ostringstream note;
+    note << "point " << adj.index << " moved " << adj.yards << " yd";
+    navigatorLog().write("loop-adjust", note.str());
+  }
   for (const auto &leg : routedPatrol.legs) {
     std::ostringstream line;
     line << "leg straight=" << leg.straight << " path=" << leg.pathLength
          << " verts=" << leg.vertices << " partial=" << (leg.partial ? 1 : 0)
          << " complete=" << (leg.complete ? 1 : 0)
          << " tiles=" << leg.tilesLoaded << "/" << leg.tilesNeeded
-         << " clearance=" << leg.clearanceTier;
+         << " clearance=" << leg.clearanceTier
+         << (leg.straightFallback ? " straight-fallback " : " ") << leg.message;
     navigatorLog().write("loop-leg", line.str());
   }
   if (!routedPatrol.complete) {
     stopMovement(widen("Cannot route the patrol loop: " + routedPatrol.message));
     return;
+  }
+  if (!routedPatrol.adjustments.empty()) {
+    std::wostringstream note;
+    note << L"point " << routedPatrol.adjustments.front().index << L" moved "
+         << routedPatrol.adjustments.front().yards << L" yd";
+    routeStatus = note.str();
   }
   gather.setLoop(routedPatrol.routed);
   interactVk = readInteractVk();
@@ -1232,6 +1260,13 @@ void gatherTick(WowClient &client, uint64_t now) {
         " speed " + std::to_string(harvestStop.speed) + " displacement " +
         std::to_string(harvestStop.displacement) +
         (harvestStop.timedOut ? " stop wait timed out" : "");
+    static uint64_t lastStopLog = 0;
+    if (!lastStopLog || now - lastStopLog >= 500) {
+      navigatorLog().write("harvest",
+                           std::string("stop gate ") + harvestStopDiag +
+                               (obs.harvestStopped ? " ready" : " waiting"));
+      lastStopLog = now;
+    }
   } else {
     harvestStop.reset();
     harvestStopSampleAt = 0;
@@ -2144,6 +2179,12 @@ void exportReport() {
     << ",\n  \"ingame_path_diag\": \""
     << escape(narrow(backgroundInput.pathDiagnostics()))
     << "\",\n  \"overlay_enabled\": " << (overlayEnabled ? "true" : "false")
+    << ",\n  \"overlay_active\": "
+    << ((overlayEnabled || (ingamePathEnabled && backgroundInput.attached() &&
+                            !backgroundInput.pathHookActive())) &&
+                !(ingamePathEnabled && backgroundInput.pathHookActive())
+            ? "true"
+            : "false")
     << ",\n  \"overlay_status\": \"" << escape(gameOverlay.status)
     << "\",\n  \"overlay_window_lookup\": \""
     << escape(gameOverlay.windowDiagnostics)
@@ -2277,10 +2318,18 @@ void placeDestinationFromClick(HWND h, int sx, int sy) {
       if (clients[selected]->state.valid)
         preferZ = clients[selected]->state.position.z;
     }
-    if (!nav.snapDestination(click.x, click.y, preferZ, hit)) {
+    if (!nav.snapDestination(click.x, click.y, preferZ, hit) &&
+        !nav.snapNear({click.x, click.y, preferZ}, 10.f, 15.f, hit)) {
       routeStatus = L"No walkable ground at that click. Zoom in and click the mesh.";
       showRouteStatus();
       return;
+    }
+    const float moved = std::hypot(hit.x - click.x, hit.y - click.y);
+    if (moved > 0.4f) {
+      std::wostringstream note;
+      note << L"point " << (patrol.points().size() + 1) << L" moved " << moved
+           << L" yd";
+      routeStatus = note.str();
     }
     floorZ = hit.z;
     patrol.add(hit);
@@ -2523,6 +2572,18 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   strokePath(patrol.points(), RGB(120, 220, 120), 2, patrol.closed());
   if (routedPatrol.complete)
     strokePath(routedPatrol.routed.points(), RGB(80, 200, 255), 2, true);
+  for (const auto &leg : routedPatrol.failedLegs) {
+    if (leg.size() < 2)
+      continue;
+    auto pen = CreatePen(PS_DASH, 2, RGB(230, 70, 70));
+    auto old = SelectObject(dc, pen);
+    auto a = point(leg.front());
+    MoveToEx(dc, a.x, a.y, nullptr);
+    auto b = point(leg.back());
+    LineTo(dc, b.x, b.y);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+  }
   if (route.complete)
     strokePath(route.points, CYAN, 3, false);
   auto dot = [&](Position p, COLORREF color, int size) {
@@ -2549,6 +2610,8 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   dot(goal, ORANGE, 6);
   for (auto p : patrol.points())
     dot(p, RGB(120, 220, 120), 4);
+  for (const auto &adj : routedPatrol.adjustments)
+    dot(adj.to, RGB(255, 210, 80), 6);
   for (auto &c : clients)
     if (c->state.valid && std::abs(c->state.position.z - floorZ) < 8)
       dot(c->state.position, RGB(232, 235, 255), 3);

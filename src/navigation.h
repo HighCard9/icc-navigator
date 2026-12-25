@@ -32,6 +32,8 @@ struct RouteResult {
   float waterYards = 0;
   bool goalUnderwater = false;
   std::string partialReason;
+  int fenceCrossingsFound = 0;
+  int fenceCrossingsAvoided = 0;
 };
 class VmapCollision;
 class Navigation {
@@ -58,6 +60,12 @@ public:
                        std::string *why = nullptr);
   bool waterAt(Position point) const;
   unsigned char areaAt(Position point) const;
+  bool snapNear(Position point, float horizontalYards, float verticalYards,
+                Position &out);
+  bool nearestPoly(Position point, float horizontalYards, float verticalYards,
+                   Position &snapped, float &distance, unsigned short &flags,
+                   unsigned char &area);
+  bool connected(Position a, Position b);
   static constexpr float wallMargin = 1.25f;
   static constexpr float outdoorWallMargin = 0.6f;
   float wallClearance(Position point, float radius = 3.0f) const;
@@ -97,6 +105,7 @@ private:
         corridorMaxY_ = 0;
   bool havePlayerKeep_ = false, haveCorridorKeep_ = false;
   VmapCollision *vmaps_ = nullptr;
+  bool fencePass_ = false;
   struct BlockedPoly {
     dtPolyRef ref = 0;
     unsigned short flags = 0;
@@ -117,7 +126,17 @@ private:
   static constexpr float kWaterAreaCost = 2.5f;
   static constexpr float kHarvestSnapYards = 5.0f;
   static constexpr float kUnderwaterDepth = 2.0f;
+  // Temporary area used while replanning around a vmap fence. Cost is high,
+  // but the poly stays passable so a real gate can still be crossed.
+  static constexpr unsigned char kAreaFence = 15;
+  static constexpr float kFenceAreaCost = 28.0f;
+  static constexpr float kFenceDetourLimit = 3.0f;
   void applyQueryFilter(dtQueryFilter &filter) const;
+  bool segmentCrossesLowObstacle(Position a, Position b) const;
+  int countFenceCrossings(const std::vector<Position> &points) const;
+  void collectFencePolys(const std::vector<Position> &points,
+                         std::vector<dtPolyRef> &refs) const;
+  void avoidFenceCrossings(Position start, Position end, RouteResult &route);
   void clear();
   bool loadIndexedTile(TileIndex &tile, std::string &error);
   bool loadWorldBox(float minX, float maxX, float minY, float maxY);

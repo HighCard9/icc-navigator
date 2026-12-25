@@ -1,3 +1,12 @@
+ICC NAVIGATOR 0.14.0 EXPERIMENTAL -- FENCES, LOOP POINTS, AND IN-GAME PATH
+In-game path discovery runs off the harvest thread and backs off instead of
+rescanning every pulse. Harvest steps are written to navigator.log. A patrol
+point that is off the mesh is moved to nearby walkable ground, and a leg that
+still cannot be routed stays as a dashed segment. After a route is pulled,
+each segment is raycast against vmaps at knee height. A low fence raises the
+cost of the polys it crosses, and the route goes around when the detour is
+under 3x the original length. The log records fence crossings found and avoided.
+
 ICC NAVIGATOR 0.13.0 EXPERIMENTAL -- EXPLORED WORLD MAP OVERLAYS
 Re-run ExtractWowMaps.exe on your 3.3.5a client so data\worldmaps PNGs include
 WorldMapOverlay.dbc terrain, roads, and towns. The GUI still loads the same

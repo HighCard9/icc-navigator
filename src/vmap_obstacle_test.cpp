@@ -4,6 +4,7 @@
 #include "DetourNavMeshBuilder.h"
 #include "motion_controller.h"
 #include "navigation.h"
+#include "routed_patrol.h"
 #include "vmap_collision.h"
 #include "wasd_steering.h"
 #include <cmath>
@@ -325,7 +326,72 @@ int main() {
   auto waist = low.raycast({20.f, 20.f, 1.05f}, {26.f, 20.f, 1.05f});
   expect(knee.hit && !waist.hit, "low fence hits the knee ray and clears the waist");
   Box lowBox{23.4f, 16.f, 24.6f, 24.f, 0.85f};
-  auto hop = drive(nav, low, {6.f, 20.f, 0.f}, {42.f, 20.f, 0.f}, lowBox, true);
+  nav.setVmaps(&low);
+  auto lowRoute = nav.route({6.f, 20.f, 0.f}, {42.f, 20.f, 0.f});
+  expect(lowRoute.complete, "low fence route stays complete");
+  expect(lowRoute.fenceCrossingsFound >= 1,
+         "knee raycast finds the low fence crossing");
+  expect(lowRoute.fenceCrossingsAvoided >= 1,
+         "planner detours around the low fence when the way around is short");
+  expect(lowRoute.message.find("fence_crossings_found=") != std::string::npos,
+         "route log records fence crossings found and avoided");
+  bool crossed = false;
+  for (size_t i = 1; i < lowRoute.points.size(); ++i) {
+    const Position &a = lowRoute.points[i - 1];
+    const Position &b = lowRoute.points[i];
+    if ((a.x - 24.f) * (b.x - 24.f) <= 0.f) {
+      const float dy = b.y - a.y;
+      const float y = std::fabs(b.x - a.x) < 1e-3f
+                          ? a.y
+                          : a.y + dy * (24.f - a.x) / (b.x - a.x);
+      if (y > 16.f && y < 24.f)
+        crossed = true;
+    }
+  }
+  expect(!crossed, "accepted low-fence route does not cross the fence span");
+  auto aroundLow =
+      drive(nav, low, {6.f, 20.f, 0.f}, {42.f, 20.f, 0.f}, lowBox, false);
+  expect(!aroundLow.clipped, "low fence detour does not clip");
+  expect(aroundLow.jumps == 0, "low fence with a short detour is not jumped (got " +
+                                   std::to_string(aroundLow.jumps) + ")");
+  expect(aroundLow.arrived || aroundLow.end.x > 30.f,
+         "character routes around the low fence");
+  std::cout << "low detour arrived=" << aroundLow.arrived
+            << " jumps=" << aroundLow.jumps << " found="
+            << lowRoute.fenceCrossingsFound
+            << " avoided=" << lowRoute.fenceCrossingsAvoided
+            << " end=" << aroundLow.end.x << "," << aroundLow.end.y << "\n";
+
+  PatrolLoop drawn;
+  drawn.setPoints({{8.f, 20.f, 0.f},
+                   {40.f, 20.f, 0.f},
+                   {40.f, 32.f, 0.f},
+                   {8.f, 32.f, 0.f}});
+  auto loop = planRoutedPatrol(nav, drawn);
+  int loopAvoided = 0;
+  for (const auto &leg : loop.legs)
+    loopAvoided += leg.fenceCrossingsAvoided;
+  expect(loop.complete, "loop legs route across the low-fence field: " + loop.message);
+  expect(loopAvoided >= 1, "loop leg routing avoids the low fence crossing");
+  expect(loop.message.find("fence_crossings_avoided=") != std::string::npos,
+         "loop plan logs fence crossings found and avoided");
+
+  fs::remove_all(vdir);
+  writeBoxModel(vdir / "span_fence.vmo", 24.f, 20.f, 0.f, 23.4f, 0.f, 0.f, 24.6f,
+                40.f, 0.85f);
+  writeSpawnTile(vdir, 0, "span_fence", 24.f, 20.f, 0.f, 23.4f, 0.f, 0.f, 24.6f,
+                 40.f, 0.85f);
+  VmapCollision span;
+  expect(span.load(vdir, 0, error), "synthetic spanning low fence vmaps load");
+  span.prepare({8.f, 20.f, 0.f});
+  nav.setVmaps(&span);
+  auto spanRoute = nav.route({6.f, 20.f, 0.f}, {42.f, 20.f, 0.f});
+  expect(spanRoute.fenceCrossingsFound >= 1,
+         "spanning low fence is still detected");
+  expect(spanRoute.fenceCrossingsAvoided == 0,
+         "spanning low fence stays on the route when no short detour exists");
+  Box spanBox{23.4f, 0.f, 24.6f, 40.f, 0.85f};
+  auto hop = drive(nav, span, {6.f, 20.f, 0.f}, {42.f, 20.f, 0.f}, spanBox, true);
   expect(hop.jumps >= 1, "low fence is hopped after a stall (jumps " +
                              std::to_string(hop.jumps) + ")");
   expect(!hop.clipped, "low fence hop does not clip");
@@ -338,6 +404,6 @@ int main() {
     std::cerr << gFails << " vmap obstacle checks failed\n";
     return 1;
   }
-  std::cout << "PASS: vmap fence raycast, steer-around, and low hop\n";
+  std::cout << "PASS: vmap fence raycast, detour, and spanning low hop\n";
   return 0;
 }

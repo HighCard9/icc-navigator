@@ -69,8 +69,7 @@ public:
            L" win32=" + std::to_wstring(bridgeRead(shared_->winError));
   }
   bool pathHookActive() const {
-    return shared_ && bridgeRead(shared_->pathHookStatus) == 1 &&
-           bridgeRead(shared_->pathFrames) > 0;
+    return shared_ && bridgeRead(shared_->pathHookStatus) == 1;
   }
   std::wstring pathDiagnostics() const {
     if (!shared_)
@@ -78,7 +77,21 @@ public:
     return L"path_hook=" + std::to_wstring(bridgeRead(shared_->pathHookStatus)) +
            L" device=" + std::to_wstring(bridgeRead(shared_->pathDevice)) +
            L" frames=" + std::to_wstring(bridgeRead(shared_->pathFrames)) +
-           L" points=" + std::to_wstring(bridgeRead(shared_->pathRouteCount));
+           L" points=" + std::to_wstring(bridgeRead(shared_->pathRouteCount)) +
+           L" attempts=" +
+           std::to_wstring(bridgeRead(shared_->pathInstallAttempts)) +
+           L" failures=" +
+           std::to_wstring(bridgeRead(shared_->pathInstallFailures)) +
+           L" discovery_ms=" +
+           std::to_wstring(bridgeRead(shared_->pathDiscoveryMs)) +
+           L" hook_avg_us=" +
+           std::to_wstring(bridgeRead(shared_->pathHookAvgUs)) +
+           L" hook_max_us=" +
+           std::to_wstring(bridgeRead(shared_->pathHookMaxUs)) +
+           L" endscene_per_sec=" +
+           std::to_wstring(bridgeRead(shared_->pathEndScenePerSec)) +
+           L" frames_per_sec=" +
+           std::to_wstring(bridgeRead(shared_->pathFramesPerSec));
   }
   void publishPath(bool wanted, const PathRoutePoint *points, int count) {
     if (!shared_)

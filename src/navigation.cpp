@@ -12,6 +12,7 @@ static_assert(sizeof(MmapNavParams) == sizeof(dtNavMeshParams),
 #include <limits>
 #include <iomanip>
 #include <sstream>
+#include <unordered_set>
 
 static_assert(sizeof(dtLink) == 16 && alignof(dtLink) == 4,
               "Legacy ICC tile links require a 16-byte, 4-aligned layout");
@@ -92,9 +93,11 @@ void Navigation::applyQueryFilter(dtQueryFilter &filter) const {
     filter.setAreaCost(kAreaWater, kWaterAreaCost);
     filter.setAreaCost(kAreaSteep, 1.0f);
     filter.setAreaCost(kAreaMagma, 100.0f);
+    filter.setAreaCost(kAreaFence, kFenceAreaCost);
   } else {
     filter.setIncludeFlags(kFlagGround);
     filter.setExcludeFlags(blocked_.empty() ? 0 : kBlockedFlag);
+    filter.setAreaCost(kAreaFence, kFenceAreaCost);
   }
 }
 void Navigation::expireBlocked(uint64_t now) {
@@ -249,7 +252,8 @@ void Navigation::refreshKeepBox() {
     keepMinX_ = keepMaxX_ = keepMinY_ = keepMaxY_ = 0;
 }
 void Navigation::trimLoadedTiles() {
-  if (!lazy_ || !mesh_ || tiles_ <= 192)
+  // Keep marked fence tiles resident for the duration of a cost replan.
+  if (fencePass_ || !lazy_ || !mesh_ || tiles_ <= 192)
     return;
   const float pad = 80.f;
   for (auto &tile : index_) {
@@ -790,7 +794,170 @@ RouteResult Navigation::route(Position start, Position end) {
                                     : "no");
     r.message = msg.str();
   }
+  if (!fencePass_ && vmaps_ && vmaps_->loaded() && r.points.size() >= 2)
+    avoidFenceCrossings(start, end, r);
   return r;
+}
+
+bool Navigation::segmentCrossesLowObstacle(Position a, Position b) const {
+  if (!vmaps_ || !vmaps_->loaded())
+    return false;
+  vmaps_->prepare(a);
+  // Knee band: low fences sit under the generator climb and still hit here.
+  const float heights[] = {0.50f, 0.75f, 1.00f};
+  for (float height : heights) {
+    Position from = a, to = b;
+    from.z += height;
+    to.z += height;
+    if (vmaps_->raycast(from, to).hit)
+      return true;
+  }
+  return false;
+}
+
+int Navigation::countFenceCrossings(const std::vector<Position> &points) const {
+  int crossings = 0;
+  for (size_t i = 1; i < points.size(); ++i)
+    if (segmentCrossesLowObstacle(points[i - 1], points[i]))
+      ++crossings;
+  return crossings;
+}
+
+void Navigation::collectFencePolys(const std::vector<Position> &points,
+                                   std::vector<dtPolyRef> &refs) const {
+  if (!query_ || !mesh_)
+    return;
+  std::unordered_set<dtPolyRef> seen(refs.begin(), refs.end());
+  dtQueryFilter filter;
+  applyQueryFilter(filter);
+  // A pulled segment can sit on a poly edge, so nearest-poly alone can mark
+  // the neighbour and leave the corridor cheap. Cover both sides of the line.
+  const float ext[3] = {2.5f, 3.0f, 2.5f};
+  auto remember = [&](dtPolyRef ref) {
+    if (ref && seen.insert(ref).second)
+      refs.push_back(ref);
+  };
+  for (size_t i = 1; i < points.size(); ++i) {
+    if (!segmentCrossesLowObstacle(points[i - 1], points[i]))
+      continue;
+    const float span = distance(points[i - 1], points[i]);
+    const int samples = std::max(1, int(std::ceil(span / 0.5f)));
+    for (int s = 0; s <= samples; ++s) {
+      const float u = float(s) / float(samples);
+      Position p{points[i - 1].x + (points[i].x - points[i - 1].x) * u,
+                 points[i - 1].y + (points[i].y - points[i - 1].y) * u,
+                 points[i - 1].z + (points[i].z - points[i - 1].z) * u};
+      auto nav = toNav(p);
+      dtPolyRef nearby[64];
+      int nearbyCount = 0;
+      auto nearStatus = query_->queryPolygons(nav.data(), ext, &filter, nearby,
+                                              &nearbyCount, 64);
+      if (dtStatusSucceed(nearStatus) ||
+          dtStatusDetail(nearStatus, DT_BUFFER_TOO_SMALL)) {
+        for (int n = 0; n < nearbyCount; ++n)
+          remember(nearby[n]);
+      }
+    }
+    dtPolyRef startRef = 0;
+    float startNearest[3]{};
+    auto a = toNav(points[i - 1]), b = toNav(points[i]);
+    query_->findNearestPoly(a.data(), ext, &filter, &startRef, startNearest);
+    if (!startRef)
+      continue;
+    float t = 0, normal[3]{};
+    dtPolyRef visited[128];
+    int count = 0;
+    query_->raycast(startRef, a.data(), b.data(), &filter, &t, normal, visited,
+                    &count, 128);
+    for (int v = 0; v < count; ++v)
+      remember(visited[v]);
+  }
+}
+
+void Navigation::avoidFenceCrossings(Position start, Position end,
+                                     RouteResult &route) {
+  const int found = countFenceCrossings(route.points);
+  route.fenceCrossingsFound = found;
+  route.fenceCrossingsAvoided = 0;
+  auto logFence = [&]() {
+    route.message += " fence_crossings_found=" +
+                     std::to_string(route.fenceCrossingsFound) +
+                     " fence_crossings_avoided=" +
+                     std::to_string(route.fenceCrossingsAvoided);
+  };
+  if (found == 0 || !mesh_) {
+    logFence();
+    return;
+  }
+
+  const float originalLength =
+      route.distance > 0.1f ? route.distance : route.straightDistance;
+  std::vector<dtPolyRef> marked;
+  std::vector<unsigned char> originalAreas;
+  auto restore = [&]() {
+    for (size_t i = 0; i < marked.size(); ++i) {
+      unsigned char current = 0;
+      if (dtStatusSucceed(mesh_->getPolyArea(marked[i], &current)))
+        mesh_->setPolyArea(marked[i], originalAreas[i]);
+    }
+    marked.clear();
+    originalAreas.clear();
+  };
+
+  RouteResult best = route;
+  int bestCrossings = found;
+  // Each pass marks the polys the current segments cross. A detour can slide
+  // along a fence and cross it again, so keep marking until the route clears
+  // or the detour is no longer short enough.
+  for (int pass = 0; pass < 8 && bestCrossings > 0; ++pass) {
+    std::vector<dtPolyRef> next;
+    collectFencePolys(best.points, next);
+    bool added = false;
+    for (dtPolyRef ref : next) {
+      bool known = false;
+      for (dtPolyRef have : marked)
+        if (have == ref)
+          known = true;
+      if (known)
+        continue;
+      unsigned char area = 0;
+      if (dtStatusFailed(mesh_->getPolyArea(ref, &area)))
+        continue;
+      marked.push_back(ref);
+      originalAreas.push_back(area);
+      mesh_->setPolyArea(ref, kAreaFence);
+      added = true;
+    }
+    if (!added)
+      break;
+    fencePass_ = true;
+    RouteResult detour = this->route(start, end);
+    fencePass_ = false;
+    const int left = detour.points.size() >= 2 ? countFenceCrossings(detour.points)
+                                               : bestCrossings;
+    const bool usable = detour.points.size() >= 2 &&
+                        (detour.complete || detour.partial) &&
+                        detour.distance > 0.1f &&
+                        (originalLength <= 0.1f ||
+                         detour.distance <= originalLength * kFenceDetourLimit);
+    // A detour can slide along the fence and still clip it. Keep that path as
+    // the next candidate so the following pass marks the new crossing.
+    if (usable && left <= bestCrossings) {
+      best = detour;
+      bestCrossings = left;
+    } else {
+      break;
+    }
+  }
+  restore();
+
+  if (bestCrossings < found) {
+    const int avoided = found - bestCrossings;
+    route = best;
+    route.fenceCrossingsFound = found;
+    route.fenceCrossingsAvoided = avoided;
+  }
+  logFence();
 }
 
 bool Navigation::outdoor() const {
@@ -1260,4 +1427,48 @@ bool Navigation::offsetRoute(std::vector<Position> &points, float margin,
   }
   points = std::move(output);
   return true;
+}
+
+bool Navigation::nearestPoly(Position point, float horizontalYards,
+                             float verticalYards, Position &snapped,
+                             float &distanceOut, unsigned short &flags,
+                             unsigned char &area) {
+  snapped = {};
+  distanceOut = 1e9f;
+  flags = 0;
+  area = 0;
+  if (!query_ || !valid(point))
+    return false;
+  auto a = toNav(point);
+  const float ext[3] = {horizontalYards, verticalYards, horizontalYards};
+  dtQueryFilter filter;
+  applyQueryFilter(filter);
+  dtPolyRef ref = 0;
+  float nearest[3]{};
+  if (dtStatusFailed(query_->findNearestPoly(a.data(), ext, &filter, &ref,
+                                            nearest)) ||
+      !ref)
+    return false;
+  snapped = toWorld(nearest);
+  distanceOut = distance(point, snapped);
+  mesh_->getPolyFlags(ref, &flags);
+  mesh_->getPolyArea(ref, &area);
+  return true;
+}
+
+bool Navigation::snapNear(Position point, float horizontalYards,
+                          float verticalYards, Position &out) {
+  float dist = 0;
+  unsigned short flags = 0;
+  unsigned char area = 0;
+  if (!nearestPoly(point, horizontalYards, verticalYards, out, dist, flags,
+                   area))
+    return false;
+  return std::hypot(out.x - point.x, out.y - point.y) <= horizontalYards + 0.05f &&
+         std::fabs(out.z - point.z) <= verticalYards + 0.05f;
+}
+
+bool Navigation::connected(Position a, Position b) {
+  auto planned = route(a, b);
+  return planned.complete && !planned.partial;
 }

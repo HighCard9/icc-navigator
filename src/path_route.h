@@ -53,3 +53,15 @@ inline void pathRouteEndWrite(volatile long &seq) {
   const long s = pathRouteLoad(seq);
   pathRouteStore(seq, (s | 1L) + 1);
 }
+
+// Device discovery backoff after a failed attempt: 5s, 15s, 60s, then stop.
+inline unsigned pathDiscoverDelayMs(int failures) {
+  if (failures <= 1)
+    return failures <= 0 ? 0u : 5000u;
+  if (failures == 2)
+    return 15000u;
+  if (failures == 3)
+    return 60000u;
+  return 0u;
+}
+inline bool pathDiscoverStopped(int failures) { return failures >= 4; }

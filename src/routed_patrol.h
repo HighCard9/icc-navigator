@@ -14,18 +14,35 @@ struct LoopLegDiag {
   int vertices = 0;
   bool complete = false;
   bool partial = false;
+  bool straightFallback = false;
   float endToGoal = 0;
   int tilesNeeded = 0;
   int tilesLoaded = 0;
+  float startPolyDist = -1;
+  float endPolyDist = -1;
+  unsigned short startFlags = 0, endFlags = 0;
+  unsigned char startArea = 0, endArea = 0;
+  bool disconnected = false;
   std::string clearanceTier;
   std::string clamps;
   std::string message;
+  int fenceCrossingsFound = 0;
+  int fenceCrossingsAvoided = 0;
+};
+
+struct LoopAdjust {
+  int index = 0;
+  Position from{};
+  Position to{};
+  float yards = 0;
 };
 
 struct RoutedPatrolLoop {
   PatrolLoop drawn;
   PatrolLoop routed;
   std::vector<LoopLegDiag> legs;
+  std::vector<LoopAdjust> adjustments;
+  std::vector<std::vector<Position>> failedLegs;
   float drawnLength = 0;
   float routedLength = 0;
   int tilesNeeded = 0;
@@ -71,8 +88,77 @@ inline void appendRoutePoints(std::vector<Position> &out,
   }
 }
 
+inline bool pointNeedsMove(Navigation &nav, Position point, Position prev,
+                           Position next) {
+  Position snapped{};
+  if (!nav.snapNear(point, 1.5f, 15.f, snapped))
+    return true;
+  if (!nav.connected(snapped, prev) || !nav.connected(snapped, next))
+    return true;
+  return false;
+}
+
+inline bool relocateLoopPoint(Navigation &nav, Position original, Position prev,
+                              Position next, Position &out, float &moved) {
+  Position best{};
+  float bestDist = 1e9f;
+  bool found = false;
+  bool foundLinked = false;
+  for (float radius = 2.f; radius <= 10.f; radius += 2.f) {
+    const int samples = 12;
+    for (int i = 0; i < samples; ++i) {
+      const float ang = float(i) * 6.2831853f / float(samples);
+      Position guess{original.x + radius * std::cos(ang),
+                     original.y + radius * std::sin(ang), original.z};
+      Position hit{};
+      if (!nav.snapNear(guess, 1.5f, 15.f, hit))
+        continue;
+      const float dist =
+          std::hypot(hit.x - original.x, hit.y - original.y);
+      if (dist > 10.05f)
+        continue;
+      const bool linked =
+          nav.connected(prev, hit) && nav.connected(hit, next);
+      if (linked && (!foundLinked || dist < bestDist)) {
+        best = hit;
+        bestDist = dist;
+        found = foundLinked = true;
+      } else if (!foundLinked && dist < bestDist) {
+        best = hit;
+        bestDist = dist;
+        found = true;
+      }
+    }
+    if (foundLinked)
+      break;
+  }
+  if (!found)
+    return false;
+  out = best;
+  moved = bestDist;
+  return true;
+}
+
+inline void describeFailedLeg(Navigation &nav, LoopLegDiag &diag) {
+  Position snap{};
+  nav.nearestPoly(diag.from, 20.f, 20.f, snap, diag.startPolyDist,
+                  diag.startFlags, diag.startArea);
+  nav.nearestPoly(diag.to, 20.f, 20.f, snap, diag.endPolyDist, diag.endFlags,
+                  diag.endArea);
+  diag.disconnected = !nav.connected(diag.from, diag.to);
+  std::ostringstream s;
+  s << diag.message << " from=" << diag.from.x << "," << diag.from.y << ","
+    << diag.from.z << " to=" << diag.to.x << "," << diag.to.y << "," << diag.to.z
+    << " start_poly=" << diag.startPolyDist << " end_poly=" << diag.endPolyDist
+    << " start_flags=" << diag.startFlags << " end_flags=" << diag.endFlags
+    << " start_area=" << int(diag.startArea) << " end_area=" << int(diag.endArea)
+    << " disconnected=" << (diag.disconnected ? 1 : 0);
+  diag.message = s.str();
+}
+
 inline RoutedPatrolLoop planRoutedPatrol(Navigation &nav,
-                                         const PatrolLoop &drawn) {
+                                         const PatrolLoop &drawnIn) {
+  PatrolLoop drawn = drawnIn;
   RoutedPatrolLoop out;
   out.drawn = drawn;
   out.drawnLength = drawn.length();
@@ -90,8 +176,29 @@ inline RoutedPatrolLoop planRoutedPatrol(Navigation &nav,
   nav.countTilesInBox(minX - 400.f, maxX + 400.f, minY - 400.f, maxY + 400.f,
                       out.tilesNeeded, out.tilesLoaded);
 
+  std::vector<Position> pts = drawn.points();
+  for (size_t i = 0; i < pts.size(); ++i) {
+    Position prev = pts[(i + pts.size() - 1) % pts.size()];
+    Position next = pts[(i + 1) % pts.size()];
+    if (!pointNeedsMove(nav, pts[i], prev, next))
+      continue;
+    Position moved{};
+    float yards = 0;
+    if (!relocateLoopPoint(nav, pts[i], prev, next, moved, yards)) {
+      std::ostringstream s;
+      s << "Patrol point " << (i + 1)
+        << " has no walkable candidate within 10 yd.";
+      out.message = s.str();
+      out.drawn = drawn;
+      return out;
+    }
+    out.adjustments.push_back({int(i + 1), pts[i], moved, yards});
+    pts[i] = moved;
+  }
+  drawn.setPoints(pts);
+  out.drawn = drawn;
+
   std::vector<Position> concat;
-  const auto &pts = drawn.points();
   for (size_t i = 0; i < pts.size(); ++i) {
     Position from = pts[i];
     Position to = pts[(i + 1) % pts.size()];
@@ -102,10 +209,44 @@ inline RoutedPatrolLoop planRoutedPatrol(Navigation &nav,
       nav.prepareCorridor(from, to, 800.f);
       leg = nav.route(from, to);
     }
+    if (!leg.complete || leg.partial || leg.points.size() < 2) {
+      Position wideFrom = from, wideTo = to;
+      nav.snapNear(from, 8.f, 20.f, wideFrom);
+      nav.snapNear(to, 8.f, 20.f, wideTo);
+      auto retry = nav.route(wideFrom, wideTo);
+      if (retry.complete && !retry.partial && retry.points.size() >= 2)
+        leg = retry;
+      else if (retry.partial && retry.points.size() >= 2)
+        leg = retry;
+    }
+    if ((!leg.complete || leg.points.size() < 2)) {
+      Position movedFrom = from, movedTo = to;
+      float unused = 0;
+      const bool movedA =
+          relocateLoopPoint(nav, from, pts[(i + pts.size() - 1) % pts.size()],
+                            to, movedFrom, unused);
+      const bool movedB =
+          relocateLoopPoint(nav, to, from, pts[(i + 2) % pts.size()], movedTo,
+                            unused);
+      if (movedA || movedB) {
+        auto retry = nav.route(movedA ? movedFrom : from, movedB ? movedTo : to);
+        if (retry.points.size() >= 2)
+          leg = retry;
+        if (movedA) {
+          pts[i] = movedFrom;
+          from = movedFrom;
+        }
+        if (movedB) {
+          pts[(i + 1) % pts.size()] = movedTo;
+          to = movedTo;
+        }
+      }
+    }
     LoopLegDiag diag;
     diag.from = from;
     diag.to = to;
-    diag.straight = leg.straightDistance;
+    diag.straight = leg.straightDistance > 0 ? leg.straightDistance
+                                             : std::hypot(to.x - from.x, to.y - from.y);
     diag.pathLength = leg.distance;
     diag.vertices = leg.vertexCount;
     diag.complete = leg.complete;
@@ -116,15 +257,21 @@ inline RoutedPatrolLoop planRoutedPatrol(Navigation &nav,
     diag.clearanceTier = leg.clearanceTier;
     diag.clamps = leg.clamps;
     diag.message = leg.message;
-    out.legs.push_back(diag);
-    if (!leg.complete || leg.partial || leg.points.size() < 2) {
-      std::ostringstream s;
-      s << "Patrol leg " << (i + 1) << " failed: " << leg.message;
-      out.message = s.str();
-      return out;
+    diag.fenceCrossingsFound = leg.fenceCrossingsFound;
+    diag.fenceCrossingsAvoided = leg.fenceCrossingsAvoided;
+    if (leg.points.size() >= 2 && (leg.complete || leg.partial)) {
+      appendRoutePoints(concat, leg.points);
+    } else {
+      diag.straightFallback = true;
+      describeFailedLeg(nav, diag);
+      std::vector<Position> straight{from, to};
+      out.failedLegs.push_back(straight);
+      appendRoutePoints(concat, straight);
     }
-    appendRoutePoints(concat, leg.points);
+    out.legs.push_back(diag);
   }
+  drawn.setPoints(pts);
+  out.drawn = drawn;
   if (concat.size() >= 2) {
     const float close = std::hypot(concat.front().x - concat.back().x,
                                    concat.front().y - concat.back().y);
@@ -138,10 +285,17 @@ inline RoutedPatrolLoop planRoutedPatrol(Navigation &nav,
     return out;
   }
   out.complete = true;
+  int fenceFound = 0, fenceAvoided = 0;
+  for (const auto &leg : out.legs) {
+    fenceFound += leg.fenceCrossingsFound;
+    fenceAvoided += leg.fenceCrossingsAvoided;
+  }
   std::ostringstream s;
   s << "Routed closed patrol loop: " << out.legs.size() << " legs, drawn "
     << int(out.drawnLength) << " yd, navmesh " << int(out.routedLength)
-    << " yd, tiles " << out.tilesLoaded << "/" << out.tilesNeeded;
+    << " yd, tiles " << out.tilesLoaded << "/" << out.tilesNeeded
+    << " fence_crossings_found=" << fenceFound
+    << " fence_crossings_avoided=" << fenceAvoided;
   out.message = s.str();
   return out;
 }

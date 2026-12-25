@@ -23,12 +23,16 @@ struct BridgeShared {
   unsigned char harvestRightClickLive[32], harvestObjectPtrLive[32];
   volatile LONG pathDrawWanted, pathHookStatus, pathDevice, pathFrames;
   volatile LONG pathRouteVersion, pathRouteSeq, pathRouteCount;
+  volatile LONG pathInstallAttempts, pathInstallFailures, pathDiscoveryMs;
+  volatile LONG pathHookAvgUs, pathHookMaxUs, pathEndScenePerSec;
+  volatile LONG pathFramesPerSec;
   PathRoutePoint pathPoints[kPathRouteMaxPoints];
 };
-static_assert(sizeof(BridgeShared) == 264 + 28 + sizeof(PathRoutePoint) * 512,
+static_assert(sizeof(BridgeShared) ==
+                  264 + 28 + 28 + sizeof(PathRoutePoint) * 512,
               "IPC layout");
 constexpr uint32_t BridgeMagic = 0x49434342;
-constexpr uint32_t BridgeVersion = 6;
+constexpr uint32_t BridgeVersion = 7;
 constexpr const wchar_t *BridgeMessage = L"ICCNavigator.InputBridge.2";
 inline LONG bridgeRead(volatile LONG &v) {
   return InterlockedCompareExchange(&v, 0, 0);
