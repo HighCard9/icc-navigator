@@ -182,7 +182,7 @@ stop manually in WoW or close that client. Native calls and cursor isolation sti
 need live Windows validation; compile checks cannot establish crash-free behavior.
 
 FOREGROUND MODE
-Select foreground mouse (faster turns), start the countdown, then focus WoW.
+Background WASD is the only movement mode. WoW may stay unfocused.
 This retains the previous SendInput W/right-mouse implementation.
 F8 or focus loss requests release. Leave your mouse alone during foreground control.
 

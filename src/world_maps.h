@@ -119,31 +119,24 @@ zonesForViewport(const WorldMapCatalog &catalog, int mapId, float minX,
   std::vector<const WorldMapLayer *> zones;
   if (mode != WorldMapMode::Auto)
     return zones;
-  const bool zoomedIn = viewSpan <= 2800.0;
-  bool focusInZone = false;
+  // Prefer the smallest zone that contains the player. Drawing every
+  // overlapping zone on top of the continent made the canvas unreadable.
+  const WorldMapLayer *best = nullptr;
   for (const auto &layer : catalog.layers) {
     if (layer.continent() || layer.displayContinent() != mapId)
       continue;
-    if (layer.contains(focusX, focusY))
-      focusInZone = true;
-  }
-  if (!zoomedIn && !focusInZone)
-    return zones;
-  for (const auto &layer : catalog.layers) {
-    if (layer.continent() || layer.displayContinent() != mapId)
+    if (!layer.contains(focusX, focusY))
       continue;
-    const float yMin = std::min(layer.locLeft, layer.locRight);
-    const float yMax = std::max(layer.locLeft, layer.locRight);
-    const float xMin = std::min(layer.locTop, layer.locBottom);
-    const float xMax = std::max(layer.locTop, layer.locBottom);
-    if (xMax < minX || xMin > maxX || yMax < minY || yMin > maxY)
-      continue;
-    zones.push_back(&layer);
+    if (!best || layer.areaYards() < best->areaYards())
+      best = &layer;
   }
-  std::sort(zones.begin(), zones.end(),
-            [](const WorldMapLayer *a, const WorldMapLayer *b) {
-              return a->areaYards() > b->areaYards();
-            });
+  if (best)
+    zones.push_back(best);
+  (void)minX;
+  (void)maxX;
+  (void)minY;
+  (void)maxY;
+  (void)viewSpan;
   return zones;
 }
 

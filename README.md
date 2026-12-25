@@ -48,7 +48,7 @@ Use **WoW map: Auto (Continent + Zone)**, **Continent Only**, or **Off**, and **
 
 Choose **Movement: Background WASD (PostMessage)** to walk with posted `W`/`A`/`D` keys. This mode never calls `SetForegroundWindow` or `SendInput`, so the selected WoW window can stay unfocused while other clients run. The gather interact key (default `G`) is posted the same way. Foreground W + mouse remains available.
 
-Keyboard turning estimates the live A/D turn rate, uses timed pulses with stop anticipation, and keeps `W` held through gentle curves. `F8`, arrival, stop, and client disconnect release every held key.
+Background WASD is the only movement mode. Keyboard turning estimates the live A/D turn rate, uses timed pulses with stop anticipation, and keeps `W` held through gentle curves. `F8`, arrival, stop, and client disconnect release every held key.
 
 On outdoor continents, movement toward a clicked destination or gather leg replans from the live position about every 1.2 seconds, and immediately after an off-route slip, Z-drop, brief stall, or forward-guard block. Waypoints are replaced in place so `W` can stay down when the new heading is still aligned. Hard-stop happens only after repeated replan failures, a stuck recovery loop, or `F8`.
 
@@ -64,7 +64,7 @@ The patrol is a closed loop parameterized by arc length. After a harvest the cha
 
 ## Outdoor continents in 0.9.0
 
-Select Eastern Kingdoms (map 0), Kalimdor (map 1), Outland (map 530), Northrend (map 571), or Icecrown Citadel (map 631). Attach a character, click the map to place a destination marker, then **Start move**. The route is planned from the live player position and walked with the existing W + right-mouse steering. Click-to-Move is not used. Outdoor map clicks snap to the walkable height at that `(x, y)`, preferring the layer nearest the player. Narrow outdoor passes fall back from 1.25-yard clearance to 0.6 yards and then the walkable centerline. The default movement mode is foreground W + mouse.
+Select Eastern Kingdoms (map 0), Kalimdor (map 1), Outland (map 530), Northrend (map 571), or Icecrown Citadel (map 631). Attach a character, click the map to place a destination marker, then **Start move**. The route is planned from the live player position and walked with Background WASD. Click-to-Move is not used. Outdoor map clicks snap to the walkable height at that `(x, y)`, preferring the layer nearest the player. Narrow outdoor passes fall back from 1.25-yard clearance to 0.6 yards and then the walkable centerline.
 
 Outdoor meshes load tiles around the player, the visible map, and the current route so a full continent does not have to sit in memory at once. The bundled Stormwind subset in `data/mmaps` still works when a full Eastern Kingdoms drop is absent. If both exist, the dataset with more map-0 tiles is used.
 

@@ -53,7 +53,7 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               GATHER = 138, GATHER_STOP = 139, LOOP_DRAW = 140, LOOP_CLEAR = 141,
               LOOP_SAVE = 142, LOOP_LOAD = 143, HILLSBRAD = 144,
               PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
-              SHOW_NAVMESH = 148, HARVEST_DLL = 149;
+              SHOW_NAVMESH = 148, HARVEST_DLL = 149, ADVANCED = 150;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -83,7 +83,8 @@ bool capturedStart = false, capturedEnd = false;
 bool fillingCoordinates = false, hotkeyReady = false, hotkeyRegistered = false,
      inputReady = false;
 bool backgroundInputReady = false, backgroundMouse = false;
-bool wasdInputReady = false, backgroundWasd = false;
+bool wasdInputReady = false, backgroundWasd = true;
+bool advancedOpen = false;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
 bool gatherMode = false, drawingLoop = false;
@@ -148,21 +149,12 @@ BackgroundInput backgroundInput;
 PostMessageWasdInput wasdInput;
 BackgroundMouseProbe backgroundProbe;
 WasdSteering wasdSteering;
-bool movementWorkerReady() {
-  if (backgroundWasd)
-    return wasdInputReady;
-  return backgroundMouse ? backgroundInputReady : inputReady;
-}
-bool unfocusedMovement() { return backgroundMouse || backgroundWasd; }
+bool movementWorkerReady() { return wasdInputReady; }
+bool unfocusedMovement() { return true; }
 bool outdoorLiveReroute() {
   return outdoorMapId(mapProfiles[selectedMap].id);
 }
-const char *movementModeName() {
-  if (backgroundWasd)
-    return "Background WASD (PostMessage)";
-  return backgroundMouse ? "background native W + mouse (experimental)"
-                         : "foreground mouse";
-}
+const char *movementModeName() { return "Background WASD (PostMessage)"; }
 RouteFollower follower;
 MouseSteering mouseSteering;
 bool postSteer() { return backgroundWasd || gatherPostSteer; }
@@ -390,11 +382,7 @@ void pulseJump() {
   else if (!backgroundMouse)
     keyboard.pulseJump();
 }
-int currentFault() {
-  if (backgroundWasd || gatherPostSteer)
-    return wasdInput.fault();
-  return backgroundMouse ? backgroundInput.fault() : keyboard.fault();
-}
+int currentFault() { return wasdInput.fault(); }
 void refreshWasdHeartbeat() {
   if (backgroundWasd)
     wasdInput.heartbeat();
@@ -1619,11 +1607,7 @@ void movementTick() {
       return;
     }
     std::wstring inputError;
-    if (backgroundWasd && !wasdInput.begin(*client, inputError)) {
-      stopMovement(inputError);
-      return;
-    }
-    if (backgroundMouse && !backgroundInput.begin(*client, inputError)) {
+    if (!wasdInput.begin(*client, inputError)) {
       stopMovement(inputError);
       return;
     }
@@ -1638,9 +1622,8 @@ void movementTick() {
     dllHarvestResult = HarvestIdle;
     harvestAttachDiag = L"dll harvest off";
     if (harvestViaDll && gatherMode) {
-      const bool already = backgroundMouse && backgroundInput.attached();
-      if (already || backgroundInput.beginHarvest(*client, inputError)) {
-        harvestBridgeStarted = !already;
+      if (backgroundInput.beginHarvest(*client, inputError)) {
+        harvestBridgeStarted = true;
         harvestAttachDiag = L"dll harvest attached. " + backgroundInput.attachReport();
       } else {
         harvestAttachDiag = L"dll harvest attach failed: " + inputError + L" " +
@@ -1650,26 +1633,15 @@ void movementTick() {
       moveDiag.event(GetTickCount64(), "harvest", narrow(harvestAttachDiag));
       SetWindowTextW(movementLabel, harvestAttachDiag.c_str());
     }
-    if (!unfocusedMovement() && !keyboard.begin(movementPid)) {
-      stopMovement(L"Could not start input control. Release W and mouse "
-                   L"buttons, focus WoW, then retry.");
-      return;
-    }
     now = GetTickCount64();
     mouseWarmupUntil = now + 250;
     warmupPosition = client->state.position;
-    if (backgroundMouse)
-      backgroundProbe.begin(client->state, now);
     lastMotionLog = 0;
     followerStarted = false;
     lastGroundCheck = now;
     armed = false;
     moving = true;
-    log((backgroundWasd ? L"Background WASD started for PID "
-                        : backgroundMouse
-                              ? L"Background native W + mouse test started for PID "
-                              : L"Mouse movement started for PID ") +
-        std::to_wstring(movementPid));
+    log(L"Background WASD started for PID " + std::to_wstring(movementPid));
   }
   int fault = currentFault();
   if (fault) {
@@ -1682,19 +1654,12 @@ void movementTick() {
       // Gathering keeps running through manual keyboard/mouse use, focus
       // changes, watchdog blips, and PostMessage retries. F8, Stop, a closed
       // WoW process, and character death remain the stop conditions.
-      if (backgroundWasd) {
-        if (fault == 1 && !wasdInput.resume()) {
-          stopMovement(L"Movement client is unavailable.");
-          return;
-        }
-        if (fault != 1)
-          wasdInput.resume();
-      } else if (!backgroundMouse) {
-        if (gatherPostSteer)
-          wasdInput.resume();
-        else
-          keyboard.resume();
+      if (fault == 1 && !wasdInput.resume()) {
+        stopMovement(L"Movement client is unavailable.");
+        return;
       }
+      if (fault != 1)
+        wasdInput.resume();
     } else if (backgroundWasd) {
       const wchar_t *reasons[] = {
           L"",
@@ -2319,7 +2284,8 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return;
       drawWorldMapLayer(dc, src, bmp->bitmap, bmp->width, bmp->height, dest);
     };
-    drawLayer(findContinentLayer(worldMaps, mapId));
+      if (worldMapMode != WorldMapMode::Auto)
+        drawLayer(findContinentLayer(worldMaps, mapId));
     if (worldMapMode == WorldMapMode::Auto && pixels > 0) {
       const float halfH = float(rc.bottom / (2 * pixels));
       const float halfW = float(rc.right / (2 * pixels));
@@ -2336,6 +2302,8 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                     worldMapMode);
       for (auto *zone : zones)
         drawLayer(zone);
+      if (zones.empty())
+        drawLayer(findContinentLayer(worldMaps, mapId));
     }
     DeleteDC(src);
   }
@@ -2549,37 +2517,13 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
        << L" ground mesh  |  floor Z "
        << std::fixed << std::setprecision(1) << floorZ << L"  |  "
        << static_cast<int>(viewSpan) << L" yd view";
-  textAt(dc, 12, 12, info.str(), TEXT, smallFont);
-  textAt(dc, 12, 34,
-         drawingLoop ? L"Click map to add patrol waypoints     Green: closed "
-                       L"loop     Right-drag pans"
-                     : L"Click map to place destination     Cyan: route     "
-                       L"Amber: marker     Right-drag pans",
-         MUTED, smallFont);
-  std::wstring objectStatus =
-      L"Select an attached character for Coldflame scans.";
-  if (nearbyPid) {
-    if (observations)
-      objectStatus =
-          L"Coldflame triggers: " + std::to_wstring(flames) + L" (visible " +
-          std::to_wstring(visibleFlames) + L")  |  NPCs: " +
-          std::to_wstring(npcs) +
-          (observations->complete ? L"  |  Scan OK" : L"  |  PARTIAL scan");
-    else
-      objectStatus = L"No fresh scan. Check character / loading state.";
-  }
-  textAt(dc, 12, 55, objectStatus, RGB(90, 184, 255), smallFont);
-  textAt(dc, 12, 76,
-         L"Blue: emitter. Fading blue: estimated trail history. No auto dodge.",
-         MUTED, smallFont);
+  if (advancedOpen)
+    textAt(dc, 12, 12, info.str(), TEXT, smallFont);
+  if (drawingLoop)
+    textAt(dc, 12, advancedOpen ? 34 : 12, L"Click the map to add loop points",
+           MUTED, smallFont);
   if (outdoor && !worldMaps.loaded)
-    textAt(dc, 12, 96, widen(worldMaps.status), RGB(255, 196, 120), smallFont);
-  else if (drawWowMap)
-    textAt(dc, 12, 96,
-           worldMapMode == WorldMapMode::Auto
-               ? L"WoW map: continent + zone artwork. Click to set destination."
-               : L"WoW map: continent artwork. Click to set destination.",
-           RGB(232, 220, 180), smallFont);
+    textAt(dc, 12, 34, widen(worldMaps.status), RGB(255, 196, 120), smallFont);
   BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
   SelectObject(dc, oldBmp);
   DeleteObject(bmp);
@@ -2587,53 +2531,64 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   EndPaint(h, &ps);
   return 0;
 }
+void showAdvanced(bool show) {
+  const int ids[] = {DETACH,     INTERACT_KEY, OVERLAY,     OVERLAY_RANGE,
+                     SHOW_NPCS, SHOW_NAVMESH, WORLDMAP_MODE, TRAIL_HISTORY,
+                     CENTER_LIVE, ZOOM_IN,    ZOOM_OUT,     DPS,
+                     LIVE_START, LIVE_END,    PLAN,         SAMPLE,
+                     MOVE,      300,          301,          302,
+                     303,       304,          305,          ROSTER};
+  for (int id : ids)
+    if (HWND item = GetDlgItem(mainWindow, id))
+      ShowWindow(item, show ? SW_SHOW : SW_HIDE);
+}
 void layout() {
   RECT r;
   GetClientRect(mainWindow, &r);
   int w = static_cast<int>(r.right / scale),
       h = static_cast<int>(r.bottom / scale);
-  place(MAP_SELECT, 700, 42, w - 724, 180);
-  place(PROCESSES, 24, 100, 340, 240);
-  place(REFRESH, 374, 99, 100, 30);
-  place(ATTACH, 484, 99, 130, 30);
-  place(DETACH, 624, 99, 140, 30);
-  place(EXPORT, w - 190, 99, 166, 30);
-  place(200, 24, 140, w - 48, 40);
-  place(ROSTER, 24, 184, w - 48, 116);
+  const int side = 292;
+  place(PROCESSES, 16, 52, side - 32, 220);
+  place(REFRESH, 16, 84, 84, 28);
+  place(ATTACH, 108, 84, side - 124, 28);
+  place(MAP_SELECT, 16, 124, side - 32, 180);
+  place(PROFESSION, 16, 160, side - 32, 120);
+  place(LOOP_DRAW, 16, 200, 126, 28);
+  place(LOOP_LOAD, 150, 200, 126, 28);
+  place(LOOP_SAVE, 16, 236, 126, 28);
+  place(LOOP_CLEAR, 150, 236, 126, 28);
+  place(HILLSBRAD, 16, 272, side - 32, 28);
+  place(HARVEST_DLL, 16, 310, side - 32, 22);
+  place(GATHER, 16, 342, 126, 32);
+  place(STOP, 150, 342, 126, 32);
+  place(EXPORT, 16, 384, side - 32, 30);
+  place(204, 16, 426, side - 32, 72);
+  place(201, 16, 502, side - 32, 48);
+  place(ADVANCED, 16, 558, side - 32, 28);
+  place(DETACH, 16, 598, side - 32, 26);
+  place(INTERACT_KEY, 16, 632, 80, 24);
+  place(OVERLAY, 104, 632, side - 120, 24);
+  place(OVERLAY_RANGE, 16, 662, side - 32, 120);
+  place(SHOW_NPCS, 16, 694, side - 32, 22);
+  place(SHOW_NAVMESH, 16, 720, side - 32, 22);
+  place(WORLDMAP_MODE, 16, 748, side - 32, 120);
+  place(TRAIL_HISTORY, 16, 780, side - 32, 120);
+  place(CENTER_LIVE, 16, 812, 126, 26);
+  place(ZOOM_IN, 150, 812, 60, 26);
+  place(ZOOM_OUT, 216, 812, 60, 26);
+  place(DPS, 16, 846, side - 32, 26);
+  place(ROSTER, 16, 880, side - 32, 70);
   for (int i = 0; i < 6; ++i)
-    place(300 + i, 24 + (i % 3) * 104, 361 + (i / 3) * 91, 96, 29);
-  place(LIVE_START, 24, 398, 304, 29);
-  place(LIVE_END, 24, 489, 304, 29);
-  place(PLAN, 24, 541, 148, 35);
-  place(SAMPLE, 180, 541, 148, 35);
-  place(MOVE, 24, 589, 148, 33);
-  place(STOP, 180, 589, 148, 33);
-  place(DPS, 24, 630, 304, 33);
-  place(PROFESSION, 24, 668, 148, 120);
-  place(INTERACT_KEY, 180, 668, 148, 26);
-  place(LOOP_DRAW, 24, 700, 148, 28);
-  place(LOOP_CLEAR, 180, 700, 148, 28);
-  place(LOOP_SAVE, 24, 732, 148, 28);
-  place(LOOP_LOAD, 180, 732, 148, 28);
-  place(HILLSBRAD, 24, 764, 148, 28);
-  place(GATHER, 180, 764, 148, 28);
-  place(HARVEST_DLL, 24, 798, 304, 22);
-  place(204, 24, 822, 304, 70);
-  place(201, 24, 896, 304, std::max(40, h - 940));
-  place(ZOOM_IN, 350, 304, 90, 27);
-  place(ZOOM_OUT, 448, 304, 90, 27);
-  place(MOVE_MODE, 550, 304, w - 574, 160);
-  place(CENTER_LIVE, 350, 341, 120, 27);
-  place(SHOW_NPCS, 480, 341, 230, 27);
-  place(TRAIL_HISTORY, 720, 341, w - 744, 180);
-  place(OVERLAY, 350, 376, 260, 27);
-  place(OVERLAY_RANGE, 630, 376, w - 654, 180);
-  place(WORLDMAP_MODE, 350, 407, 250, 140);
-  place(SHOW_NAVMESH, 610, 407, 220, 24);
-  place(205, 350, 433, w - 374, 22);
-  place(202, 350, h - 43, w - 374, 25);
-  MoveWindow(canvas, D(350), D(459), D(std::max(100, w - 374)),
-             D(std::max(150, h - 516)), TRUE);
+    place(300 + i, 16 + (i % 3) * 88, 958 + (i / 3) * 30, 82, 24);
+  place(LIVE_START, 16, 1022, side - 32, 24);
+  place(LIVE_END, 16, 1050, side - 32, 24);
+  place(PLAN, 16, 1078, 126, 24);
+  place(SAMPLE, 150, 1078, 126, 24);
+  place(MOVE, 16, 1106, side - 32, 24);
+  place(202, side + 12, h - 28, w - side - 28, 20);
+  MoveWindow(canvas, D(side + 12), D(16), D(std::max(120, w - side - 28)),
+             D(std::max(160, h - 52)), TRUE);
+  showAdvanced(advancedOpen);
   InvalidateRect(mainWindow, nullptr, TRUE);
 }
 LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2649,9 +2604,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     processCombo = child(L"COMBOBOX", L"", PROCESSES,
                          CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP);
     child(L"BUTTON", L"Refresh", REFRESH, WS_TABSTOP);
-    child(L"BUTTON", L"Attach client", ATTACH, WS_TABSTOP);
+    child(L"BUTTON", L"Attach", ATTACH, WS_TABSTOP);
     child(L"BUTTON", L"Detach selected", DETACH, WS_TABSTOP);
     child(L"BUTTON", L"Export diagnostics", EXPORT, WS_TABSTOP);
+    child(L"BUTTON", L"Advanced", ADVANCED, WS_TABSTOP);
     statusLabel = child(L"STATIC", attachStatus.c_str(), 200);
     roster =
         child(L"LISTBOX", L"", ROSTER,
@@ -2682,18 +2638,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Start gathering", GATHER, WS_TABSTOP);
     child(L"BUTTON", L"Harvest via DLL", HARVEST_DLL,
           BS_AUTOCHECKBOX | WS_TABSTOP);
-    movementCombo =
-        child(L"COMBOBOX", L"", MOVE_MODE, CBS_DROPDOWNLIST | WS_TABSTOP);
-    SendMessageW(
-        movementCombo, CB_ADDSTRING, 0,
-        reinterpret_cast<LPARAM>(L"Movement: foreground mouse (faster turns)"));
-    SendMessageW(movementCombo, CB_ADDSTRING, 0,
-                 reinterpret_cast<LPARAM>(
-                     L"Movement: background native W + mouse (test)"));
-    SendMessageW(movementCombo, CB_ADDSTRING, 0,
-                 reinterpret_cast<LPARAM>(
-                     L"Movement: Background WASD (PostMessage)"));
-    SendMessageW(movementCombo, CB_SETCURSEL, 0, 0);
+    SendMessageW(GetDlgItem(h, HARVEST_DLL), BM_SETCHECK, BST_CHECKED, 0);
+    harvestViaDll = true;
     child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
     child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
     routeLabel = child(L"STATIC", routeStatus.c_str(), 201);
@@ -2880,23 +2826,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                  BST_CHECKED;
       InvalidateRect(canvas, nullptr, FALSE);
       break;
-    case MOVE_MODE:
-      if (HIWORD(wp) == CBN_SELCHANGE && !armed && !moving) {
-        auto mode = SendMessageW(movementCombo, CB_GETCURSEL, 0, 0);
-        backgroundMouse = mode == 1;
-        backgroundWasd = mode == 2;
-        movementStatus =
-            backgroundWasd
-                ? L"Background WASD (PostMessage). WoW may stay unfocused so "
-                  L"several clients can run together. No CTM or DLL. F8 stops."
-                : backgroundMouse
-                      ? L"Background W + mouse compatibility test. Keep WoW "
-                        L"unminimized and Navigator in front. No CTM. F8 stops."
-                      : L"Faster mouse steering. Keep the selected WoW window "
-                        L"focused. F8 stops.";
-        SetWindowTextW(movementLabel, movementStatus.c_str());
-        movementControls();
-      }
+    case ADVANCED:
+      advancedOpen = !advancedOpen;
+      layout();
       break;
     case GATHER:
       startGather();
@@ -3155,7 +3087,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator",       L"ICC Navigator 0.13.0 - Routed gather loop",
+      0, L"ICCNavigator",       L"ICC Navigator",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
       D(1140), D(1080), nullptr, nullptr, instance, nullptr);
   if (!window)
