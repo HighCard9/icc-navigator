@@ -1,3 +1,8 @@
+ICC NAVIGATOR 0.11.0 EXPERIMENTAL -- BACKGROUND WASD AND OUTDOOR RECOVERY
+Choose Background WASD (PostMessage) to steer unfocused WoW clients with W/A/D.
+Outdoor trips replan after hill slips. Distant outdoor clicks snap up to 20 yards
+onto walkable ground after loading destination and corridor tiles. F8 stops.
+
 ICC NAVIGATOR 0.10.0 EXPERIMENTAL -- OUTDOOR GATHERING
 Load the Hillsbrad loop or draw a closed patrol on maps 0/1/530/571.
 Start gathering to scan herb/ore GameObjects, walk with W + right-mouse,

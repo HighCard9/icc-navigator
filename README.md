@@ -1,7 +1,17 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.10.0 experimental** adds a closed-loop herb and ore gathering patrol on the four outdoor continents, on top of live ground navigation, Icecrown Citadel, Stormwind, the world overlay, and W + right-mouse movement.
+Version **0.11.0 experimental** adds Background WASD (PostMessage) steering, outdoor live rerouting after hill slips, and wider outdoor destination snaps, on top of gathering, live ground navigation, Icecrown Citadel, Stormwind, the world overlay, and W + right-mouse movement.
+
+## Background WASD and outdoor recovery in 0.11.0
+
+Choose **Movement: Background WASD (PostMessage)** to walk with posted `W`/`A`/`D` keys. This mode never calls `SetForegroundWindow` or `SendInput`, so the selected WoW window can stay unfocused while other clients run. The gather interact key (default `G`) is posted the same way. Foreground W + mouse remains available.
+
+Keyboard turning estimates the live A/D turn rate, uses timed pulses with stop anticipation, and keeps `W` held through gentle curves. `F8`, arrival, stop, and client disconnect release every held key.
+
+On outdoor continents, movement toward a clicked destination or gather leg replans from the live position about every 1.2 seconds, and immediately after an off-route slip, Z-drop, brief stall, or forward-guard block. Waypoints are replaced in place so `W` can stay down when the new heading is still aligned. Hard-stop happens only after repeated replan failures, a stuck recovery loop, or `F8`.
+
+Outdoor destination clicks load tiles around the goal and along the start-to-goal corridor first. Clicks up to about 20 yards from walkable ground, including roofs, canals, trees, and steep banks, snap to the nearest street or terrain instead of failing with `Endpoint is too far from walkable ground`.
 
 ## Herb and ore gathering in 0.10.0
 

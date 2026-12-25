@@ -1,0 +1,127 @@
+#pragma once
+#include "movement.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+struct WasdKeys {
+  bool w = false, a = false, d = false;
+  bool any() const { return w || a || d; }
+};
+
+// Keyboard steering for unfocused PostMessage WASD. Facing increases to the
+// left, so A turns positive heading error and D turns negative error.
+class WasdSteering {
+public:
+  static constexpr float kDefaultTurnRate = 3.14159265f;
+  static constexpr float kEnter = 0.080f;
+  static constexpr float kExit = 0.035f;
+  static constexpr float kSharp = 1.04719755f; // 60 degrees
+  static constexpr uint64_t kLeadMs = 40;
+  static constexpr uint64_t kSettleMs = 45;
+  static constexpr uint64_t kHoldMs = 90;
+  static constexpr uint64_t kMinPulseMs = 16;
+
+private:
+  float turnRate_ = kDefaultTurnRate;
+  float previousFacing_ = 0;
+  uint64_t previousTime_ = 0;
+  uint64_t pulseUntil_ = 0, settleUntil_ = 0;
+  int turnDir_ = 0; // +1 A, -1 D
+  bool turning_ = false, continuous_ = false, calibrated_ = false;
+  bool aHeld_ = false, dHeld_ = false;
+  unsigned samples_ = 0;
+
+  float leadRadians() const { return turnRate_ * (float(kLeadMs) / 1000.0f); }
+  void releaseTurn() {
+    turning_ = continuous_ = false;
+    turnDir_ = 0;
+    pulseUntil_ = 0;
+    aHeld_ = dHeld_ = false;
+  }
+  void observe(float facing, uint64_t now) {
+    if (!previousTime_ || now <= previousTime_) {
+      previousFacing_ = facing;
+      previousTime_ = now;
+      return;
+    }
+    const float dt = (now - previousTime_) / 1000.0f;
+    const float delta = RouteFollower::angle(facing - previousFacing_);
+    previousFacing_ = facing;
+    previousTime_ = now;
+    if (!(aHeld_ || dHeld_) || dt < 0.02f || dt > 0.25f)
+      return;
+    const float signedRate = (aHeld_ ? delta : -delta) / dt;
+    if (signedRate < 1.0f || signedRate > 8.0f)
+      return;
+    const float mix = samples_ < 3 ? 0.45f : 0.22f;
+    turnRate_ = std::clamp((1.0f - mix) * turnRate_ + mix * signedRate, 1.2f,
+                           6.5f);
+    ++samples_;
+    calibrated_ = samples_ >= 2;
+  }
+
+public:
+  void reset(float facing, uint64_t now = 0) {
+    turnRate_ = kDefaultTurnRate;
+    previousFacing_ = facing;
+    previousTime_ = now;
+    pulseUntil_ = settleUntil_ = 0;
+    turnDir_ = 0;
+    turning_ = continuous_ = calibrated_ = false;
+    aHeld_ = dHeld_ = false;
+    samples_ = 0;
+  }
+  void stop() {
+    releaseTurn();
+    settleUntil_ = 0;
+  }
+  float turnRate() const { return turnRate_; }
+  bool calibrated() const { return calibrated_; }
+  bool turning() const { return turning_; }
+
+  WasdKeys step(float facing, float headingError, bool wantForward,
+                bool faceOnly, uint64_t now) {
+    observe(facing, now);
+    WasdKeys keys;
+    const float error = std::abs(headingError);
+    const int dir = headingError > 0 ? 1 : (headingError < 0 ? -1 : 0);
+    const float lead = leadRadians();
+
+    if (now < settleUntil_) {
+      releaseTurn();
+    } else if (turning_) {
+      const bool reverse = dir && dir != turnDir_ && error >= kEnter;
+      const bool insideExit = error <= kExit;
+      // Continuous holds release early by the lead window so queued facing
+      // updates do not carry the character past the target heading.
+      const bool anticipate = continuous_ && error <= std::max(kExit, lead);
+      const bool pulseDone = !continuous_ && pulseUntil_ && now >= pulseUntil_;
+      if (reverse || insideExit || anticipate || pulseDone || !dir) {
+        releaseTurn();
+        settleUntil_ = now + kSettleMs;
+      }
+    } else if (dir && error >= kEnter) {
+      turning_ = true;
+      turnDir_ = dir;
+      const float durationMs =
+          turnRate_ > 0.1f ? error / turnRate_ * 1000.0f : 0.0f;
+      if (durationMs >= float(kHoldMs) || error >= 0.28f) {
+        continuous_ = true;
+        pulseUntil_ = 0;
+      } else {
+        continuous_ = false;
+        const float compensated =
+            std::max(float(kMinPulseMs), durationMs - float(kLeadMs) * 0.35f);
+        pulseUntil_ = now + uint64_t(std::lround(compensated));
+      }
+    }
+
+    keys.a = turning_ && turnDir_ > 0;
+    keys.d = turning_ && turnDir_ < 0;
+    aHeld_ = keys.a;
+    dHeld_ = keys.d;
+    keys.w = wantForward && !faceOnly && error <= kSharp;
+    return keys;
+  }
+};

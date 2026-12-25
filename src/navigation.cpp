@@ -290,6 +290,15 @@ RouteResult Navigation::route(Position start, Position end) {
     r.message = "Coordinates must be finite world coordinates.";
     return r;
   }
+  if (lazy_ || outdoor()) {
+    prepare(start, 900.f);
+    prepare(end, 900.f);
+  }
+  if (outdoor()) {
+    Position snappedEnd;
+    if (snapDestination(end.x, end.y, end.z, snappedEnd))
+      end = snappedEnd;
+  }
   if (lazy_) {
     float margin = 900.f;
     bool found = false;
@@ -321,12 +330,15 @@ RouteResult Navigation::route(Position start, Position end) {
   dtQueryFilter filter;
   filter.setIncludeFlags(1);
   filter.setExcludeFlags(0);
-  // Small vertical extent avoids snapping to another floor.
-  const float ext[3] = {3.0f, 2.5f, 3.0f};
+  // Small vertical extent avoids snapping to another floor. Outdoor
+  // destinations may already have been snapped onto nearby walkable ground.
+  const float startExt[3] = {3.0f, 2.5f, 3.0f};
+  const float endExt[3] = {outdoor() ? 20.0f : 3.0f, outdoor() ? 400.0f : 2.5f,
+                           outdoor() ? 20.0f : 3.0f};
   float sa[3]{}, sb[3]{};
   dtPolyRef ra = 0, rb = 0;
-  auto sta = query_->findNearestPoly(a.data(), ext, &filter, &ra, sa);
-  auto stb = query_->findNearestPoly(b.data(), ext, &filter, &rb, sb);
+  auto sta = query_->findNearestPoly(a.data(), startExt, &filter, &ra, sa);
+  auto stb = query_->findNearestPoly(b.data(), endExt, &filter, &rb, sb);
   if (dtStatusFailed(sta) || !ra) {
     r.message = "Start is outside the ground mesh on this floor.";
     return r;
@@ -337,7 +349,11 @@ RouteResult Navigation::route(Position start, Position end) {
   }
   r.startSnap = distance(start, toWorld(sa));
   r.endSnap = distance(end, toWorld(sb));
-  if (r.startSnap > 3.5f || r.endSnap > 3.5f) {
+  const float endLimit = outdoor() ? 20.5f : 3.5f;
+  const float endHorizontal =
+      std::hypot(toWorld(sb).x - end.x, toWorld(sb).y - end.y);
+  if (r.startSnap > 3.5f ||
+      (outdoor() ? endHorizontal > endLimit : r.endSnap > 3.5f)) {
     r.message = "Endpoint is too far from walkable ground.";
     return r;
   }
@@ -418,6 +434,51 @@ bool Navigation::outdoor() const {
 
 float Navigation::groundVerticalLimit() const {
   return outdoor() ? 6.0f : 1.5f;
+}
+
+bool Navigation::snapDestination(float x, float y, float z, Position &out) {
+  if (!query_ || !valid({x, y, z}))
+    return false;
+  prepare({x, y, z}, outdoor() ? 900.f : 700.f);
+  if (!outdoor())
+    return pick(x, y, z, out);
+  dtQueryFilter filter;
+  filter.setIncludeFlags(1);
+  const float radii[] = {0.5f, 4.0f, 10.0f, 20.0f};
+  const float vertical = 400.0f;
+  float bestScore = 1e9f;
+  bool ok = false;
+  Position best{};
+  for (float radius : radii) {
+    float p[] = {y, z, x}, ext[] = {radius, vertical, radius};
+    dtPolyRef refs[256];
+    int count = 0;
+    auto st = query_->queryPolygons(p, ext, &filter, refs, &count, 256);
+    if (dtStatusFailed(st))
+      continue;
+    for (int i = 0; i < count; ++i) {
+      float closest[3]{};
+      bool over = false;
+      if (dtStatusFailed(
+              query_->closestPointOnPoly(refs[i], p, closest, &over)))
+        continue;
+      Position hit = toWorld(closest);
+      float horizontal = std::hypot(hit.x - x, hit.y - y);
+      if (horizontal > 20.05f)
+        continue;
+      float score = horizontal + 0.02f * std::abs(hit.z - z);
+      if (score < bestScore) {
+        bestScore = score;
+        best = hit;
+        ok = true;
+      }
+    }
+    if (ok && radius >= 0.5f && bestScore <= radius + 0.05f)
+      break;
+  }
+  if (ok)
+    out = best;
+  return ok;
 }
 
 bool Navigation::pick(float x, float y, float z, Position &out) {
