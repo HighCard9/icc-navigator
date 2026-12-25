@@ -83,15 +83,16 @@ int main() {
   unstick.kick(6000);
   assert(unstick.active() && unstick.jumping() && unstick.consumeJump());
 
-  // Outdoor lookahead aims 4.5-6 yards along the polyline instead of a tight
-  // side vertex, so heading stays smooth on dense Recast clusters.
+  // Outdoor lookahead still aims 4.5-6 yards along a straight/gentle polyline
+  // so dense Recast vertices cannot yank heading or oscillate steering.
   {
     RouteFollower follower;
     auto s = character({0.2f, 0, 0});
     follower.setLiveReplan(true);
     follower.begin({{0, 0, 0},
-                    {0.5f, 1.2f, 0},
-                    {1.0f, 0, 0},
+                    {0.8f, 0.08f, 0},
+                    {1.6f, -0.05f, 0},
+                    {2.6f, 0.04f, 0},
                     {6.0f, 0, 0},
                     {12.0f, 0, 0}},
                    s, 0);
@@ -101,8 +102,38 @@ int main() {
     auto step = follower.step(s, 50);
     assert(step.stopReason.empty());
     assert(std::abs(step.headingError) < 0.20f);
+    int flips = 0, lastTurn = 0;
+    for (uint64_t t = 100; t <= 400; t += 50) {
+      s.position.x += 0.35f;
+      step = follower.step(s, t);
+      assert(step.stopReason.empty());
+      assert(std::abs(step.headingError) < 0.22f);
+      if (step.turn && lastTurn && step.turn != lastTurn)
+        ++flips;
+      if (step.turn)
+        lastTurn = step.turn;
+    }
+    assert(flips == 0);
+  }
+
+  // Sharp trunk-avoidance corners shorten the outdoor carrot so pursuit
+  // tracks the detour instead of cutting a 5-yard chord across the cutout.
+  {
+    RouteFollower follower;
+    auto s = character({0.2f, 2.0f, 0});
+    follower.setLiveReplan(true);
+    follower.begin({{0, 2, 0},
+                    {1.6f, 0, 0},
+                    {6.4f, 0, 0},
+                    {8.0f, 2, 0},
+                    {12.0f, 2, 0}},
+                   s, 0);
+    auto pursuit = follower.pursuitTarget(s.position);
+    assert(pursuit.y < 1.15f);
+    assert(pursuit.x < 3.4f);
   }
 
   std::cout << "PASS: F8 fallback, outdoor off-mesh grace/snap, jump-then-detour "
-               "unstick, and outdoor lookahead smoothing\n";
+               "unstick, outdoor lookahead smoothing, and bend-shortened trunk "
+               "corners\n";
 }

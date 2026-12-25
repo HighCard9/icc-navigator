@@ -152,6 +152,8 @@ int main() {
   if (!outdoorNarrow.complete)
     std::cerr << outdoorNarrow.message << '\n';
   assert(outdoorNarrow.complete); // Outdoor continents fall back through a pass.
+  assert(!outdoorNarrow.lowClearance ||
+         outdoorNarrow.message.find("centerline") != std::string::npos);
   fixture(dir, true, 631);
   assert(nav.load(dir, error, 631));
   assert(!nav.route({9, 2, 0}, {9, 18, 0})
@@ -161,5 +163,6 @@ int main() {
   std::cout << "PASS: solid-building detour, full-segment clearance (minimum "
             << minimum
             << " yd), delayed corner driving, reverse route, endpoint taper, "
-               "outdoor narrow-passage fallback, ICC narrow-passage rejection\n";
+               "outdoor narrow-passage fallback, ICC narrow-passage rejection, "
+            "checked outdoor clearance tiers\n";
 }

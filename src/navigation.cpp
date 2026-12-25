@@ -394,8 +394,9 @@ RouteResult Navigation::route(Position start, Position end) {
   for (int i = 0; i < n; ++i)
     r.points.push_back(toWorld(&straight[i * 3]));
   const auto centerline = r.points;
-  const float margins[] = {wallMargin, outdoorWallMargin, 0.f};
-  const int attempts = outdoor() ? 3 : 1;
+  const float margins[] = {wallMargin, outdoorWallMargin, tightOutdoorWallMargin,
+                           0.f};
+  const int attempts = outdoor() ? 4 : 1;
   bool fitted = false;
   float used = wallMargin;
   for (int i = 0; i < attempts; ++i) {
@@ -413,15 +414,29 @@ RouteResult Navigation::route(Position start, Position end) {
         "in a wider passage or away from the wall.";
     return r;
   }
+  if (used <= 0.01f) {
+    r.lowClearance = true;
+    for (size_t i = 1; i < r.points.size(); ++i) {
+      if (!walkableSegment(r.points[i - 1], r.points[i])) {
+        r.points.clear();
+        r.lowClearance = false;
+        r.message = "Outdoor centerline fallback crossed a blocked mesh edge.";
+        return r;
+      }
+    }
+  }
   for (size_t i = 1; i < r.points.size(); ++i)
     r.distance += distance(r.points[i - 1], r.points[i]);
   r.complete = true;
   if (used >= wallMargin - 0.01f)
     r.message = "Ground route with 1.25-yard target wall clearance (tapered at "
                 "endpoints). Doors and moving obstacles are not evaluated.";
-  else if (used > 0.01f)
+  else if (used >= outdoorWallMargin - 0.01f)
     r.message = "Outdoor route with 0.6-yard wall clearance after the "
                 "1.25-yard corridor did not fit.";
+  else if (used > 0.01f)
+    r.message = "Outdoor route with 0.35-yard wall clearance after the "
+                "0.6-yard corridor did not fit.";
   else
     r.message = "Outdoor route follows the walkable centerline through a "
                 "narrow pass.";
@@ -632,8 +647,12 @@ bool Navigation::offsetRoute(std::vector<Position> &points,
   const float startWall = wallClearance(start), endWall = wallClearance(end);
   if (startWall < 0 || endWall < 0)
     return false;
+  // Live outdoor replans start on the player, often beside a trunk cutout.
+  // A shorter start taper restores the corridor margin within the first yards
+  // instead of letting the offset collapse back into that nearby hole.
+  const float startGain = outdoor() ? 1.25f : 0.5f;
   auto required = [&](Position p) {
-    return std::min({margin, startWall + 0.5f * distance(start, p),
+    return std::min({margin, startWall + startGain * distance(start, p),
                      endWall + 0.5f * distance(end, p)});
   };
   std::vector<Position> dense{start};

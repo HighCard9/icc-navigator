@@ -1,8 +1,10 @@
 #pragma once
 #include "client_state.h"
+#include "outdoor_lookahead.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 
 struct MotionDecision {
   bool forward = false;
@@ -25,6 +27,7 @@ class RouteFollower {
   bool wasTurning_ = false, active_ = false;
   bool forward_ = false, keyboardTurns_ = false, liveReplan_ = false;
   uint64_t settleUntil_ = 0;
+  WalkableChord chordClear_;
 
   static Position mix(Position a, Position b, float t) {
     return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
@@ -35,6 +38,8 @@ class RouteFollower {
       return from;
     if (next_ >= points_.size())
       return points_.back();
+    if (liveReplan_)
+      return outdoorLookaheadTarget(from, points_, next_, chordClear_);
     const float remainToEnd = [&] {
       float d = horizontal(from, points_[next_]);
       for (size_t i = next_; i + 1 < points_.size(); ++i)
@@ -42,15 +47,7 @@ class RouteFollower {
       return d;
     }();
     const float bend = upcomingBend(from);
-    // Outdoor pure pursuit keeps a 4.5-6 yard carrot so dense Recast vertices
-    // cannot yank heading. Near arrival the carrot clamps to the remaining path.
-    float look;
-    if (liveReplan_) {
-      look = remainToEnd < 4.5f ? remainToEnd
-                                : std::clamp(remainToEnd, 4.5f, 6.0f);
-    } else {
-      look = bend > 0.55f ? 1.8f : std::clamp(remainToEnd, 2.6f, 5.2f);
-    }
+    float look = bend > 0.55f ? 1.8f : std::clamp(remainToEnd, 2.6f, 5.2f);
     Position cursor = from;
     float left = look;
     size_t i = next_ ? next_ - 1 : 0;
@@ -113,6 +110,9 @@ public:
   }
   void setKeyboardTurns(bool keyboard) { keyboardTurns_ = keyboard; }
   void setLiveReplan(bool enabled) { liveReplan_ = enabled; }
+  void setChordClear(WalkableChord chordClear) {
+    chordClear_ = std::move(chordClear);
+  }
   bool active() const { return active_; }
   bool forwarding() const { return forward_; }
   size_t waypoint() const { return next_; }
@@ -137,21 +137,32 @@ public:
     }
     return best;
   }
-  void advancePastPassed(const ClientState &s) {
+  void advancePastPassed(const ClientState &s,
+                         const WalkableChord &chordClear = {}) {
     if (points_.size() < 2)
       return;
     const float fx = std::cos(s.facing), fy = std::sin(s.facing);
+    const WalkableChord &check = chordClear ? chordClear : chordClear_;
     // Skip leading waypoints that sit on top of or behind a moving character.
-    // The final destination is never skipped.
+    // The final destination is never skipped. A nearby trunk-avoidance corner
+    // stays active when the shortcut chord to the following waypoint fails
+    // the walkable/clearance check.
     while (next_ + 1 < points_.size()) {
       const Position &wp = points_[next_];
       const float dist = horizontal(s.position, wp);
       const float ahead =
           (wp.x - s.position.x) * fx + (wp.y - s.position.y) * fy;
-      if (dist <= 4.0f || ahead < 0.0f)
+      if (ahead < 0.0f) {
         ++next_;
-      else
-        break;
+        continue;
+      }
+      if (dist <= 4.0f) {
+        if (check && !check(s.position, points_[next_ + 1]))
+          break;
+        ++next_;
+        continue;
+      }
+      break;
     }
   }
   void replace(const std::vector<Position> &points, const ClientState &s,

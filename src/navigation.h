@@ -11,6 +11,7 @@ struct Position {
 };
 struct RouteResult {
   bool complete = false;
+  bool lowClearance = false;
   std::string message;
   std::vector<Position> points;
   float distance = 0;
@@ -32,6 +33,7 @@ public:
   bool snapDestination(float x, float y, float z, Position &out);
   static constexpr float wallMargin = 1.25f;
   static constexpr float outdoorWallMargin = 0.6f;
+  static constexpr float tightOutdoorWallMargin = 0.35f;
   float wallClearance(Position point, float radius = 3.0f) const;
   bool walkableSegment(Position start, Position end, float margin = 0) const;
   bool outdoor() const;

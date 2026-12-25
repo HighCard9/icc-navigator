@@ -65,3 +65,5 @@ g++ $MAP_CFLAGS tools/extract_wow_maps.cpp src/world_map_image.cpp src/world_map
 .checks/extract_wow_maps >/dev/null || test $? -eq 1
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/outdoor_recovery_test.cpp -o .checks/outdoor_recovery_test
 .checks/outdoor_recovery_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/outdoor_trunk_test.cpp vendor/Detour/Source/*.cpp -o .checks/outdoor_trunk_test
+.checks/outdoor_trunk_test

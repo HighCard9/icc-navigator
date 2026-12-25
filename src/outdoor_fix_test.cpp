@@ -125,8 +125,13 @@ int main() {
   assert(!icc.snapDestination(-8.f, 10.f, 42.f, iccHit));
 
   ForwardGuard guard;
-  assert(!guard.shouldStop(true, 0.8f, true));  // turning: never abort
+  // Turning no longer discards a blocked aim-directed probe. One extra tick
+  // still absorbs a single mesh-sample glitch while the character rotates.
   assert(!guard.shouldStop(true, 0.8f, true));
+  assert(!guard.shouldStop(true, 0.8f, true));
+  assert(!guard.shouldStop(true, 0.8f, true));
+  assert(!guard.shouldStop(true, 0.8f, true));
+  assert(guard.shouldStop(true, 0.8f, true));
   guard.reset();
   assert(!guard.shouldStop(true, 0.05f, true)); // first aligned block
   assert(!guard.shouldStop(true, 0.05f, true));

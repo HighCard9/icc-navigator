@@ -150,3 +150,9 @@ public:
     return keys;
   }
 };
+
+// Background WASD used to force W down and ignore follower braking. Gentle
+// outdoor bends still keep W; sharp trunk corners and blocked probes release it.
+inline bool backgroundWasdForward(bool followerForward, bool blocked) {
+  return followerForward && !blocked;
+}

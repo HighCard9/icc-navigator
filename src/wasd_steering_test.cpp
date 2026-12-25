@@ -152,6 +152,9 @@ int main() {
     steer.reset(0, 0);
     auto face = steer.step(0, 0.20f, false, true, 50);
     assert(!face.w && face.a);
+    assert(backgroundWasdForward(true, false));
+    assert(!backgroundWasdForward(false, false));
+    assert(!backgroundWasdForward(true, true));
   }
 
   // Stop and arrival release every key.

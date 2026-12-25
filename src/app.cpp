@@ -18,6 +18,7 @@
 #include "world_to_screen.h"
 #include "patrol_loop.h"
 #include "forward_guard.h"
+#include "outdoor_lookahead.h"
 #include "world_maps.h"
 #include "windows_world_map.h"
 #include "outdoor_recovery.h"
@@ -135,6 +136,25 @@ const char *movementModeName() {
 }
 RouteFollower follower;
 MouseSteering mouseSteering;
+void bindOutdoorChordClear() {
+  if (!outdoorLiveReroute()) {
+    follower.setChordClear({});
+    return;
+  }
+  follower.setChordClear([](Position a, Position b) {
+    nav.prepare(a, 80.f);
+    nav.prepare(b, 80.f);
+    return nav.walkableSegment(a, b, Navigation::tightOutdoorWallMargin);
+  });
+}
+bool probeOutdoorAim(Position from, Position aim, float facing, Position &ahead) {
+  ahead = aimDirectedProbe(from, aim, facing, 3.0f);
+  nav.prepare(from, 80.f);
+  Position grounded;
+  if (nav.pick(ahead.x, ahead.y, from.z, grounded))
+    ahead = grounded;
+  return nav.walkableSegment(from, ahead);
+}
 void commandIdle() {
   if (backgroundWasd)
     wasdInput.command(false, false, false);
@@ -703,6 +723,7 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   }
   route = std::move(next);
   start = client.state.position;
+  bindOutdoorChordClear();
   if (replaceActive && follower.active())
     follower.replace(route.points, client.state, now);
   else
@@ -920,6 +941,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       gatherGoal = cmd.goal;
       gatherHasGoal = route.complete;
       if (route.complete) {
+        bindOutdoorChordClear();
         follower.begin(route.points, client.state, now);
         follower.setLiveReplan(outdoor);
         follower.setKeyboardTurns(backgroundWasd);
@@ -966,18 +988,25 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   const bool wantForward = forward;
   bool blocked = false;
-  if (forward || outdoorUnstick.active()) {
+  if (forward || outdoorUnstick.active() ||
+      (outdoorLiveReroute() && gatherHasGoal && follower.active())) {
     const auto p = client.state.position;
-    Position ahead{p.x + 1.1f * std::cos(client.state.facing),
-                   p.y + 1.1f * std::sin(client.state.facing), p.z};
-    nav.prepare(p, 80.f);
-    Position grounded;
-    if (nav.pick(ahead.x, ahead.y, p.z, grounded))
-      ahead = grounded;
-    blocked = !nav.walkableSegment(p, ahead);
+    Position ahead{};
+    if (outdoorLiveReroute() && follower.active()) {
+      blocked = !probeOutdoorAim(p, follower.pursuitTarget(p),
+                                 client.state.facing, ahead);
+    } else {
+      ahead = {p.x + 1.1f * std::cos(client.state.facing),
+               p.y + 1.1f * std::sin(client.state.facing), p.z};
+      nav.prepare(p, 80.f);
+      Position grounded;
+      if (nav.pick(ahead.x, ahead.y, p.z, grounded))
+        ahead = grounded;
+      blocked = !nav.walkableSegment(p, ahead);
+    }
     // Keep unstick's jump / 55° detour walking. Clearing forward here every
     // tick is what froze the character against tree trunks.
-    if (blocked && !outdoorUnstick.active())
+    if (blocked && !outdoorUnstickClearsForwardBlock(outdoorUnstick.active()))
       forward = false;
   }
   if (cmd.moving && gatherHasGoal && outdoorLiveReroute()) {
@@ -991,7 +1020,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (outdoorUnstick.active())
       forward = unstickForward;
   } else if (outdoorLiveReroute() && gatherHasGoal &&
-             !outdoorUnstick.active() && !blocked &&
+             !outdoorUnstick.active() &&
              forwardGuard.shouldStop(blocked, headingError, true)) {
     if (!applyLiveRoute(client, gatherGoal, now, true) && !moving)
       return;
@@ -1386,6 +1415,7 @@ void movementTick() {
         return;
       }
     } else {
+      bindOutdoorChordClear();
       follower.begin(route.points, client->state, now);
       follower.setLiveReplan(outdoorLiveReroute());
       follower.setKeyboardTurns(backgroundWasd);
@@ -1482,21 +1512,29 @@ void movementTick() {
     if (mouseSteering.blocksForward())
       decision.forward = false;
   } else {
-    decision.forward = true;
+    decision.forward = backgroundWasdForward(decision.forward, false);
   }
   bool blocked = false;
-  if (decision.forward) {
+  const bool outdoorMove = outdoorLiveReroute();
+  if (decision.forward || outdoorUnstick.active() ||
+      (outdoorMove && follower.active())) {
     const auto p = client->state.position;
-    Position ahead{p.x + 1.1f * std::cos(client->state.facing),
-                   p.y + 1.1f * std::sin(client->state.facing), p.z};
+    Position ahead{};
     refreshWasdHeartbeat();
-    nav.prepare(p, 80.f);
+    if (outdoorMove && follower.active()) {
+      blocked = !probeOutdoorAim(p, follower.pursuitTarget(p),
+                                 client->state.facing, ahead);
+    } else {
+      ahead = {p.x + 1.1f * std::cos(client->state.facing),
+               p.y + 1.1f * std::sin(client->state.facing), p.z};
+      nav.prepare(p, 80.f);
+      Position grounded;
+      if (nav.pick(ahead.x, ahead.y, p.z, grounded))
+        ahead = grounded;
+      blocked = !nav.walkableSegment(p, ahead);
+    }
     refreshWasdHeartbeat();
-    Position grounded;
-    if (nav.pick(ahead.x, ahead.y, p.z, grounded))
-      ahead = grounded;
-    blocked = !nav.walkableSegment(p, ahead);
-    if (blocked)
+    if (blocked && !outdoorUnstickClearsForwardBlock(outdoorUnstick.active()))
       decision.forward = false;
     if (!outdoorUnstick.active() &&
         forwardGuard.shouldStop(blocked, decision.headingError,
