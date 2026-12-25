@@ -1,0 +1,453 @@
+#pragma once
+#include "client_state.h"
+#include "gather_nodes.h"
+#include "nearby_objects.h"
+#include "patrol_loop.h"
+#include <cmath>
+#include <functional>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+enum class GatherPhase {
+  Idle,
+  Patrol,
+  GoToNode,
+  Harvest,
+  Rejoin,
+  Combat,
+  Stuck
+};
+
+inline const char *gatherPhaseName(GatherPhase phase) {
+  switch (phase) {
+  case GatherPhase::Patrol:
+    return "Patrol";
+  case GatherPhase::GoToNode:
+    return "GoToNode";
+  case GatherPhase::Harvest:
+    return "Harvest";
+  case GatherPhase::Rejoin:
+    return "Rejoin";
+  case GatherPhase::Combat:
+    return "Combat";
+  case GatherPhase::Stuck:
+    return "Stuck";
+  default:
+    return "Idle";
+  }
+}
+
+struct GatherNode {
+  uint64_t guid = 0;
+  uint32_t entry = 0;
+  NodeKind kind = NodeKind::None;
+  Position position{};
+  const char *name = "";
+};
+
+struct GatherObservation {
+  ClientState player;
+  NearbySnapshot scan;
+};
+
+struct GatherCommand {
+  GatherPhase phase = GatherPhase::Idle;
+  bool moving = false, faceNode = false, interact = false, arrivedHold = false;
+  Position goal{};
+  Position face{};
+  std::string status;
+  std::string stopReason;
+};
+
+using GatherRouteFn = std::function<RouteResult(Position, Position)>;
+using GatherPickFn = std::function<bool(Position, Position &)>;
+
+inline GameObjectView asGameObject(const NearbyObject &o) {
+  GameObjectView v;
+  v.type = o.type;
+  v.entry = o.entry;
+  v.displayId = o.displayId;
+  v.flags = o.flags;
+  v.dynamicFlags = o.dynamicFlags;
+  v.state = o.goState;
+  v.goType = o.goType;
+  v.guid = o.guid;
+  v.transportGuid = o.transportGuid;
+  v.position = o.position;
+  v.positioned = o.positioned;
+  return v;
+}
+
+inline std::vector<GatherNode>
+collectHarvestNodes(const NearbySnapshot &scan, GatherProfession profession) {
+  std::vector<GatherNode> nodes;
+  if (!scan.valid)
+    return nodes;
+  for (const auto &o : scan.objects) {
+    if (!gameObjectHarvestable(asGameObject(o), profession))
+      continue;
+    auto info = lookupGatherNode(o.entry);
+    nodes.push_back({o.guid, o.entry, info.kind, o.position, info.name});
+  }
+  return nodes;
+}
+
+inline const GatherNode *findNode(const std::vector<GatherNode> &nodes,
+                                  uint64_t guid) {
+  for (const auto &n : nodes)
+    if (n.guid == guid)
+      return &n;
+  return nullptr;
+}
+
+// Approach a walkable point 3.5-4.5 yd from the node, inside the 5 yd
+// default interact range.
+inline bool planApproachPoint(Position player, Position node, GatherPickFn pick,
+                              Position &out) {
+  const float ranges[] = {4.0f, 3.6f, 4.4f, 3.5f, 4.5f};
+  float dx = player.x - node.x, dy = player.y - node.y;
+  float dist = std::hypot(dx, dy);
+  float base = dist > 0.2f ? std::atan2(dy, dx)
+                           : 0.f;
+  const float turns[] = {0.f, 0.4f, -0.4f, 0.9f, -0.9f, 1.6f, -1.6f, 3.14f};
+  for (float range : ranges) {
+    for (float turn : turns) {
+      float a = base + turn;
+      Position guess{node.x + range * std::cos(a), node.y + range * std::sin(a),
+                     node.z};
+      Position hit;
+      if (pick && pick(guess, hit) && gatherHorizontal(hit, node) >= 3.4f &&
+          gatherHorizontal(hit, node) <= 4.6f &&
+          std::abs(hit.z - node.z) < 4.f) {
+        out = hit;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+class GatherController {
+  GatherPhase phase_ = GatherPhase::Idle;
+  GatherProfession profession_ = GatherProfession::Both;
+  PatrolLoop loop_;
+  float sProg_ = 0, scanRadius_ = 90.f, hysteresis_ = 12.f;
+  uint64_t targetGuid_ = 0;
+  GatherNode target_{};
+  Position approach_{};
+  int taps_ = 0, interactTries_ = 0;
+  uint64_t phaseAt_ = 0, interactAt_ = 0, harvestStartAt_ = 0, lootAt_ = 0;
+  bool sawCast_ = false, sawLoot_ = false, waitingLoot_ = false;
+  float bestScore_ = 1e9f;
+  std::unordered_set<uint64_t> skipped_;
+  int stuckRecoveries_ = 0;
+  std::string status_ = "Gathering idle.";
+
+  void enter(GatherPhase phase, uint64_t now, const char *status) {
+    phase_ = phase;
+    phaseAt_ = now;
+    status_ = status;
+  }
+  float scoreNode(const GatherNode &node, Position player,
+                  const GatherRouteFn &route) const {
+    auto proj = loop_.project(node.position);
+    float detour = gatherHorizontal(player, node.position);
+    if (route) {
+      auto path = route(player, node.position);
+      if (path.complete)
+        detour = path.distance;
+      else
+        detour += 40.f;
+    }
+    return detour + (proj.valid ? proj.dPerp : 0.f);
+  }
+  const GatherNode *chooseNode(const std::vector<GatherNode> &nodes,
+                               Position player, const GatherRouteFn &route) {
+    const GatherNode *best = nullptr;
+    float bestScore = 1e9f;
+    for (const auto &n : nodes) {
+      if (skipped_.count(n.guid))
+        continue;
+      if (gatherHorizontal(player, n.position) > scanRadius_)
+        continue;
+      float score = scoreNode(n, player, route);
+      if (score < bestScore) {
+        bestScore = score;
+        best = &n;
+      }
+    }
+    if (!best)
+      return nullptr;
+    if (targetGuid_) {
+      if (auto *current = findNode(nodes, targetGuid_)) {
+        float currentScore = scoreNode(*current, player, route);
+        if (best->guid != current->guid &&
+            bestScore + hysteresis_ >= currentScore)
+          return current;
+      }
+    }
+    bestScore_ = bestScore;
+    return best;
+  }
+  void updateProgress(Position player) {
+    auto proj = loop_.project(player);
+    if (!proj.valid)
+      return;
+    float ahead = loop_.forwardDelta(sProg_, proj.s);
+    if (ahead < loop_.length() * 0.5f)
+      sProg_ = proj.s;
+  }
+  Position patrolGoal() const {
+    return loop_.pointAt(sProg_ + 18.f);
+  }
+
+public:
+  void setProfession(GatherProfession profession) { profession_ = profession; }
+  GatherProfession profession() const { return profession_; }
+  void setLoop(PatrolLoop loop) { loop_ = std::move(loop); }
+  const PatrolLoop &loop() const { return loop_; }
+  GatherPhase phase() const { return phase_; }
+  float progress() const { return sProg_; }
+  uint64_t targetGuid() const { return targetGuid_; }
+  int taps() const { return taps_; }
+  const std::string &status() const { return status_; }
+  void stop() {
+    phase_ = GatherPhase::Idle;
+    targetGuid_ = 0;
+    taps_ = interactTries_ = 0;
+    sawCast_ = sawLoot_ = waitingLoot_ = false;
+    status_ = "Gathering idle.";
+  }
+  bool start(uint64_t now, Position player) {
+    if (!loop_.closed())
+      return false;
+    skipped_.clear();
+    targetGuid_ = 0;
+    taps_ = stuckRecoveries_ = 0;
+    auto proj = loop_.project(player);
+    sProg_ = proj.valid ? proj.s : 0;
+    enter(GatherPhase::Patrol, now, "Patrolling the closed gather loop.");
+    return true;
+  }
+
+  GatherCommand step(const GatherObservation &obs, uint64_t now,
+                     const GatherRouteFn &route, const GatherPickFn &pick) {
+    GatherCommand cmd;
+    cmd.phase = phase_;
+    auto fail = [&](const char *reason) {
+      cmd.stopReason = reason;
+      cmd.moving = false;
+      cmd.interact = false;
+      phase_ = GatherPhase::Idle;
+      return cmd;
+    };
+    if (phase_ == GatherPhase::Idle)
+      return fail("Gathering is not active.");
+    if (!obs.player.valid || !obs.player.health)
+      return fail("Character readings unavailable or health is zero.");
+    if (!loop_.closed())
+      return fail("Closed patrol loop is missing.");
+
+    auto nodes = collectHarvestNodes(obs.scan, profession_);
+    const bool scanning = phase_ == GatherPhase::Patrol ||
+                          phase_ == GatherPhase::GoToNode ||
+                          phase_ == GatherPhase::Rejoin;
+    if (obs.player.gatherValid && obs.player.inCombat) {
+      enter(GatherPhase::Combat, now, "Combat flag set; gathering paused.");
+    } else if (phase_ == GatherPhase::Combat &&
+               (!obs.player.gatherValid || !obs.player.inCombat)) {
+      enter(GatherPhase::Rejoin, now, "Combat ended; rejoining the loop.");
+    }
+
+    if (phase_ == GatherPhase::Combat) {
+      cmd.phase = phase_;
+      cmd.status = status_;
+      if (now - phaseAt_ > 20000)
+        return fail("Combat lasted too long; gathering stopped.");
+      return cmd;
+    }
+
+    if (scanning) {
+      if (auto *chosen = chooseNode(nodes, obs.player.position, route)) {
+        if (chosen->guid != targetGuid_ || phase_ != GatherPhase::GoToNode) {
+          target_ = *chosen;
+          targetGuid_ = chosen->guid;
+          Position approach;
+          if (planApproachPoint(obs.player.position, chosen->position, pick,
+                                approach)) {
+            approach_ = approach;
+            taps_ = interactTries_ = 0;
+            sawCast_ = sawLoot_ = waitingLoot_ = false;
+            enter(GatherPhase::GoToNode, now, "Going to a harvest node.");
+          }
+        } else {
+          target_ = *chosen;
+        }
+      } else if (phase_ == GatherPhase::GoToNode) {
+        skipped_.insert(targetGuid_);
+        targetGuid_ = 0;
+        enter(GatherPhase::Rejoin, now, "Node lost; rejoining the loop.");
+      }
+    }
+
+    if (phase_ == GatherPhase::Patrol) {
+      updateProgress(obs.player.position);
+      cmd.moving = true;
+      cmd.goal = patrolGoal();
+      cmd.status = "Patrol  s=" + std::to_string(int(sProg_)) + " / " +
+                   std::to_string(int(loop_.length()));
+    } else if (phase_ == GatherPhase::GoToNode) {
+      float dist = gatherHorizontal(obs.player.position, target_.position);
+      if (dist <= 4.6f && dist >= 2.2f) {
+        enter(GatherPhase::Harvest, now, "In interact range; harvesting.");
+      } else if (now - phaseAt_ > 25000) {
+        skipped_.insert(targetGuid_);
+        targetGuid_ = 0;
+        enter(GatherPhase::Stuck, now, "Could not reach the node.");
+      } else {
+        cmd.moving = true;
+        cmd.goal = approach_;
+        cmd.status = std::string("Going to ") + target_.name;
+      }
+    }
+
+    if (phase_ == GatherPhase::Harvest) {
+      cmd.moving = false;
+      cmd.faceNode = true;
+      cmd.face = target_.position;
+      cmd.arrivedHold = true;
+      auto *live = findNode(nodes, targetGuid_);
+      const bool present = live != nullptr;
+      const bool harvesting =
+          obs.player.gatherValid &&
+          (isHarvestSpell(obs.player.castingSpellId) ||
+           isHarvestSpell(obs.player.channelSpellId) ||
+           obs.player.castingSpellId || obs.player.channelSpellId);
+      if (obs.player.mounted) {
+        cmd.status = "Mounted; dismount to harvest.";
+        cmd.phase = phase_;
+        return cmd;
+      }
+      if (harvesting) {
+        sawCast_ = true;
+        harvestStartAt_ = harvestStartAt_ ? harvestStartAt_ : now;
+        cmd.status = "Harvest cast/channel in progress.";
+      } else if (sawCast_ && !harvesting) {
+        waitingLoot_ = true;
+        if (!lootAt_)
+          lootAt_ = now;
+      }
+      if (obs.player.lootReadable && obs.player.lootOpen) {
+        sawLoot_ = true;
+        waitingLoot_ = true;
+        cmd.status = "Loot window open.";
+      }
+      bool harvestDone = false;
+      if (sawCast_ && !harvesting) {
+        if (obs.player.lootReadable) {
+          if (sawLoot_ && !obs.player.lootOpen)
+            harvestDone = true;
+          else if (!obs.player.lootOpen && lootAt_ && now - lootAt_ > 900)
+            harvestDone = true; // auto-loot / no window
+        } else if (lootAt_ && now - lootAt_ > 1400) {
+          harvestDone = true; // timeout fallback
+        }
+        if (!present)
+          harvestDone = true; // node despawn fallback
+      }
+      if (!sawCast_ && interactAt_ && now - interactAt_ > 1800) {
+        if (interactTries_ < 3) {
+          cmd.interact = true;
+          interactAt_ = now;
+          ++interactTries_;
+          cmd.status = "Retrying interact keybind.";
+        } else {
+          skipped_.insert(targetGuid_);
+          targetGuid_ = 0;
+          enter(GatherPhase::Rejoin, now,
+                "Harvest did not start; rejoining the loop.");
+        }
+      } else if (!sawCast_ && !cmd.interact) {
+        float facingError = std::remainder(
+            std::atan2(target_.position.y - obs.player.position.y,
+                       target_.position.x - obs.player.position.x) -
+                obs.player.facing,
+            6.28318530718f);
+        if (std::abs(facingError) < 0.18f) {
+          cmd.interact = true;
+          interactAt_ = now;
+          ++interactTries_;
+          cmd.status = "Pressing the interact keybind.";
+        } else {
+          cmd.status = "Facing the node.";
+        }
+      }
+      if (harvestDone) {
+        ++taps_;
+        sawCast_ = sawLoot_ = waitingLoot_ = false;
+        lootAt_ = harvestStartAt_ = 0;
+        interactTries_ = 0;
+        const bool vein = target_.kind == NodeKind::Vein;
+        if (vein && present && taps_ < 4) {
+          cmd.interact = true;
+          interactAt_ = now;
+          cmd.status = "Mining vein still present; tapping again.";
+        } else {
+          skipped_.insert(targetGuid_);
+          targetGuid_ = 0;
+          enter(GatherPhase::Rejoin, now,
+                "Harvest finished; diagonal forward rejoin.");
+        }
+      } else if (sawCast_ && harvestStartAt_ && now - harvestStartAt_ > 8000) {
+        skipped_.insert(targetGuid_);
+        targetGuid_ = 0;
+        enter(GatherPhase::Rejoin, now, "Harvest timed out; rejoining.");
+      }
+    }
+
+    if (phase_ == GatherPhase::Rejoin) {
+      auto pathable = [&](Position a, Position b) {
+        if (!route)
+          return gatherHorizontal(a, b) < 80.f;
+        return route(a, b).complete;
+      };
+      auto plan = planForwardRejoin(loop_, obs.player.position, sProg_, pathable);
+      if (!plan.valid) {
+        enter(GatherPhase::Stuck, now, plan.message.c_str());
+      } else {
+        sProg_ = plan.sRejoin;
+        if (gatherHorizontal(obs.player.position, plan.point) <= 2.4f) {
+          enter(GatherPhase::Patrol, now, "Rejoined the patrol loop.");
+          cmd.moving = true;
+          cmd.goal = patrolGoal();
+        } else if (now - phaseAt_ > 25000) {
+          enter(GatherPhase::Stuck, now, "Forward rejoin timed out.");
+        } else {
+          cmd.moving = true;
+          cmd.goal = plan.point;
+          cmd.status = plan.message;
+        }
+      }
+    }
+
+    if (phase_ == GatherPhase::Stuck) {
+      cmd.moving = false;
+      cmd.status = status_;
+      if (++stuckRecoveries_ > 3)
+        return fail("Gathering stayed stuck after repeated recoveries.");
+      if (now - phaseAt_ > 1500) {
+        enter(GatherPhase::Rejoin, now, "Recovering from a stuck gather step.");
+      }
+    }
+
+    if (phase_ == GatherPhase::Patrol && !cmd.moving) {
+      cmd.moving = true;
+      cmd.goal = patrolGoal();
+    }
+    cmd.phase = phase_;
+    if (cmd.status.empty())
+      cmd.status = status_;
+    return cmd;
+  }
+};

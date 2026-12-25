@@ -377,7 +377,20 @@ RouteResult Navigation::route(Position start, Position end) {
   }
   for (int i = 0; i < n; ++i)
     r.points.push_back(toWorld(&straight[i * 3]));
-  if (!offsetRoute(r.points)) {
+  const auto centerline = r.points;
+  const float margins[] = {wallMargin, outdoorWallMargin, 0.f};
+  const int attempts = outdoor() ? 3 : 1;
+  bool fitted = false;
+  float used = wallMargin;
+  for (int i = 0; i < attempts; ++i) {
+    r.points = centerline;
+    if (offsetRoute(r.points, margins[i])) {
+      fitted = true;
+      used = margins[i];
+      break;
+    }
+  }
+  if (!fitted) {
     r.points.clear();
     r.message =
         "Cannot fit the wall-clearance route here. Choose a destination "
@@ -387,9 +400,24 @@ RouteResult Navigation::route(Position start, Position end) {
   for (size_t i = 1; i < r.points.size(); ++i)
     r.distance += distance(r.points[i - 1], r.points[i]);
   r.complete = true;
-  r.message = "Ground route with 1.25-yard target wall clearance (tapered at "
-              "endpoints). Doors and moving obstacles are not evaluated.";
+  if (used >= wallMargin - 0.01f)
+    r.message = "Ground route with 1.25-yard target wall clearance (tapered at "
+                "endpoints). Doors and moving obstacles are not evaluated.";
+  else if (used > 0.01f)
+    r.message = "Outdoor route with 0.6-yard wall clearance after the "
+                "1.25-yard corridor did not fit.";
+  else
+    r.message = "Outdoor route follows the walkable centerline through a "
+                "narrow pass.";
   return r;
+}
+
+bool Navigation::outdoor() const {
+  return mapId_ == 0 || mapId_ == 1 || mapId_ == 530 || mapId_ == 571;
+}
+
+float Navigation::groundVerticalLimit() const {
+  return outdoor() ? 6.0f : 1.5f;
 }
 
 bool Navigation::pick(float x, float y, float z, Position &out) {
@@ -398,13 +426,14 @@ bool Navigation::pick(float x, float y, float z, Position &out) {
   prepare({x, y, z}, 700.f);
   dtQueryFilter filter;
   filter.setIncludeFlags(1);
-  float p[] = {y, z, x}, ext[] = {0.35f, 8.0f, 0.35f};
+  const float vertical = outdoor() ? 400.0f : 8.0f;
+  float p[] = {y, z, x}, ext[] = {0.35f, vertical, 0.35f};
   dtPolyRef refs[128];
   int count = 0;
   auto st = query_->queryPolygons(p, ext, &filter, refs, &count, 128);
   if (dtStatusFailed(st) || dtStatusDetail(st, DT_BUFFER_TOO_SMALL))
     return false;
-  float best = 8.001f;
+  float best = vertical + 0.001f;
   bool ok = false;
   for (int i = 0; i < count; i++) {
     float height = 0;
@@ -418,11 +447,38 @@ bool Navigation::pick(float x, float y, float z, Position &out) {
   return ok;
 }
 
+bool Navigation::heightAt(float x, float y, float z, float &height) const {
+  if (!query_ || !valid({x, y, z}))
+    return false;
+  dtQueryFilter filter;
+  filter.setIncludeFlags(1);
+  const float vertical = outdoor() ? 400.0f : 8.0f;
+  float p[] = {y, z, x}, ext[] = {0.35f, vertical, 0.35f};
+  dtPolyRef refs[128];
+  int count = 0;
+  auto st = query_->queryPolygons(p, ext, &filter, refs, &count, 128);
+  if (dtStatusFailed(st) || dtStatusDetail(st, DT_BUFFER_TOO_SMALL))
+    return false;
+  float best = vertical + 0.001f;
+  bool ok = false;
+  for (int i = 0; i < count; i++) {
+    float candidate = 0;
+    if (dtStatusSucceed(query_->getPolyHeight(refs[i], p, &candidate)) &&
+        std::abs(candidate - z) < best) {
+      best = std::abs(candidate - z);
+      height = candidate;
+      ok = true;
+    }
+  }
+  return ok;
+}
+
 bool Navigation::ground(Position p, dtPolyRef &ref, Position &snapped) const {
   if (!query_ || !valid(p))
     return false;
   auto a = toNav(p);
-  float q[3], ext[3] = {0.3f, 1.5f, 0.3f};
+  const float vertical = groundVerticalLimit();
+  float q[3], ext[3] = {0.3f, vertical, 0.3f};
   dtQueryFilter filter;
   filter.setIncludeFlags(1);
   if (dtStatusFailed(
@@ -431,7 +487,7 @@ bool Navigation::ground(Position p, dtPolyRef &ref, Position &snapped) const {
     return false;
   snapped = toWorld(q);
   return std::hypot(snapped.x - p.x, snapped.y - p.y) < 0.08f &&
-         std::abs(snapped.z - p.z) < 1.5f;
+         std::abs(snapped.z - p.z) < vertical;
 }
 float Navigation::wallClearance(Position p, float radius) const {
   dtPolyRef ref;
@@ -455,7 +511,13 @@ bool Navigation::walkableSegment(Position start, Position end,
   Position on;
   if (!ground(start, ref, on))
     return false;
-  auto a = toNav(on), b = toNav(end);
+  Position target = end;
+  if (outdoor()) {
+    float height = end.z;
+    if (heightAt(end.x, end.y, start.z, height))
+      target.z = height;
+  }
+  auto a = toNav(on), b = toNav(target);
   dtQueryFilter filter;
   filter.setIncludeFlags(1);
   float t, normal[3];
@@ -467,10 +529,11 @@ bool Navigation::walkableSegment(Position start, Position end,
       t < 1 || count < 1)
     return false;
   float closest[3];
+  const float vertical = groundVerticalLimit();
   if (dtStatusFailed(query_->closestPointOnPoly(visited[count - 1], b.data(),
                                                 closest, nullptr)) ||
       std::hypot(closest[0] - b[0], closest[2] - b[2]) > 0.08f ||
-      std::abs(closest[1] - end.z) > 1.5f)
+      std::abs(closest[1] - target.z) > vertical)
     return false;
   if (margin <= 0)
     return true;
@@ -484,8 +547,11 @@ bool Navigation::walkableSegment(Position start, Position end,
   }
   return true;
 }
-bool Navigation::offsetRoute(std::vector<Position> &points) const {
+bool Navigation::offsetRoute(std::vector<Position> &points,
+                             float margin) const {
   if (points.size() < 2 || distance(points.front(), points.back()) < 0.05f)
+    return true;
+  if (margin <= 0.f)
     return true;
   const auto start = points.front(), end = points.back();
   // Captured endpoints remain exact. Ease out of/into their existing clearance.
@@ -493,7 +559,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points) const {
   if (startWall < 0 || endWall < 0)
     return false;
   auto required = [&](Position p) {
-    return std::min({wallMargin, startWall + 0.5f * distance(start, p),
+    return std::min({margin, startWall + 0.5f * distance(start, p),
                      endWall + 0.5f * distance(end, p)});
   };
   std::vector<Position> dense{start};
@@ -520,7 +586,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points) const {
       p = on;
       auto a = toNav(p);
       float d, hit[3], normal[3];
-      auto status = query_->findDistanceToWall(ref, a.data(), wallMargin + 0.3f,
+      auto status = query_->findDistanceToWall(ref, a.data(), margin + 0.3f,
                                                &filter, &d, hit, normal);
       if (dtStatusFailed(status) || dtStatusDetail(status, DT_OUT_OF_NODES))
         return false;
@@ -577,7 +643,7 @@ bool Navigation::offsetRoute(std::vector<Position> &points) const {
       float t = float(i) / samples;
       Position p{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
                  a.z + (b.z - a.z) * t};
-      if (wallClearance(p, wallMargin + 0.2f) + 0.1f < required(p))
+      if (wallClearance(p, margin + 0.2f) + 0.1f < required(p))
         return false;
     }
     return true;

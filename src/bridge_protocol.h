@@ -11,10 +11,11 @@ struct BridgeShared {
   volatile LONG heartbeat, run, forward, mouseTotal;
   volatile LONG status, fault, winError, queued, appliedMouse;
   volatile LONG controlBits, mouseMode, releases, hookReady;
+  volatile LONG interactVk, interactPulse, interactApplied;
 };
-static_assert(sizeof(BridgeShared) == 80, "IPC layout");
+static_assert(sizeof(BridgeShared) == 92, "IPC layout");
 constexpr uint32_t BridgeMagic = 0x49434342;
-constexpr const wchar_t *BridgeMessage = L"ICCNavigator.InputBridge.1";
+constexpr const wchar_t *BridgeMessage = L"ICCNavigator.InputBridge.2";
 inline LONG bridgeRead(volatile LONG &v) {
   return InterlockedCompareExchange(&v, 0, 0);
 }
@@ -23,6 +24,6 @@ inline void bridgeName(wchar_t *out, size_t n, DWORD owner, DWORD target) {
 }
 inline bool bridgeValid(const BridgeShared &s, DWORD owner, DWORD target,
                         DWORD nonce) {
-  return s.magic == BridgeMagic && s.version == 1 && s.bytes == sizeof(s) &&
+  return s.magic == BridgeMagic && s.version == 2 && s.bytes == sizeof(s) &&
          s.owner == owner && s.target == target && s.nonce == nonce;
 }

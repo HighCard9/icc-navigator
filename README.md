@@ -1,11 +1,19 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.9.0 experimental** adds live ground navigation on the four outdoor continents while keeping Icecrown Citadel, Stormwind, the world overlay, and W + right-mouse movement.
+Version **0.10.0 experimental** adds a closed-loop herb and ore gathering patrol on the four outdoor continents, on top of live ground navigation, Icecrown Citadel, Stormwind, the world overlay, and W + right-mouse movement.
+
+## Herb and ore gathering in 0.10.0
+
+Attach a character on map 0, 1, 530 or 571. Load the **Hillsbrad loop** preset or click **Draw loop** and place a closed waypoint loop on the map. Choose Herbalism, Mining, or Both, set the interact key (default `G`, bound in WoW to Interact with Mouseover), then **Start gathering**.
+
+The scanner reads Type 5 GameObjects from the 12340 object manager, filters Peacebloom through Frost Lotus / Lichbloom / Icethorn and Copper Vein through Titanium Vein, and walks to a point 3.5–4.5 yards from the node. Interaction is the configured keybind through the existing W + right-mouse input path. Click-to-Move is not used. Mining veins are re-tapped up to four times while they remain usable.
+
+The patrol is a closed loop parameterized by arc length. After a harvest the character rejoins on a forward diagonal, never by snapping back to the leave point. F8 stops gathering.
 
 ## Outdoor continents in 0.9.0
 
-Select Eastern Kingdoms (map 0), Kalimdor (map 1), Outland (map 530), Northrend (map 571), or Icecrown Citadel (map 631). Attach a character, click the map to place a destination marker, then **Start move**. The route is planned from the live player position and walked with the existing W + right-mouse steering. Click-to-Move is not used.
+Select Eastern Kingdoms (map 0), Kalimdor (map 1), Outland (map 530), Northrend (map 571), or Icecrown Citadel (map 631). Attach a character, click the map to place a destination marker, then **Start move**. The route is planned from the live player position and walked with the existing W + right-mouse steering. Click-to-Move is not used. Outdoor map clicks snap to the walkable height at that `(x, y)`, preferring the layer nearest the player. Narrow outdoor passes fall back from 1.25-yard clearance to 0.6 yards and then the walkable centerline. The default movement mode is foreground W + mouse.
 
 Outdoor meshes load tiles around the player, the visible map, and the current route so a full continent does not have to sit in memory at once. The bundled Stormwind subset in `data/mmaps` still works when a full Eastern Kingdoms drop is absent. If both exist, the dataset with more map-0 tiles is used.
 
@@ -131,10 +139,10 @@ Required files:
 
 Keep `631.mmap` and the ICC `.mmtile` files in `data/mmaps/` for Icecrown Citadel. Do not mix newer mesh packs with this legacy v5 layout. After copying the files, start `ICCNavigator.exe`, choose the matching map, attach the character, and click the destination on the canvas.
 
-Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, steering simulations, and wall/corner driving tests. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
+Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, herb/ore filtering, patrol-loop rejoin geometry, gather state-machine transitions, steering simulations, and wall/corner driving tests. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
 
 ## Limits
 
-One movement job at a time; up to ten clients for telemetry. ICC and the Stormwind subset keep 150-yard routes. Outdoor continents allow longer ground routes. There is no 90-second trip cap; stall, off-route, F8, and mesh checks still stop movement. No combat, encounter automation, swimming, jumping, transport support, or dynamic obstacle avoidance. Background tests stop when the target becomes foreground or minimized. F8 and heartbeat checks request release; a frozen game thread cannot execute a release until it resumes.
+One movement job at a time; up to ten clients for telemetry. ICC and the Stormwind subset keep 150-yard routes. Outdoor continents allow longer ground routes. There is no 90-second trip cap; stall, off-route, F8, and mesh checks still stop movement. Gathering pauses on the combat flag and does not fight. No encounter automation, swimming, jumping, transport support, or dynamic obstacle avoidance. Background tests stop when the target becomes foreground or minimized. F8 and heartbeat checks request release; a frozen game thread cannot execute a release until it resumes.
 
 Original source retains the [MIT license](LICENSE.txt); Detour retains its own license. Game-derived maps are outside that license. The uploaded game executable and WRobot binaries are not distributed. See [SOURCES.md](SOURCES.md).

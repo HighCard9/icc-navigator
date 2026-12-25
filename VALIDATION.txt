@@ -1,3 +1,16 @@
+ICC Navigator 0.10.0 -- outdoor herb and ore gathering
+
+CHANGES
+Type 5 GameObject scanning, herb/ore entry filters, keybind interaction,
+closed patrol loops, continuous node scanning, and diagonal forward rejoin
+are added on top of outdoor continent navigation. Click-to-Move is unused.
+W + right-mouse steering and the removed 90-second trip cap remain.
+
+VERIFICATION
+See the 0.9.0 notes below for the outdoor navigation checks. Gathering
+adds Linux unit tests for entry-ID filtering, GameObject harvest flags,
+loop projection, wrap-around/unpathable rejoin, and multi-tap mining.
+
 ICC Navigator 0.9.0 -- outdoor continent navigation
 
 CHANGES
@@ -17,7 +30,17 @@ wall-clearance driving. Bundled ICC/Stormwind mesh files were not present
 in this checkout, so those original mesh samples were skipped.
 No live Windows/WoW testing is available here.
 
-BUILD OUTPUTS
+BUILD OUTPUTS (0.10.0 gathering + outdoor live-test fixes)
+ICCNavigator.exe: 996864 bytes; SHA256 df9dca680b8504b19706abe4535c002b31c8cda3e4c695e7b1668f4ccd5f9382
+ICCInputHost32.exe: 202752 bytes; SHA256 70a5e55b770b6d3916a689b2cb94f82a23e296b72f8feb8fbe8efa0d4f229ecf
+ICCInput32.dll: 373248 bytes; SHA256 425969d7b1c18d913d75f8c287d67c1d8cbde0934665e136a1a5031e8e9ee76f
+
+Linux `bash check-linux.sh` passed, including gather tests and outdoor hill-pick,
+slope lookahead, clearance fallback, and forward-guard checks.
+Windows x64 GUI, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW gathering test is available here.
+
+BUILD OUTPUTS (0.9.0)
 ICCNavigator.exe: 934912 bytes; SHA256 9c50f23a464af92e5fe80ae115122f87d02f57733b7501d693da577cb4636dea
 ICCInputHost32.exe: 202752 bytes; SHA256 f3c5936bbedbd16daa6c45fa8a997f05df827209c538b942f19fefb7d7c7c38a
 ICCInput32.dll: 372224 bytes; SHA256 5d3e51146b67dbc30118d2f1cc11ee08770b8fc9f69807c50cc1cee5a3228ffc

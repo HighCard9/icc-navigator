@@ -10,8 +10,13 @@
 #include "flame_trails.h"
 #include "marrowgar.h"
 #include "windows_overlay.h"
+#include "gather.h"
+#include "gather_nodes.h"
+#include "patrol_loop.h"
+#include "forward_guard.h"
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 #include <commdlg.h>
 #include <cstdlib>
 #include <filesystem>
@@ -28,7 +33,10 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               EXPORT = 124, ZOOM_IN = 125, ZOOM_OUT = 126, MAP_SELECT = 127,
               MOVE = 128, STOP = 129, STOP_HOTKEY = 130, MOVE_MODE = 131,
               CENTER_LIVE = 132, SHOW_NPCS = 133, TRAIL_HISTORY = 134,
-              DPS = 135, OVERLAY = 136, OVERLAY_RANGE = 137;
+              DPS = 135, OVERLAY = 136, OVERLAY_RANGE = 137,
+              GATHER = 138, GATHER_STOP = 139, LOOP_DRAW = 140, LOOP_CLEAR = 141,
+              LOOP_SAVE = 142, LOOP_LOAD = 143, HILLSBRAD = 144,
+              PROFESSION = 145, INTERACT_KEY = 146;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -55,9 +63,16 @@ bool canvasPanning = false;
 POINT canvasPanFrom{};
 bool capturedStart = false, capturedEnd = false;
 bool fillingCoordinates = false, hotkeyReady = false, inputReady = false;
-bool backgroundInputReady = false, backgroundMouse = true;
+bool backgroundInputReady = false, backgroundMouse = false;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
+bool gatherMode = false, drawingLoop = false;
+ForwardGuard forwardGuard;
+GatherController gather;
+PatrolLoop patrol;
+int interactVk = 'G';
+Position gatherGoal{};
+bool gatherHasGoal = false;
 marrowgar::Driver dpsDriver;
 marrowgar::EscapeController dpsEscape;
 marrowgar::HistoryGate dpsHistoryGate;
@@ -172,7 +187,7 @@ void nearbyTick() {
       }
       if (GetTickCount64() >= nearbyRequestAt) {
         c->requestNearby();
-        nearbyRequestAt = GetTickCount64() + (dpsMode ? 50 : 200);
+        nearbyRequestAt = GetTickCount64() + ((dpsMode || gatherMode) ? 50 : 200);
       }
     }
   }
@@ -269,7 +284,10 @@ void stopMovement(const std::wstring &reason) {
   if (backgroundMouse)
     log(backgroundInput.diagnostics());
   follower.stop();
-  armed = moving = dpsMode = false;
+  gather.stop();
+  forwardGuard.reset();
+  armed = moving = dpsMode = gatherMode = false;
+  gatherHasGoal = false;
   movementStatus = reason;
   if (!backgroundStopped)
     movementStatus = L"Native input release is still pending. Stop manually "
@@ -393,7 +411,9 @@ void movementControls() {
                clients[i]->state.valid && clients[i]->state.health > 0;
   for (int id :
        {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH, EXPORT,
-        ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305})
+        ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305,
+        LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, PROFESSION,
+        INTERACT_KEY})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
@@ -403,7 +423,11 @@ void movementControls() {
   EnableWindow(GetDlgItem(mainWindow, DPS),
                i >= 0 && i < int(clients.size()) && !active && hotkeyReady &&
                    movementWorkerReady() && mapProfiles[selectedMap].id == 631);
+  EnableWindow(GetDlgItem(mainWindow, GATHER),
+               ready && !active && hotkeyReady && movementWorkerReady() &&
+                   patrol.closed() && outdoorMapId(mapProfiles[selectedMap].id));
   EnableWindow(GetDlgItem(mainWindow, STOP), active);
+  EnableWindow(GetDlgItem(mainWindow, GATHER_STOP), active);
 }
 WowClient *movementClient() {
   for (auto &c : clients)
@@ -448,6 +472,191 @@ void startMovement() {
             L"Close chat; release keys. F8 cancels.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
+}
+int readInteractVk() {
+  wchar_t text[8]{};
+  GetWindowTextW(GetDlgItem(mainWindow, INTERACT_KEY), text, 8);
+  if (text[0]) {
+    wchar_t c = towupper(text[0]);
+    if ((c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9'))
+      return int(c);
+  }
+  return 'G';
+}
+void applyProfession() {
+  int i = int(SendMessageW(GetDlgItem(mainWindow, PROFESSION), CB_GETCURSEL, 0, 0));
+  if (i == 0)
+    gather.setProfession(GatherProfession::Herbalism);
+  else if (i == 1)
+    gather.setProfession(GatherProfession::Mining);
+  else
+    gather.setProfession(GatherProfession::Both);
+}
+void snapPatrolToMesh() {
+  if (!nav.mesh())
+    return;
+  std::vector<Position> snapped;
+  for (auto p : patrol.points()) {
+    Position hit = p;
+    nav.prepare(p, 400.f);
+    float preferZ = p.z;
+    int i = selectedClient();
+    if (i >= 0 && i < static_cast<int>(clients.size()) &&
+        clients[i]->state.valid)
+      preferZ = clients[i]->state.position.z;
+    nav.pick(p.x, p.y, preferZ, hit);
+    snapped.push_back(hit);
+  }
+  patrol.setPoints(std::move(snapped));
+  gather.setLoop(patrol);
+}
+void framePatrol() {
+  if (patrol.points().empty())
+    return;
+  float minX = patrol.points()[0].x, maxX = minX, minY = patrol.points()[0].y,
+        maxY = minY;
+  for (auto p : patrol.points()) {
+    minX = std::min(minX, p.x);
+    maxX = std::max(maxX, p.x);
+    minY = std::min(minY, p.y);
+    maxY = std::max(maxY, p.y);
+  }
+  centerX = (minX + maxX) * 0.5f;
+  centerY = (minY + maxY) * 0.5f;
+  floorZ = patrol.points()[0].z;
+  viewSpan = std::max(120.0, double(std::max(maxX - minX, maxY - minY) + 80));
+  prepareVisibleMesh();
+  InvalidateRect(canvas, nullptr, FALSE);
+}
+void startGather() {
+  int i = selectedClient();
+  if (armed || moving || !hotkeyReady || !movementWorkerReady() || i < 0 ||
+      i >= int(clients.size()))
+    return;
+  auto &client = *clients[i];
+  client.poll();
+  if (client.state.mapIdValid) {
+    int idx = mapProfileIndex(client.state.mapId);
+    if (idx >= 0 && idx != selectedMap) {
+      selectedMap = idx;
+      SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
+      loadMap();
+    }
+  }
+  if (!outdoorMapId(mapProfiles[selectedMap].id)) {
+    stopMovement(L"Gathering needs an outdoor continent map.");
+    return;
+  }
+  if (!client.state.valid || !client.state.health) {
+    stopMovement(L"Cannot start gathering: check live character readings.");
+    return;
+  }
+  if (!patrol.closed()) {
+    stopMovement(L"Draw or load a closed patrol loop first.");
+    return;
+  }
+  applyProfession();
+  gather.setLoop(patrol);
+  interactVk = readInteractVk();
+  keyboard.setInteractVk(interactVk);
+  gatherMode = true;
+  dpsMode = false;
+  movementPid = client.pid;
+  movementGuid = client.state.guid;
+  countdownUntil = GetTickCount64() + 5000;
+  armed = true;
+  gatherHasGoal = false;
+  movementControls();
+  movementStatus = L"Gathering starts in 5 seconds. Bind Interact with "
+                   L"Mouseover to the configured key. F8 stops.";
+  SetWindowTextW(movementLabel, movementStatus.c_str());
+  log(movementStatus);
+}
+void gatherTick(WowClient &client, uint64_t now) {
+  nearbyTick();
+  auto scan = nearbyHistory.live(now, client.state);
+  GatherObservation obs;
+  obs.player = client.state;
+  if (scan)
+    obs.scan = *scan;
+  auto routeFn = [&](Position a, Position b) {
+    nav.prepareCorridor(a, b);
+    return nav.route(a, b);
+  };
+  auto pickFn = [&](Position guess, Position &hit) {
+    nav.prepare(guess, 80.f);
+    return nav.pick(guess.x, guess.y, guess.z, hit);
+  };
+  auto cmd = gather.step(obs, now, routeFn, pickFn);
+  if (!cmd.stopReason.empty()) {
+    stopMovement(widen(cmd.stopReason));
+    return;
+  }
+  bool forward = false;
+  float headingError = 0;
+  int turn = 0;
+  if (cmd.faceNode) {
+    headingError = RouteFollower::angle(
+        std::atan2(cmd.face.y - client.state.position.y,
+                   cmd.face.x - client.state.position.x) -
+        client.state.facing);
+    turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
+  } else if (cmd.moving) {
+    if (!gatherHasGoal ||
+        RouteFollower::horizontal(gatherGoal, cmd.goal) > 2.0f) {
+      nav.prepareCorridor(client.state.position, cmd.goal);
+      route = nav.route(client.state.position, cmd.goal);
+      gatherGoal = cmd.goal;
+      gatherHasGoal = route.complete;
+      if (route.complete)
+        follower.begin(route.points, client.state, now);
+    }
+    if (gatherHasGoal) {
+      auto decision = follower.step(client.state, now);
+      if (!decision.stopReason.empty()) {
+        gatherHasGoal = false;
+        follower.stop();
+      } else if (decision.arrived) {
+        gatherHasGoal = false;
+        follower.stop();
+      } else {
+        forward = decision.forward;
+        headingError = decision.headingError;
+        turn = decision.turn;
+      }
+    }
+  } else {
+    gatherHasGoal = false;
+    follower.stop();
+  }
+  int dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
+  if (mouseSteering.blocksForward())
+    forward = false;
+  if (forward) {
+    const auto p = client.state.position;
+    Position ahead{p.x + 1.1f * std::cos(client.state.facing),
+                   p.y + 1.1f * std::sin(client.state.facing), p.z};
+    nav.prepare(p, 80.f);
+    Position grounded;
+    if (nav.pick(ahead.x, ahead.y, p.z, grounded))
+      ahead = grounded;
+    if (!nav.walkableSegment(p, ahead))
+      forward = false;
+  }
+  if (backgroundMouse)
+    backgroundInput.command(forward, dx);
+  else
+    keyboard.command(forward, dx);
+  if (cmd.interact) {
+    if (backgroundMouse)
+      backgroundInput.pulseInteract();
+    else
+      keyboard.pulseInteract();
+  }
+  movementStatus = widen(std::string(gatherPhaseName(cmd.phase)) + " | " +
+                         cmd.status) +
+                   L" F8 stops.";
+  SetWindowTextW(movementLabel, movementStatus.c_str());
 }
 void startDps() {
   int i = selectedClient();
@@ -680,13 +889,13 @@ void movementTick() {
   }
   if (armed) {
     start = client->state.position;
-    if (!dpsMode) {
+    if (!dpsMode && !gatherMode) {
       fillCoordinates();
       plan();
     }
     const float limit = movementDistanceLimit(mapProfiles[selectedMap].id,
                                               nav.indexedTileCount());
-    if (!dpsMode && (!route.complete || route.distance > limit)) {
+    if (!dpsMode && !gatherMode && (!route.complete || route.distance > limit)) {
       stopMovement(L"Stopped: no complete route within " +
                    std::to_wstring(int(limit)) +
                    L" yards from the current position.");
@@ -781,7 +990,12 @@ void movementTick() {
     }
     if (dpsMode)
       dpsDriver.begin(client->state, now);
-    else
+    else if (gatherMode) {
+      if (!gather.start(now, client->state.position)) {
+        stopMovement(L"Closed patrol loop is missing.");
+        return;
+      }
+    } else
       follower.begin(route.points, client->state, now);
     mouseSteering.reset(client->state.facing,
                         backgroundMouse ? backgroundProbe.gain() : 0.006f,
@@ -804,6 +1018,10 @@ void movementTick() {
     dpsTick(*client, now);
     return;
   }
+  if (gatherMode) {
+    gatherTick(*client, now);
+    return;
+  }
   auto decision = follower.step(client->state, now);
   if (!decision.stopReason.empty()) {
     stopMovement(widen(decision.stopReason));
@@ -823,7 +1041,14 @@ void movementTick() {
     Position ahead{p.x + 1.1f * std::cos(client->state.facing),
                    p.y + 1.1f * std::sin(client->state.facing), p.z};
     nav.prepare(p, 80.f);
-    if (!nav.walkableSegment(p, ahead)) {
+    Position grounded;
+    if (nav.pick(ahead.x, ahead.y, p.z, grounded))
+      ahead = grounded;
+    const bool blocked = !nav.walkableSegment(p, ahead);
+    if (blocked)
+      decision.forward = false;
+    if (forwardGuard.shouldStop(blocked, decision.headingError,
+                                outdoorMapId(mapProfiles[selectedMap].id))) {
       stopMovement(L"Stopped: a mesh boundary is directly ahead. Recalculate "
                    L"the route.");
       return;
@@ -933,7 +1158,7 @@ void exportReport() {
                 MB_ICONERROR);
     return;
   }
-  f << "{\n  \"build\": \"ICC Navigator 0.9.0\",\n  \"mode\": \""
+  f << "{\n  \"build\": \"ICC Navigator 0.10.0\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
     << escape(narrow(backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
@@ -1032,17 +1257,53 @@ void textAt(HDC dc, int x, int y, const std::wstring &s, COLORREF c,
 void placeDestinationFromClick(HWND h, int sx, int sy) {
   if (armed || moving || !nav.mesh())
     return;
+  if (drawingLoop) {
+    RECT rc;
+    GetClientRect(h, &rc);
+    MapView view{centerX, centerY, floorZ, viewSpan};
+    Position click = screenToWorld(view, sx, sy, rc.right, rc.bottom);
+    nav.prepare(click, 700.f);
+    Position hit;
+    float preferZ = floorZ;
+    int selected = selectedClient();
+    if (selected >= 0 && selected < static_cast<int>(clients.size())) {
+      clients[selected]->poll();
+      if (clients[selected]->state.valid)
+        preferZ = clients[selected]->state.position.z;
+    }
+    if (!nav.pick(click.x, click.y, preferZ, hit)) {
+      routeStatus = L"No walkable ground at that click. Zoom in and click the mesh.";
+      showRouteStatus();
+      return;
+    }
+    floorZ = hit.z;
+    patrol.add(hit);
+    gather.setLoop(patrol);
+    routeStatus = L"Patrol waypoint added. Click more points to close the loop, "
+                  L"then Start gathering.";
+    showRouteStatus();
+    movementControls();
+    return;
+  }
   RECT rc;
   GetClientRect(h, &rc);
   MapView view{centerX, centerY, floorZ, viewSpan};
   Position click = screenToWorld(view, sx, sy, rc.right, rc.bottom);
   nav.prepare(click, 700.f);
   Position hit;
-  if (!nav.pick(click.x, click.y, floorZ, hit)) {
+  float preferZ = floorZ;
+  int preview = selectedClient();
+  if (preview >= 0 && preview < static_cast<int>(clients.size())) {
+    clients[preview]->poll();
+    if (clients[preview]->state.valid)
+      preferZ = clients[preview]->state.position.z;
+  }
+  if (!nav.pick(click.x, click.y, preferZ, hit)) {
     routeStatus = L"No walkable ground at that click. Zoom in and click the mesh.";
     showRouteStatus();
     return;
   }
+  floorZ = hit.z;
   int i = selectedClient();
   if (i >= 0 && i < static_cast<int>(clients.size())) {
     clients[i]->poll();
@@ -1175,6 +1436,22 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   SelectObject(dc, oldBrush);
   DeleteObject(polyPen);
   DeleteObject(polyBrush);
+  if (patrol.points().size() >= 2) {
+    HPEN loopPen = CreatePen(PS_SOLID, D(2), RGB(120, 220, 120));
+    oldPen = SelectObject(dc, loopPen);
+    auto a = point(patrol.points().front());
+    MoveToEx(dc, a.x, a.y, nullptr);
+    for (auto p : patrol.points()) {
+      a = point(p);
+      LineTo(dc, a.x, a.y);
+    }
+    if (patrol.closed()) {
+      a = point(patrol.points().front());
+      LineTo(dc, a.x, a.y);
+    }
+    SelectObject(dc, oldPen);
+    DeleteObject(loopPen);
+  }
   if (route.complete && !route.points.empty()) {
     HPEN pen = CreatePen(PS_SOLID, D(3), CYAN);
     oldPen = SelectObject(dc, pen);
@@ -1201,6 +1478,8 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   };
   dot(start, CYAN, 5);
   dot(goal, ORANGE, 6);
+  for (auto p : patrol.points())
+    dot(p, RGB(120, 220, 120), 4);
   for (auto &c : clients)
     if (c->state.valid && std::abs(c->state.position.z - floorZ) < 8)
       dot(c->state.position, RGB(232, 235, 255), 3);
@@ -1241,7 +1520,20 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         continue;
       if (o.coldflame())
         ++flames;
-      else
+      else if (o.gameObject()) {
+        auto info = lookupGatherNode(o.entry);
+        if (info.kind != NodeKind::None &&
+            std::abs(o.position.z - floorZ) < 8) {
+          COLORREF color =
+              info.kind == NodeKind::Herb ? RGB(120, 220, 90) : RGB(210, 180, 90);
+          auto gp = point(o.position);
+          dot(o.position, color, 5);
+          textAt(dc, static_cast<int>(gp.x / scale) + 6,
+                 static_cast<int>(gp.y / scale) - 6, widen(info.name), color,
+                 smallFont);
+        }
+        continue;
+      } else
         ++npcs;
       if (std::abs(o.position.z - floorZ) >= 8)
         continue;
@@ -1282,8 +1574,10 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
        << static_cast<int>(viewSpan) << L" yd view";
   textAt(dc, 12, 12, info.str(), TEXT, smallFont);
   textAt(dc, 12, 34,
-         L"Click map to place destination     Cyan: route     Amber: marker     "
-         L"Right-drag pans",
+         drawingLoop ? L"Click map to add patrol waypoints     Green: closed "
+                       L"loop     Right-drag pans"
+                     : L"Click map to place destination     Cyan: route     "
+                       L"Amber: marker     Right-drag pans",
          MUTED, smallFont);
   std::wstring objectStatus =
       L"Select an attached character for Coldflame scans.";
@@ -1330,8 +1624,16 @@ void layout() {
   place(MOVE, 24, 589, 148, 33);
   place(STOP, 180, 589, 148, 33);
   place(DPS, 24, 630, 304, 33);
-  place(204, 24, 673, 304, 83);
-  place(201, 24, 762, 304, std::max(40, h - 806));
+  place(PROFESSION, 24, 668, 148, 120);
+  place(INTERACT_KEY, 180, 668, 148, 26);
+  place(LOOP_DRAW, 24, 700, 148, 28);
+  place(LOOP_CLEAR, 180, 700, 148, 28);
+  place(LOOP_SAVE, 24, 732, 148, 28);
+  place(LOOP_LOAD, 180, 732, 148, 28);
+  place(HILLSBRAD, 24, 764, 148, 28);
+  place(GATHER, 180, 764, 148, 28);
+  place(204, 24, 798, 304, 70);
+  place(201, 24, 872, 304, std::max(40, h - 916));
   place(ZOOM_IN, 350, 304, 90, 27);
   place(ZOOM_OUT, 448, 304, 90, 27);
   place(MOVE_MODE, 550, 304, w - 574, 160);
@@ -1376,6 +1678,20 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Start move (5s)", MOVE, WS_TABSTOP);
     child(L"BUTTON", L"Stop / F8", STOP, WS_TABSTOP);
     child(L"BUTTON", L"Start Marrowgar DPS (5s)", DPS, WS_TABSTOP);
+    HWND profession = child(L"COMBOBOX", L"", PROFESSION,
+                            CBS_DROPDOWNLIST | WS_TABSTOP);
+    SendMessageW(profession, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(L"Herbalism"));
+    SendMessageW(profession, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Mining"));
+    SendMessageW(profession, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Both"));
+    SendMessageW(profession, CB_SETCURSEL, 2, 0);
+    child(L"EDIT", L"G", INTERACT_KEY, ES_AUTOHSCROLL | WS_TABSTOP);
+    child(L"BUTTON", L"Draw loop", LOOP_DRAW, WS_TABSTOP);
+    child(L"BUTTON", L"Clear loop", LOOP_CLEAR, WS_TABSTOP);
+    child(L"BUTTON", L"Save loop", LOOP_SAVE, WS_TABSTOP);
+    child(L"BUTTON", L"Load loop", LOOP_LOAD, WS_TABSTOP);
+    child(L"BUTTON", L"Hillsbrad loop", HILLSBRAD, WS_TABSTOP);
+    child(L"BUTTON", L"Start gathering", GATHER, WS_TABSTOP);
     movementCombo =
         child(L"COMBOBOX", L"", MOVE_MODE, CBS_DROPDOWNLIST | WS_TABSTOP);
     SendMessageW(
@@ -1384,7 +1700,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(movementCombo, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(
                      L"Movement: background native W + mouse (test)"));
-    SendMessageW(movementCombo, CB_SETCURSEL, 1, 0);
+    SendMessageW(movementCombo, CB_SETCURSEL, 0, 0);
     child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
     child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
     routeLabel = child(L"STATIC", routeStatus.c_str(), 201);
@@ -1445,7 +1761,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   case WM_GETMINMAXINFO: {
     auto *m = reinterpret_cast<MINMAXINFO *>(lp);
-    m->ptMinTrackSize = {D(1040), D(900)};
+    m->ptMinTrackSize = {D(1040), D(1040)};
     return 0;
   }
   case WM_TIMER:
@@ -1552,14 +1868,101 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         movementControls();
       }
       break;
+    case GATHER:
+      startGather();
+      break;
+    case GATHER_STOP:
+    case STOP:
+      stopMovement(L"Stopped by user.");
+      break;
+    case LOOP_DRAW:
+      drawingLoop = !drawingLoop;
+      SetWindowTextW(GetDlgItem(h, LOOP_DRAW),
+                     drawingLoop ? L"Drawing loop" : L"Draw loop");
+      routeStatus = drawingLoop
+                        ? L"Click the map to add closed-loop waypoints."
+                        : L"Loop drawing off. Click the map to place a destination.";
+      showRouteStatus();
+      break;
+    case LOOP_CLEAR:
+      patrol.clear();
+      gather.setLoop(patrol);
+      drawingLoop = false;
+      SetWindowTextW(GetDlgItem(h, LOOP_DRAW), L"Draw loop");
+      routeStatus = L"Patrol loop cleared.";
+      showRouteStatus();
+      movementControls();
+      break;
+    case LOOP_SAVE: {
+      wchar_t file[MAX_PATH] = L"gather-loop.txt";
+      OPENFILENAMEW of{};
+      of.lStructSize = sizeof(of);
+      of.hwndOwner = mainWindow;
+      of.lpstrFilter = L"Patrol loop\0*.txt\0\0";
+      of.lpstrFile = file;
+      of.nMaxFile = MAX_PATH;
+      of.lpstrDefExt = L"txt";
+      of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+      if (GetSaveFileNameW(&of) &&
+          savePatrolLoop(narrow(file), mapProfiles[selectedMap].id, patrol))
+        routeStatus = L"Patrol loop saved.";
+      else
+        routeStatus = L"Could not save the patrol loop.";
+      showRouteStatus();
+      break;
+    }
+    case LOOP_LOAD: {
+      wchar_t file[MAX_PATH] = L"gather-loop.txt";
+      OPENFILENAMEW of{};
+      of.lStructSize = sizeof(of);
+      of.hwndOwner = mainWindow;
+      of.lpstrFilter = L"Patrol loop\0*.txt\0\0";
+      of.lpstrFile = file;
+      of.nMaxFile = MAX_PATH;
+      of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+      int mapId = mapProfiles[selectedMap].id;
+      if (GetOpenFileNameW(&of) && loadPatrolLoop(narrow(file), mapId, patrol)) {
+        int idx = mapProfileIndex(mapId);
+        if (idx >= 0 && idx != selectedMap) {
+          selectedMap = idx;
+          SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
+          loadMap();
+        }
+        snapPatrolToMesh();
+        framePatrol();
+        routeStatus = L"Patrol loop loaded.";
+      } else
+        routeStatus = L"Could not load a closed patrol loop.";
+      showRouteStatus();
+      movementControls();
+      break;
+    }
+    case HILLSBRAD: {
+      int idx = mapProfileIndex(0);
+      if (idx >= 0 && idx != selectedMap) {
+        selectedMap = idx;
+        SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
+        loadMap();
+      }
+      patrol = hillsbradPreset();
+      snapPatrolToMesh();
+      gather.setLoop(patrol);
+      framePatrol();
+      routeStatus = L"Hillsbrad Foothills closed loop loaded. Start gathering "
+                    L"when the character is attached.";
+      showRouteStatus();
+      movementControls();
+      break;
+    }
+    case PROFESSION:
+      if (HIWORD(wp) == CBN_SELCHANGE)
+        applyProfession();
+      break;
     case DPS:
       startDps();
       break;
     case MOVE:
       startMovement();
-      break;
-    case STOP:
-      stopMovement(L"Stopped by user.");
       break;
     case MAP_SELECT:
       if (HIWORD(wp) == CBN_SELCHANGE) {
@@ -1648,7 +2051,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &r, bgBrush);
     textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
     textAt(dc, 25, 57,
-           L"0.9.0  /  WoW 3.3.5a 12340  /  Outdoor continents + ICC navigation",
+           L"0.10.0  /  WoW 3.3.5a 12340  /  Outdoor gathering + navigation",
            MUTED);
     textAt(dc, 700, 18, L"NAVIGATION MAP  /  click to set destination", MUTED,
            smallFont);
@@ -1686,7 +2089,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
     scale = std::max(
         0.65, std::min({scale, (workArea.right - workArea.left - 24) / 1140.0,
-                        (workArea.bottom - workArea.top - 24) / 940.0}));
+                        (workArea.bottom - workArea.top - 24) / 1080.0}));
   }
   wchar_t path[32768];
   DWORD count = GetModuleFileNameW(nullptr, path, 32768);
@@ -1717,9 +2120,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
-      0, L"ICCNavigator", L"ICC Navigator 0.9.0 - Outdoor continents",
+      0, L"ICCNavigator",       L"ICC Navigator 0.10.0 - Outdoor gathering",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
-      D(1140), D(940), nullptr, nullptr, instance, nullptr);
+      D(1140), D(1080), nullptr, nullptr, instance, nullptr);
   if (!window)
     return 2;
   ShowWindow(window, show);

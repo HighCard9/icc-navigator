@@ -13,8 +13,16 @@ struct ClientState {
   float facing = 0;
   uint32_t health = 0, maxHealth = 0, level = 0;
   uint64_t guid = 0, transportGuid = 0;
+  uint32_t castingSpellId = 0, channelSpellId = 0, unitFlags = 0,
+           mountDisplayId = 0;
+  int mapId = -1;
+  bool mapIdValid = false, gatherValid = false, inCombat = false,
+       mounted = false, lootReadable = false, lootOpen = false;
   std::string message = "Waiting for an in-world character.";
 };
+inline bool supportedClientMapId(int id) {
+  return id == 0 || id == 1 || id == 530 || id == 571 || id == 631;
+}
 using MemoryRead = std::function<bool(uint32_t, void *, size_t)>;
 static_assert(sizeof(Position) == 12,
               "Client position must contain exactly three floats");
@@ -106,6 +114,34 @@ inline ClientState readClientState(const MemoryRead &read, uint32_t imageBase,
     s.message = "On a vehicle/transport (possibly Bone Spike). Free the "
                 "character or exit it, then retry.";
     return s;
+  }
+  // Optional gather telemetry. Missing reads never invalidate movement.
+  uint32_t casting = 0, channel = 0, flags = 0, mount = 0, mapId = 0;
+  if (get(object + 0xa6c, casting) && get(object + 0xa80, channel) &&
+      get(fields + 0xec, flags) && get(fields + 0x114, mount) &&
+      casting < 1000000 && channel < 1000000) {
+    s.castingSpellId = casting;
+    s.channelSpellId = channel;
+    s.unitFlags = flags;
+    s.mountDisplayId = mount;
+    s.inCombat = (flags & 0x80000) != 0;
+    s.mounted = mount != 0;
+    s.gatherValid = true;
+  }
+  if (get(manager + 0xcc, mapId) && supportedClientMapId(int(mapId))) {
+    s.mapId = int(mapId);
+    s.mapIdValid = true;
+  } else if (get(imageBase + 0x6b63bc, mapId) &&
+             supportedClientMapId(int(mapId))) {
+    // Fallback: stock 12340 MapID global at 0xAB63BC.
+    s.mapId = int(mapId);
+    s.mapIdValid = true;
+  }
+  uint32_t loot = 0;
+  // 12340 loot window pointer at 0xBFA8D8. Unreadable values use timeout.
+  if (get(imageBase + 0x7fa8d8, loot)) {
+    s.lootReadable = true;
+    s.lootOpen = loot != 0;
   }
   s.valid = true;
   s.message = "Live position and health";
