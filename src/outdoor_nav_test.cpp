@@ -144,6 +144,31 @@ int main() {
     std::cout << "PASS: map " << mapId << " lazy/eager load, corridor route and "
               << "click pick\n";
   }
+  {
+    auto primary = root / "mix-primary";
+    auto older = root / "mix-older";
+    writeMap(older, 0);
+    std::filesystem::create_directories(primary);
+    dtNavMeshParams config{};
+    config.tileWidth = config.tileHeight = 20;
+    config.maxTiles = 2;
+    config.maxPolys = 256;
+    std::ofstream(primary / "000.mmap", std::ios::binary)
+        .write(reinterpret_cast<char *>(&config), sizeof(config));
+    writeTile(primary, 0, 0, 0, 0, 0);
+    Navigation mixed;
+    std::string mixError;
+    assert(mixed.load(primary, mixError, 0, older));
+    assert(mixed.indexedTileCount() == 5);
+    assert(mixed.datasetNote().find("mixed 4") != std::string::npos);
+    config.orig[0] = -400.f;
+    std::ofstream(primary / "000.mmap", std::ios::binary)
+        .write(reinterpret_cast<char *>(&config), sizeof(config));
+    Navigation refused;
+    assert(refused.load(primary, mixError, 0, older));
+    assert(refused.indexedTileCount() == 1);
+    assert(refused.datasetNote().find("not mixed") != std::string::npos);
+  }
   Navigation nav;
   std::string error;
   assert(!nav.load(root / "001", error, 999));

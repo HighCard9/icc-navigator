@@ -681,7 +681,8 @@ void loadMap() {
   std::string error;
   const int mapId = mapProfiles[selectedMap].id;
   auto directory = currentMapDirectory();
-  if (nav.load(directory, error, mapId)) {
+  auto fallback = fallbackMapDirectory(appDir, mapId, directory);
+  if (nav.load(directory, error, mapId, fallback)) {
     nav.prepare(mapProfiles[selectedMap].sampleStart, 900.f);
     std::string vmapError;
     auto vmapDir = appDir / L"data" / L"vmaps";
@@ -699,6 +700,8 @@ void loadMap() {
         std::to_wstring(nav.tileCount()) + L"/" +
         std::to_wstring(nav.indexedTileCount()) + L" tiles  |  " +
         directory.filename().wstring();
+    if (!nav.datasetNote().empty())
+      message += L"  |  " + widen(nav.datasetNote());
     if (!vmaps.loaded())
       message += L"  |  VMaps missing: fences/doodads not detected";
     else

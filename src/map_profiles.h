@@ -1,5 +1,6 @@
 #pragma once
 #include "navigation.h"
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -115,6 +116,49 @@ inline bool directoryHasGeneratorV15(const std::filesystem::path &directory,
   return false;
 }
 
+struct MmapNavParams {
+  float orig[3]{};
+  float tileWidth = 0;
+  float tileHeight = 0;
+  int maxTiles = 0;
+  int maxPolys = 0;
+};
+
+inline bool readMmapNavParams(const std::filesystem::path &directory, int mapId,
+                              MmapNavParams &params) {
+  std::ifstream in(directory / (mapFilePrefix(mapId) + ".mmap"),
+                   std::ios::binary);
+  return bool(in.read(reinterpret_cast<char *>(&params), sizeof(params))) &&
+         in.gcount() == std::streamsize(sizeof(params));
+}
+
+// Origin, tile size, and max polygons must match before tiles from two
+// generator runs can share one Detour mesh. maxTiles is only capacity.
+inline bool mmapNavParamsCompatible(const MmapNavParams &a,
+                                    const MmapNavParams &b) {
+  const float eps = 0.05f;
+  for (int i = 0; i < 3; ++i)
+    if (std::fabs(a.orig[i] - b.orig[i]) > eps)
+      return false;
+  return std::fabs(a.tileWidth - b.tileWidth) <= eps &&
+         std::fabs(a.tileHeight - b.tileHeight) <= eps &&
+         a.maxPolys == b.maxPolys && a.maxPolys > 0;
+}
+
+inline bool tileFitsMmapParams(int tileX, int tileY, const float bmin[3],
+                               const float bmax[3],
+                               const MmapNavParams &params) {
+  if (params.tileWidth <= 0 || params.tileHeight <= 0)
+    return false;
+  const float cellMinX = params.orig[0] + float(tileX) * params.tileWidth;
+  const float cellMinZ = params.orig[2] + float(tileY) * params.tileHeight;
+  const float cellMaxX = cellMinX + params.tileWidth;
+  const float cellMaxZ = cellMinZ + params.tileHeight;
+  const float pad = 1.f;
+  return bmax[0] >= cellMinX - pad && bmin[0] <= cellMaxX + pad &&
+         bmax[2] >= cellMinZ - pad && bmin[2] <= cellMaxZ + pad;
+}
+
 // A TrinityCore generator-v15 drop in data/mmaps wins over older tiles.
 // Otherwise prefer the dataset with the most tiles.
 inline std::filesystem::path
@@ -131,6 +175,28 @@ resolveMapDirectory(const std::filesystem::path &root, int mapId) {
   int bestTiles = -1;
   for (const auto &directory : candidates) {
     if (!mapDatasetPresent(directory, mapId))
+      continue;
+    int tiles = countMapTiles(directory, mapId);
+    if (tiles > bestTiles) {
+      bestTiles = tiles;
+      best = directory;
+    }
+  }
+  return best;
+}
+
+// When the preferred folder is a partial v15 drop, older tiles for the same
+// map can fill the gaps if both .mmap headers are compatible.
+inline std::filesystem::path
+fallbackMapDirectory(const std::filesystem::path &root, int mapId,
+                     const std::filesystem::path &primary) {
+  const std::filesystem::path candidates[] = {
+      root / "data" / "world", root / "data" / "mmaps", root / "mmaps",
+      root / "world"};
+  std::filesystem::path best;
+  int bestTiles = -1;
+  for (const auto &directory : candidates) {
+    if (directory == primary || !mapDatasetPresent(directory, mapId))
       continue;
     int tiles = countMapTiles(directory, mapId);
     if (tiles > bestTiles) {

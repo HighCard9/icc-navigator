@@ -1,5 +1,9 @@
 #include "navigation.h"
+#include "map_profiles.h"
 #include "vmap_collision.h"
+
+static_assert(sizeof(MmapNavParams) == sizeof(dtNavMeshParams),
+              "mmap params must match dtNavMeshParams");
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -69,6 +73,7 @@ void Navigation::clear() {
   mapId_ = 631;
   lazy_ = false;
   directory_.clear();
+  datasetNote_.clear();
   index_.clear();
   keepMinX_ = keepMaxX_ = keepMinY_ = keepMaxY_ = 0;
   playerMinX_ = playerMaxX_ = playerMinY_ = playerMaxY_ = 0;
@@ -326,9 +331,10 @@ void Navigation::countTilesInBox(float minX, float maxX, float minY, float maxY,
   }
 }
 bool Navigation::load(const std::filesystem::path &dir, std::string &error,
-                      int mapId) {
+                      int mapId, const std::filesystem::path &fallback) {
   clear();
   error.clear();
+  datasetNote_.clear();
   auto fail = [&](std::string s) {
     error = std::move(s);
     clear();
@@ -355,13 +361,70 @@ bool Navigation::load(const std::filesystem::path &dir, std::string &error,
   if (!mesh_ || dtStatusFailed(mesh_->init(&params)))
     return fail("Could not initialize Detour navigation.");
   std::vector<std::filesystem::path> paths;
-  std::error_code ec;
-  for (auto it = std::filesystem::directory_iterator(dir, ec);
-       !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
-    auto p = it->path();
-    auto n = p.filename().string();
-    if (n.size() == 14 && n.rfind(prefix, 0) == 0 && p.extension() == ".mmtile")
-      paths.push_back(p);
+  auto collect = [&](const std::filesystem::path &folder) {
+    std::error_code walk;
+    for (auto it = std::filesystem::directory_iterator(folder, walk);
+         !walk && it != std::filesystem::directory_iterator();
+         it.increment(walk)) {
+      auto p = it->path();
+      auto n = p.filename().string();
+      if (n.size() == 14 && n.rfind(prefix, 0) == 0 &&
+          p.extension() == ".mmtile")
+        paths.push_back(p);
+    }
+  };
+  collect(dir);
+  int fallbackAdded = 0;
+  if (!fallback.empty() && fallback != dir) {
+    MmapNavParams primaryParams{}, fallbackParams{};
+    std::memcpy(&primaryParams, &params, sizeof(primaryParams));
+    if (readMmapNavParams(fallback, mapId, fallbackParams) &&
+        mmapNavParamsCompatible(primaryParams, fallbackParams)) {
+      std::vector<std::filesystem::path> extra;
+      std::error_code walk;
+      for (auto it = std::filesystem::directory_iterator(fallback, walk);
+           !walk && it != std::filesystem::directory_iterator();
+           it.increment(walk)) {
+        auto p = it->path();
+        auto n = p.filename().string();
+        if (n.size() != 14 || n.rfind(prefix, 0) != 0 ||
+            p.extension() != ".mmtile")
+          continue;
+        bool taken = false;
+        for (const auto &have : paths)
+          if (have.filename() == p.filename())
+            taken = true;
+        if (!taken)
+          extra.push_back(p);
+      }
+      for (const auto &p : extra) {
+        auto prefixBytes = readPrefix(p, 20 + sizeof(dtMeshHeader));
+        if (prefixBytes.size() != 20 + sizeof(dtMeshHeader))
+          continue;
+        dtMeshHeader h{};
+        std::memcpy(&h, prefixBytes.data() + 20, sizeof(h));
+        if (!tileFitsMmapParams(h.x, h.y, h.bmin, h.bmax, primaryParams))
+          continue;
+        paths.push_back(p);
+        ++fallbackAdded;
+      }
+      if (fallbackAdded)
+        datasetNote_ = "mixed " + std::to_string(fallbackAdded) +
+                       " older tiles from " + fallback.filename().string();
+      if (params.maxTiles < int(paths.size()))
+        params.maxTiles = int(paths.size());
+      if (fallbackParams.maxTiles > params.maxTiles)
+        params.maxTiles = fallbackParams.maxTiles;
+      if (params.maxTiles > 4096)
+        return fail("Mixed navigation map needs more than 4096 tiles.");
+      dtFreeNavMesh(mesh_);
+      mesh_ = dtAllocNavMesh();
+      if (!mesh_ || dtStatusFailed(mesh_->init(&params)))
+        return fail("Could not initialize Detour navigation.");
+    } else {
+      datasetNote_ =
+          "older tiles were not mixed: mmap origin, tile size, or maxPolys differ";
+    }
   }
   std::sort(paths.begin(), paths.end());
   if (paths.empty())

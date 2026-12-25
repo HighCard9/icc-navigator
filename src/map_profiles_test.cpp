@@ -45,7 +45,23 @@ int main() {
     tile.write(reinterpret_cast<char *>(fields), sizeof(fields));
   }
   assert(resolveMapDirectory(root, 0) == stormwind);
+  assert(fallbackMapDirectory(root, 0, stormwind) == world);
   assert(resolveMapDirectory(root, 631).empty());
+  MmapNavParams a{}, b{};
+  a.orig[0] = -100.f;
+  a.tileWidth = a.tileHeight = 533.3333f;
+  a.maxTiles = 9;
+  a.maxPolys = 1 << 20;
+  b = a;
+  b.maxTiles = 509;
+  assert(mmapNavParamsCompatible(a, b));
+  b.orig[0] = -1000.f;
+  assert(!mmapNavParamsCompatible(a, b));
+  float bmin[3] = {a.orig[0] + 2.f * a.tileWidth + 10.f, 0.f,
+                   a.orig[2] + 3.f * a.tileHeight + 10.f};
+  float bmax[3] = {bmin[0] + 20.f, 10.f, bmin[2] + 20.f};
+  assert(tileFitsMmapParams(2, 3, bmin, bmax, a));
+  assert(!tileFitsMmapParams(8, 3, bmin, bmax, a));
   std::filesystem::remove_all(root);
   std::cout << "PASS: outdoor map profile resolution, directory preference and "
                "distance limits\n";

@@ -15,8 +15,11 @@ Place the TrinityCore 3.3.5a version-5 outdoor dataset in `data/world/`
 - `530.mmap` and Outland `.mmtile` files
 - `571.mmap` and Northrend `.mmtile` files
 
-If both a Stormwind subset and a full Eastern Kingdoms `000.mmap` are present,
-Navigator loads the directory with more map-0 tiles. ICC remains `data/mmaps/631.mmap`.
+If `data/mmaps` holds generator-v15 tiles for a map, those tiles win. Missing
+tiles for that map are then taken from `data/world` when both `000.mmap` headers
+share the same origin, tile size, and maxPolys. If those values differ, the
+older tiles are left unloaded and the status line says so. ICC remains
+`data/mmaps/631.mmap`.
 
 `provenance.json` and `stormwind-provenance.json` retain the source revision,
 file sizes and checksums. Map binaries are intentionally ignored by Git. See

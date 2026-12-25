@@ -188,7 +188,7 @@ Required files:
 - `530.mmap` plus Outland `530YYXX.mmtile` files
 - `571.mmap` plus Northrend `571YYXX.mmtile` files
 
-Keep `631.mmap` and the ICC `.mmtile` files in `data/mmaps/` for Icecrown Citadel. Do not mix newer mesh packs with this legacy v5 layout. After copying the files, start `ICCNavigator.exe`, choose the matching map, attach the character, and click the destination on the canvas.
+Keep `631.mmap` and the ICC `.mmtile` files in `data/mmaps/` for Icecrown Citadel. A generator-v15 tile in `data/mmaps` replaces the same tile from `data/world`. Other tiles still load from `data/world` when the two `.mmap` headers share origin, tile size, and maxPolys. After copying the files, start `ICCNavigator.exe`, choose the matching map, attach the character, and click the destination on the canvas.
 
 Run `bash check-linux.sh` with GCC to exercise outdoor profile resolution, lazy tile loading, coordinate conversion, synthetic continent pathfinding, client-state reading, herb/ore filtering, patrol-loop rejoin geometry, gather state-machine transitions, camera-projected harvest clicks, steering simulations, wall/corner driving tests, WorldMapArea.dbc parsing, world-to-screen landmark alignment, BLP2 decoding/stitching, and worldmaps.json fallback. Bundled ICC/Stormwind mesh checks run when `data/mmaps` is present. These tests do not execute the Windows bridge. See [VALIDATION.txt](VALIDATION.txt) and [client input findings](docs/client-input-12340.md).
 

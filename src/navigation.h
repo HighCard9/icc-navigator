@@ -37,7 +37,9 @@ public:
   Navigation(const Navigation &) = delete;
   Navigation &operator=(const Navigation &) = delete;
   bool load(const std::filesystem::path &directory, std::string &error,
-            int mapId = 631);
+            int mapId = 631,
+            const std::filesystem::path &fallback = {});
+  const std::string &datasetNote() const { return datasetNote_; }
   bool prepare(Position around, float radiusYards = 800.f);
   bool prepareCorridor(Position start, Position end, float marginYards = 800.f);
   bool prepareBox(float minX, float maxX, float minY, float maxY);
@@ -79,6 +81,7 @@ private:
   int tiles_ = 0, polygons_ = 0, mapId_ = 631;
   bool lazy_ = false;
   std::filesystem::path directory_;
+  std::string datasetNote_;
   std::vector<TileIndex> index_;
   float keepMinX_ = 0, keepMaxX_ = 0, keepMinY_ = 0, keepMaxY_ = 0;
   float playerMinX_ = 0, playerMaxX_ = 0, playerMinY_ = 0, playerMaxY_ = 0;
