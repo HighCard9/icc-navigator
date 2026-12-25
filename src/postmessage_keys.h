@@ -22,6 +22,8 @@ inline unsigned scanCodeForVk(int vk) {
     return 0x1F;
   case 'W':
     return 0x11;
+  case 0x20: // VK_SPACE
+    return 0x39;
   default:
     break;
   }
@@ -50,7 +52,8 @@ inline uint32_t keyMessageLParam(unsigned scan, bool down, bool repeat = false) 
 }
 
 class PostMessageKeys {
-  bool w_ = false, a_ = false, d_ = false, interactHeld_ = false;
+  bool w_ = false, a_ = false, d_ = false, interactHeld_ = false,
+       jumpHeld_ = false;
   int interactVk_ = 'G';
   unsigned interactScan_ = 0x22;
 
@@ -72,7 +75,8 @@ public:
   bool aHeld() const { return a_; }
   bool dHeld() const { return d_; }
   bool interactHeld() const { return interactHeld_; }
-  bool held() const { return w_ || a_ || d_ || interactHeld_; }
+  bool jumpHeld() const { return jumpHeld_; }
+  bool held() const { return w_ || a_ || d_ || interactHeld_ || jumpHeld_; }
   int interactVk() const { return interactVk_; }
   void setInteractVk(int vk, unsigned scan = 0) {
     interactVk_ = vk > 0 ? vk : 'G';
@@ -80,7 +84,7 @@ public:
     if (!interactScan_)
       interactScan_ = 0x22;
   }
-  void reset() { w_ = a_ = d_ = interactHeld_ = false; }
+  void reset() { w_ = a_ = d_ = interactHeld_ = jumpHeld_ = false; }
 
   template <typename Emit> bool stop(Emit emit) {
     bool ok = true;
@@ -93,6 +97,8 @@ public:
     if (a_ && !setKey(emit, a_, 'A', 0x1E, false))
       ok = false;
     if (d_ && !setKey(emit, d_, 'D', 0x20, false))
+      ok = false;
+    if (jumpHeld_ && !setKey(emit, jumpHeld_, 0x20, 0x39, false))
       ok = false;
     return ok && !held();
   }
@@ -129,5 +135,11 @@ public:
   }
   template <typename Emit> bool interactUp(Emit emit) {
     return setKey(emit, interactHeld_, interactVk_, interactScan_, false);
+  }
+  template <typename Emit> bool jumpDown(Emit emit) {
+    return setKey(emit, jumpHeld_, 0x20, 0x39, true);
+  }
+  template <typename Emit> bool jumpUp(Emit emit) {
+    return setKey(emit, jumpHeld_, 0x20, 0x39, false);
   }
 };

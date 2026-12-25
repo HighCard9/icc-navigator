@@ -28,6 +28,7 @@ public:
   bool prepareCorridor(Position start, Position end, float marginYards = 800.f);
   RouteResult route(Position start, Position end);
   bool pick(float x, float y, float z, Position &out);
+  bool onGround(Position point);
   bool snapDestination(float x, float y, float z, Position &out);
   static constexpr float wallMargin = 1.25f;
   static constexpr float outdoorWallMargin = 0.6f;

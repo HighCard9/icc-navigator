@@ -166,7 +166,7 @@ int main() {
     follower.setLiveReplan(true);
     follower.begin({{0, 0, 0}, {30, 0, 0}}, s, 0);
     MotionDecision last;
-    for (uint64_t t = 50; t <= 1000; t += 50)
+    for (uint64_t t = 50; t <= 2100; t += 50)
       last = follower.step(s, t);
     assert(last.replan && last.stopReason.empty() && follower.active());
   }
@@ -190,19 +190,49 @@ int main() {
   {
     LiveReroute live;
     live.reset(0, {0, 0, 0});
-    assert(live.periodicDue(1200));
-    assert(!live.periodicDue(1100));
+    assert(live.periodicDue(9000));
+    assert(!live.periodicDue(8900));
+    assert(!live.replanReady(1400));
+    assert(live.replanReady(1500));
+    assert(!live.shouldPeriodicReplan(9000, 1.0f, true));
+    assert(live.shouldPeriodicReplan(9000, 4.5f, true));
     for (int i = 0; i < 4; ++i)
       assert(live.noteFailure());
     assert(!live.noteFailure());
     live.reset(0, {1, 1, 1});
-    assert(live.noteSuccess({1.1f, 1.0f, 1}, 1200));
-    assert(live.noteSuccess({1.2f, 1.0f, 1}, 2400));
-    assert(live.noteSuccess({1.3f, 1.0f, 1}, 3600));
-    assert(!live.noteSuccess({1.4f, 1.0f, 1}, 4800));
-    live.reset(0, {0, 0, 0});
-    assert(live.noteSuccess({4, 0, 0}, 1200));
+    // Rapid 50 ms replans while the character is still moving must not stop.
+    Position sprint{1, 1, 1};
+    for (uint64_t t = 50; t <= 200; t += 50) {
+      sprint.x += 0.35f;
+      assert(live.noteSuccess(sprint, t));
+    }
     assert(live.stuckPlans() == 0);
+    live.reset(0, {1, 1, 1});
+    assert(live.noteSuccess({1.1f, 1.0f, 1}, 3500));
+    assert(live.noteSuccess({1.2f, 1.0f, 1}, 7000));
+    assert(live.noteSuccess({1.3f, 1.0f, 1}, 10500));
+    assert(!live.noteSuccess({1.4f, 1.0f, 1}, 14000));
+    live.reset(0, {0, 0, 0});
+    assert(live.noteSuccess({4, 0, 0}, 3500));
+    assert(live.stuckPlans() == 0);
+  }
+
+  // A freshly snapped replan that starts behind the runner must not reverse
+  // pursuit or spike heading error toward 180 degrees.
+  {
+    RouteFollower follower;
+    auto s = character({10.2f, 0, 0});
+    s.facing = 0;
+    follower.setLiveReplan(true);
+    follower.begin({{0, 0, 0}, {30, 0, 0}}, s, 0);
+    s.position.x = 10.4f;
+    auto moving = follower.step(s, 50);
+    assert(moving.stopReason.empty());
+    follower.replace({{9.0f, 0, 0}, {9.4f, 0.15f, 0}, {30, 0, 0}}, s, 100);
+    assert(follower.waypoint() >= 2);
+    auto after = follower.step(s, 150);
+    assert(after.stopReason.empty() && !after.replan);
+    assert(std::abs(after.headingError) < 0.45f);
   }
 
   // Mesh recovery: slip off a hill ramp, replan from the landed point.

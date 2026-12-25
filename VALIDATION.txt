@@ -1,3 +1,20 @@
+ICC Navigator 0.12.1 -- outdoor WASD reliability, unstick, multi-instance F8
+
+CHANGES
+Outdoor live reroute waits for a real off-route, Z-drop, stall or forward-guard
+event, with a 1.5 s cooldown and a 3.5 s stuck window. Route replace skips
+behind/near waypoints. WASD settle/deadband/lead times are longer, and a single
+>90 degree reverse sample cannot flip A/D. Outdoor off-mesh positions snap to
+nearby ground for up to 5 s. Snags tap jump, then sidestep. Extra Navigator
+instances keep movement enabled and poll F8.
+
+VERIFICATION
+Linux `bash check-linux.sh` passed, including replace, stuck-window, settle,
+F8 fallback, jump-then-detour, lookahead and off-mesh grace tests, plus the
+0.12.0 world-map checks.
+Windows x64 GUI, extractor, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW test is available here.
+
 ICC Navigator 0.12.0 -- WoW world and zone map artwork
 
 CHANGES
