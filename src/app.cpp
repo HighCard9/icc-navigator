@@ -143,7 +143,7 @@ ULONGLONG lastMotionLog = 0;
 Position warmupPosition;
 uint64_t movementGuid = 0;
 std::wstring movementStatus =
-    L"Capture a destination, walk away, then Start move. F8 stops.";
+    L"Background WASD. Draw or load a loop, then start gathering. F8 stops.";
 ForegroundInput keyboard;
 BackgroundInput backgroundInput;
 PostMessageWasdInput wasdInput;
@@ -391,8 +391,7 @@ Position start = mapProfiles[0].sampleStart, goal = mapProfiles[0].sampleEnd;
 fs::path appDir;
 std::wstring attachStatus =
     L"Start WoW and log into your character, then select its PID and attach.";
-std::wstring routeStatus = L"Use the sample route, enter world coordinates, or "
-                           L"capture a live position.";
+std::wstring routeStatus = L"Draw or load a gather loop, then start gathering.";
 std::vector<std::wstring> logLines;
 double scale = 1.0, viewSpan = 190;
 float centerX = -385, centerY = 2215, floorZ = 42;
@@ -2562,33 +2561,38 @@ void layout() {
   place(GATHER, 16, 342, 126, 32);
   place(STOP, 150, 342, 126, 32);
   place(EXPORT, 16, 384, side - 32, 30);
-  place(204, 16, 426, side - 32, 72);
-  place(201, 16, 502, side - 32, 48);
-  place(ADVANCED, 16, 558, side - 32, 28);
-  place(DETACH, 16, 598, side - 32, 26);
-  place(INTERACT_KEY, 16, 632, 80, 24);
-  place(OVERLAY, 104, 632, side - 120, 24);
-  place(OVERLAY_RANGE, 16, 662, side - 32, 120);
-  place(SHOW_NPCS, 16, 694, side - 32, 22);
-  place(SHOW_NAVMESH, 16, 720, side - 32, 22);
-  place(WORLDMAP_MODE, 16, 748, side - 32, 120);
-  place(TRAIL_HISTORY, 16, 780, side - 32, 120);
-  place(CENTER_LIVE, 16, 812, 126, 26);
-  place(ZOOM_IN, 150, 812, 60, 26);
-  place(ZOOM_OUT, 216, 812, 60, 26);
-  place(DPS, 16, 846, side - 32, 26);
-  place(ROSTER, 16, 880, side - 32, 70);
+  place(200, 16, 422, side - 32, 36);
+  place(204, 16, 460, side - 32, 56);
+  place(201, 16, 518, side - 32, 48);
+  place(ADVANCED, 16, 640, side - 32, 28);
+  place(DETACH, 16, 676, side - 32, 26);
+  place(INTERACT_KEY, 16, 708, 80, 24);
+  place(OVERLAY, 104, 708, side - 120, 24);
+  place(OVERLAY_RANGE, 16, 738, side - 32, 120);
+  place(SHOW_NPCS, 16, 770, side - 32, 22);
+  place(SHOW_NAVMESH, 16, 796, side - 32, 22);
+  place(WORLDMAP_MODE, 16, 824, side - 32, 120);
+  place(TRAIL_HISTORY, 16, 856, side - 32, 120);
+  place(CENTER_LIVE, 16, 888, 126, 26);
+  place(ZOOM_IN, 150, 888, 60, 26);
+  place(ZOOM_OUT, 216, 888, 60, 26);
+  place(DPS, 16, 922, side - 32, 26);
+  place(ROSTER, 16, 954, side - 32, 70);
   for (int i = 0; i < 6; ++i)
-    place(300 + i, 16 + (i % 3) * 88, 958 + (i / 3) * 30, 82, 24);
-  place(LIVE_START, 16, 1022, side - 32, 24);
-  place(LIVE_END, 16, 1050, side - 32, 24);
-  place(PLAN, 16, 1078, 126, 24);
-  place(SAMPLE, 150, 1078, 126, 24);
-  place(MOVE, 16, 1106, side - 32, 24);
-  place(202, side + 12, h - 28, w - side - 28, 20);
+    place(300 + i, 16 + (i % 3) * 88, 1032 + (i / 3) * 30, 82, 24);
+  place(LIVE_START, 16, 1096, side - 32, 24);
+  place(LIVE_END, 16, 1124, side - 32, 24);
+  place(PLAN, 16, 1152, 126, 24);
+  place(SAMPLE, 150, 1152, 126, 24);
+  place(MOVE, 16, 1180, side - 32, 24);
+  place(202, 16, 608, side - 32, 28);
   MoveWindow(canvas, D(side + 12), D(16), D(std::max(120, w - side - 28)),
              D(std::max(160, h - 52)), TRUE);
   showAdvanced(advancedOpen);
+  if (statusLabel)
+    ShowWindow(statusLabel, SW_SHOW);
+  if (HWND overlayStatus = GetDlgItem(mainWindow, 205))
+    ShowWindow(overlayStatus, SW_HIDE);
   InvalidateRect(mainWindow, nullptr, TRUE);
 }
 LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -3011,17 +3015,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     RECT r;
     GetClientRect(h, &r);
     FillRect(dc, &r, bgBrush);
-    textAt(dc, 24, 18, L"ICC NAVIGATOR", TEXT, titleFont);
-    textAt(dc, 25, 57,
-           L"0.13.0  /  WoW 3.3.5a 12340  /  Routed gather loop + movement diagnostics",
-           MUTED);
-    textAt(dc, 700, 18, L"NAVIGATION MAP  /  click to set destination", MUTED,
-           smallFont);
-    textAt(dc, 24, 319, L"START  /  World X, Y, Z", CYAN);
-    textAt(dc, 24, 435, L"DESTINATION  /  World X, Y, Z", ORANGE);
-    textAt(dc, 24, static_cast<int>(r.bottom / scale) - 32,
-           L"F8 stops  /  One movement job  /  Movement only", MUTED,
-           smallFont);
+    textAt(dc, 16, 14, L"ICC NAVIGATOR", TEXT, titleFont);
     EndPaint(h, &ps);
     return 0;
   }
