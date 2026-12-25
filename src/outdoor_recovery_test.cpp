@@ -79,6 +79,10 @@ int main() {
   assert(unstick.lastSide() == -1);
   assert(error < -0.8f && error > -1.1f);
 
+  unstick.reset();
+  unstick.kick(6000);
+  assert(unstick.active() && unstick.jumping() && unstick.consumeJump());
+
   // Outdoor lookahead aims 4.5-6 yards along the polyline instead of a tight
   // side vertex, so heading stays smooth on dense Recast clusters.
   {

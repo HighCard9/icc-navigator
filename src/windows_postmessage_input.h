@@ -96,6 +96,9 @@ class PostMessageWasdInput {
         break;
       }
       if (enabled_) {
+        // F8 is the dedicated emergency stop. Ordinary keyboard and mouse
+        // use, including while another window is focused, never faults
+        // Background WASD so the user can keep using the PC.
         if (GetAsyncKeyState(VK_F8) & 0x8000)
           fault_ = 3;
         else if (GetTickCount64() - heartbeat_ > 3000)
@@ -230,7 +233,12 @@ public:
     ReleaseSRWLockExclusive(&lock_);
     if (!window)
       return false;
-    return postBackgroundRightClick(window, clientX, clientY);
+    const bool clicked = postGatherCursorRightClick(window, clientX, clientY);
+    AcquireSRWLockExclusive(&lock_);
+    if (enabled_)
+      heartbeat_ = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock_);
+    return clicked;
   }
   HWND window() {
     AcquireSRWLockShared(&lock_);
@@ -252,6 +260,20 @@ public:
     int f = fault_;
     ReleaseSRWLockShared(&lock_);
     return f;
+  }
+  bool resume() {
+    AcquireSRWLockExclusive(&lock_);
+    const bool ok = sameTarget() && !IsIconic(window_) &&
+                    IsWindowVisible(window_) && !IsHungAppWindow(window_);
+    if (ok) {
+      fault_ = 0;
+      enabled_ = true;
+      heartbeat_ = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&lock_);
+    if (ok && wake_)
+      SetEvent(wake_);
+    return ok;
   }
   bool wHeld() {
     AcquireSRWLockShared(&lock_);
