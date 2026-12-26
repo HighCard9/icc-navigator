@@ -1,3 +1,10 @@
+ICC NAVIGATOR 0.16.0 EXPERIMENTAL -- OUTDOOR GATHER ROUTING STABILITY
+Gather node selection rejects huge navmesh detours, committed nodes stay
+targeted when they leave the nearby scan, arrival at the approach point
+stops per-tick repaths, on-route travel no longer trips false "no forward
+progress" replans, and the harvest stop gate does not time out while the
+character is already stationary.
+
 ICC NAVIGATOR 0.15.0 EXPERIMENTAL -- GATHER TYPES AND MOB AVOIDANCE
 Herbs, mining, treasure chests, and skinning each have a toggle. Nodes and
 corpses are filtered by Herbalism, Mining, and Skinning when those skills can

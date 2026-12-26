@@ -168,6 +168,44 @@ inline const NearbyObject *findAttackingMob(const NearbySnapshot &scan,
 
 // Approach a walkable point 3.5-4.5 yd from the node, inside the 5 yd
 // default interact range.
+inline constexpr float kGatherArriveYards = 4.8f;
+inline constexpr float kGatherHarvestYards = 5.5f;
+inline constexpr float kGatherApproachArriveYards = 1.35f;
+inline constexpr float kGatherScanHoldYards = 170.f;
+
+// Outdoor gather walks should stay near the straight-line distance. The live
+// Eastern Kingdoms run accepted a 627 yd centerline path for a 166 yd node.
+inline bool gatherDetourAcceptable(float straightYards, float pathYards) {
+  if (!std::isfinite(straightYards) || !std::isfinite(pathYards) ||
+      straightYards < 0.f || pathYards < 0.f)
+    return false;
+  if (straightYards <= 12.f)
+    return pathYards <= std::max(18.f, straightYards + 8.f);
+  const float limit = std::max(straightYards * 2.2f, straightYards + 55.f);
+  return pathYards <= limit + 0.05f;
+}
+
+inline bool gatherWithinHarvestRange(Position player, Position node) {
+  return gatherHorizontal(player, node) <= kGatherHarvestYards;
+}
+
+inline bool gatherAtNodeArrival(Position player, Position node,
+                                Position approach) {
+  const float nodeDist = gatherHorizontal(player, node);
+  if (nodeDist <= kGatherArriveYards)
+    return true;
+  // Approach points sit 3.5-4.5 yd from the node. Standing on that point can
+  // still be just outside the 4.8 yd node radius, which used to keep GoToNode
+  // alive and repath every tick.
+  return nodeDist <= kGatherHarvestYards &&
+         gatherHorizontal(player, approach) <= kGatherApproachArriveYards;
+}
+
+inline bool gatherNeedsNodeRoute(Position player, Position node,
+                                 Position approach) {
+  return !gatherAtNodeArrival(player, node, approach);
+}
+
 inline bool planApproachPoint(Position player, Position node, GatherPickFn pick,
                               Position &out) {
   const float ranges[] = {4.0f, 3.6f, 4.4f, 3.5f, 4.5f};
@@ -308,10 +346,14 @@ class GatherController {
     float detour = gatherHorizontal(player, node.position);
     if (route) {
       auto path = route(player, node.position);
-      if (path.complete)
+      const float straight = gatherHorizontal(player, node.position);
+      if (path.complete &&
+          gatherDetourAcceptable(straight, path.distance > 0.1f
+                                               ? path.distance
+                                               : straight))
         detour = path.distance;
       else
-        detour += 40.f;
+        return 1e8f;
     }
     return detour + (proj.valid ? proj.dPerp : 0.f);
   }
@@ -327,6 +369,8 @@ class GatherController {
       if (gatherHorizontal(player, n.position) > scanRadius_)
         continue;
       float score = scoreNode(n, player, route);
+      if (score >= 1e7f)
+        continue;
       if (score < bestScore) {
         bestScore = score;
         best = &n;
@@ -413,6 +457,8 @@ public:
   GatherPhase phase() const { return phase_; }
   float progress() const { return sProg_; }
   uint64_t targetGuid() const { return targetGuid_; }
+  Position targetPosition() const { return target_.position; }
+  Position approachPosition() const { return approach_; }
   int taps() const { return taps_; }
   const std::string &status() const { return status_; }
   void stop() {
@@ -513,7 +559,8 @@ public:
       resetHarvestFlags();
       if (auto *live = targetGuid_ ? findNode(nodes, targetGuid_) : nullptr) {
         target_ = *live;
-        if (gatherHorizontal(obs.player.position, target_.position) <= 4.8f)
+        if (gatherAtNodeArrival(obs.player.position, target_.position,
+                                approach_))
           arriveAtNode(now, obs);
         else
           enter(GatherPhase::GoToNode, now,
@@ -580,6 +627,11 @@ public:
       if (committed) {
         if (auto *live = findNode(nodes, targetGuid_)) {
           target_ = *live;
+        } else if (!obs.scan.valid ||
+                   gatherHorizontal(obs.player.position, target_.position) >
+                       kGatherScanHoldYards) {
+          // Nearby GameObjects drop out of the 180 yd scan. Keep the last
+          // known node pose while the committed walk is still in progress.
         } else {
           skipNode(targetGuid_, now);
           targetGuid_ = 0;
@@ -641,7 +693,8 @@ public:
                    std::to_string(int(loop_.length()));
     } else if (phase_ == GatherPhase::GoToNode) {
       float dist = gatherHorizontal(obs.player.position, target_.position);
-      if (dist <= 4.8f) {
+      if (gatherAtNodeArrival(obs.player.position, target_.position,
+                              approach_)) {
         arriveAtNode(now, obs);
       } else if (now - phaseAt_ > 45000) {
         skipNode(targetGuid_, now);

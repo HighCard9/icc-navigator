@@ -907,6 +907,21 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   }
   refreshWasdHeartbeat();
   moveDiag.route(now, "replan", next);
+  const uint64_t replanAgeMs = motion.lastReplanAge(now);
+  if (gatherMode && gather.phase() == GatherPhase::GoToNode &&
+      routeUsable(next) &&
+      !gatherDetourAcceptable(next.straightDistance, next.distance)) {
+    logMotion("replan-fail", "node replan detour rejected");
+    moveDiag.event(now, "replan",
+                   "rejected node replan with excessive detour");
+    if (motion.active())
+      return true;
+    gather.abandonAndAdvance(
+        now, "Node route detours too far; rejoining the loop.");
+    gatherHasGoal = false;
+    motion.stop();
+    return false;
+  }
   if (!routeUsable(next)) {
     logMotion("replan-fail", next.message);
     moveDiag.event(now, "replan", std::string("failed: ") + next.message);
@@ -939,7 +954,7 @@ bool applyLiveRoute(WowClient &client, Position dest, uint64_t now,
   const std::string replanNote =
       next.message + " snap_dist=" + std::to_string(snapDist) +
       " lateral=" + std::to_string(motion.lastLateral()) +
-      " since_replan_ms=" + std::to_string(motion.lastReplanAge(now));
+      " since_replan_ms=" + std::to_string(replanAgeMs);
   logMotion("replan", replanNote);
   moveDiag.event(now, "replan", replanNote);
   route = std::move(next);
@@ -1284,6 +1299,8 @@ void gatherTick(WowClient &client, uint64_t now) {
     return nav.pick(guess.x, guess.y, guess.z, hit);
   };
   if (gatherStationaryPhase(gather.phase())) {
+    if (gather.phase() != lastGatherPhase)
+      harvestStop.reset();
     obs.harvestStopped = harvestStop.update(client.state.position, now);
     harvestStopSampleAt = now;
     harvestStopDiag =
@@ -1379,15 +1396,29 @@ void gatherTick(WowClient &client, uint64_t now) {
       }
     } else {
       if (!gatherHasGoal) {
-        loadLoopTiles(nav, routedPatrol.routed, 400.f);
-        nav.prepareCorridor(client.state.position, cmd.goal);
-        route = nav.route(client.state.position, cmd.goal);
-        moveDiag.route(now, cmd.phase == GatherPhase::GoToNode ? "node-detour"
-                                                               : "rejoin",
-                       route);
-        gatherGoal = cmd.goal;
-        if (routeUsable(route))
-          beginPoints(route.points);
+        const bool nodeLeg = cmd.phase == GatherPhase::GoToNode;
+        if (nodeLeg &&
+            !gatherNeedsNodeRoute(client.state.position,
+                                  gather.targetPosition(),
+                                  gather.approachPosition())) {
+          gatherHasGoal = false;
+          motion.stop();
+        } else {
+          loadLoopTiles(nav, routedPatrol.routed, 400.f);
+          nav.prepareCorridor(client.state.position, cmd.goal);
+          route = nav.route(client.state.position, cmd.goal);
+          moveDiag.route(now, nodeLeg ? "node-detour" : "rejoin", route);
+          gatherGoal = cmd.goal;
+          if (nodeLeg && routeUsable(route) &&
+              !gatherDetourAcceptable(route.straightDistance, route.distance)) {
+            gather.abandonAndAdvance(
+                now, "Node route detours too far; rejoining the loop.");
+            gatherHasGoal = false;
+            motion.stop();
+          } else if (routeUsable(route)) {
+            beginPoints(route.points);
+          }
+        }
       }
       if (gatherHasGoal) {
         std::wstring stopReason;

@@ -57,6 +57,7 @@ class MotionController {
   bool wasSwimming_ = false;
   bool snapLeg_ = false;
   uint64_t lastReplanAt_ = 0;
+  uint64_t lastAllowAt_ = 0;
   std::string lastReplanCause_;
   uint64_t reasonWindowAt_ = 0;
   int reasonCount_ = 0;
@@ -64,6 +65,8 @@ class MotionController {
   float startSnap_ = 0;
   float lastLateral_ = 0;
   bool probeBlocked_ = false;
+  Position progressPos_{};
+  bool haveProgressPos_ = false;
 
   static Position mix(Position a, Position b, float t) {
     return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
@@ -89,26 +92,33 @@ class MotionController {
       best.dist = RouteFollower::horizontal(p, points_.front());
       return best;
     }
-    const size_t begin = next_ > 1 ? next_ - 2 : 0;
-    const size_t end = std::min(points_.size() - 1, next_ + 3);
-    for (size_t i = begin; i < end; ++i) {
-      Position a = points_[i], b = points_[i + 1];
-      float dx = b.x - a.x, dy = b.y - a.y;
-      float len2 = dx * dx + dy * dy;
-      float t = len2 > 1e-6f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) /
-                                              len2,
-                                          0.f, 1.f)
-                             : 0.f;
-      Position q = mix(a, b, t);
-      float d = RouteFollower::horizontal(p, q);
-      if (d < best.dist) {
-        best.seg = i;
-        best.t = t;
-        best.point = q;
-        best.dist = d;
-        best.s = prefix_[i] + t * RouteFollower::horizontal(a, b);
+    auto consider = [&](size_t begin, size_t end) {
+      for (size_t i = begin; i < end; ++i) {
+        Position a = points_[i], b = points_[i + 1];
+        float dx = b.x - a.x, dy = b.y - a.y;
+        float len2 = dx * dx + dy * dy;
+        float t = len2 > 1e-6f
+                      ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2,
+                                   0.f, 1.f)
+                      : 0.f;
+        Position q = mix(a, b, t);
+        float d = RouteFollower::horizontal(p, q);
+        if (d < best.dist) {
+          best.seg = i;
+          best.t = t;
+          best.point = q;
+          best.dist = d;
+          best.s = prefix_[i] + t * RouteFollower::horizontal(a, b);
+        }
       }
-    }
+    };
+    const size_t begin = next_ > 8 ? next_ - 8 : 0;
+    const size_t end = std::min(points_.size() - 1, next_ + 16);
+    consider(begin, end);
+    // Long centerline routes can leave the local window after a replace or a
+    // dense bend. Fall back to the whole polyline when the local snap is poor.
+    if (best.dist > 2.8f)
+      consider(0, points_.size() - 1);
     return best;
   }
   float bendAt(size_t i) const {
@@ -185,8 +195,9 @@ public:
   uint64_t lastReplanAge(uint64_t now) const {
     return lastReplanAt_ && now >= lastReplanAt_ ? now - lastReplanAt_ : 0;
   }
+  void noteRouteApplied(uint64_t now) { lastReplanAt_ = now; }
   bool allowReplan(uint64_t now, const std::string &reason) {
-    if (lastReplanAt_ && now >= lastReplanAt_ && now - lastReplanAt_ < 1000)
+    if (lastAllowAt_ && now >= lastAllowAt_ && now - lastAllowAt_ < 1000)
       return false;
     if (reason == lastReplanCause_ && reasonWindowAt_ && now >= reasonWindowAt_ &&
         now - reasonWindowAt_ < 10000) {
@@ -199,7 +210,7 @@ public:
       reasonWindowAt_ = now;
       reasonCount_ = 1;
     }
-    lastReplanAt_ = now;
+    lastAllowAt_ = now;
     lastReplanCause_ = reason;
     return true;
   }
@@ -235,6 +246,10 @@ public:
     snapLeg_ = false;
     offRouteSince_ = 0;
     probeBlocked_ = false;
+    progressPos_ = s.position;
+    haveProgressPos_ = true;
+    lastReplanAt_ = now;
+    lastAllowAt_ = 0;
     if (active_)
       skipBehindAlongTrack(s.position);
   }
@@ -247,6 +262,11 @@ public:
     previousTime_ = now;
     previous_ = s.position;
     lastPlan_ = now;
+    progressTime_ = now;
+    bestAlong_ = -1e9f;
+    progressPos_ = s.position;
+    haveProgressPos_ = true;
+    lastReplanAt_ = now;
     active_ = !points.empty();
     unstick_.suppressJumpUntil(now + 1000);
     if (active_)
@@ -499,6 +519,14 @@ public:
     if (pr.s > bestAlong_ + 0.18f) {
       bestAlong_ = pr.s;
       progressTime_ = now;
+      progressPos_ = s.position;
+      haveProgressPos_ = true;
+    } else if (pr.dist <= offRoute && haveProgressPos_ &&
+               RouteFollower::horizontal(s.position, progressPos_) >= 1.2f) {
+      // On-route travel still counts when a winding centerline keeps the
+      // projected s from climbing after a replan.
+      progressTime_ = now;
+      progressPos_ = s.position;
     }
     if (swimming_ && d.forward)
       d.forwardGate = "swimming; surface heading";

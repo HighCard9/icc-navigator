@@ -34,19 +34,28 @@ struct HarvestStopGate {
 
   uint64_t lastAt = 0;
 
+  bool stillHeld(uint64_t now) const {
+    return stillTicks > 0 && now >= stillSince &&
+           now - stillSince >= kStillMs &&
+           (stillTicks >= kStillTicks || now - stillSince >= kStillMs);
+  }
+
   bool update(Position pos, uint64_t now, uint64_t dtMs = 0) {
     (void)dtMs;
     if (!active)
       begin(now);
     waitedMs = now >= startedAt ? now - startedAt : 0;
-    timedOut = waitedMs >= kTimeoutMs;
     if (!haveSample) {
       last = pos;
       lastAt = now;
       haveSample = true;
       speed = 0;
       displacement = 0;
-      return timedOut;
+      // A live sample that is already stationary starts the still window.
+      stillTicks = 1;
+      stillSince = now;
+      timedOut = false;
+      return false;
     }
     const float dx = pos.x - last.x, dy = pos.y - last.y, dz = pos.z - last.z;
     displacement = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -65,15 +74,15 @@ struct HarvestStopGate {
       stillTicks = 0;
       stillSince = 0;
     }
-    const bool held = stillSince && now >= stillSince &&
-                      now - stillSince >= kStillMs &&
-                      (stillTicks >= kStillTicks || now - stillSince >= kStillMs);
+    const bool held = stillHeld(now);
+    // Timeout only when the character never settled. A stationary wait is
+    // ready from the still window and must not be reported as a timeout.
+    timedOut = !held && waitedMs >= kTimeoutMs;
     return held || timedOut;
   }
 
   bool ready() const {
-    return timedOut || (stillTicks >= kStillTicks && stillSince &&
-                        waitedMs >= kStillMs);
+    return timedOut || (stillTicks >= kStillTicks && waitedMs >= kStillMs);
   }
 };
 

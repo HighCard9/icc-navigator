@@ -1,6 +1,7 @@
 #include "DetourNavMeshBuilder.h"
 #include "forward_guard.h"
 #include "live_reroute.h"
+#include "motion_controller.h"
 #include "navigation.h"
 #include <cassert>
 #include <chrono>
@@ -271,6 +272,59 @@ int main() {
     std::filesystem::remove_all(root);
   }
 
+  // Long winding routes keep along-track progress, including after replace.
+  {
+    std::vector<Position> winding;
+    winding.push_back({0, 0, 0});
+    for (int i = 1; i <= 40; ++i) {
+      const float x = float(i) * 4.f;
+      const float y = (i % 2) ? 6.f : 0.f;
+      winding.push_back({x, y, 0});
+    }
+    MotionController motion;
+    auto s = character(winding.front());
+    motion.setOutdoor(true);
+    motion.begin(winding, s, 0);
+    MotionCommand last;
+    uint64_t now = 0;
+    auto walkToward = [&](Position goal, int ticks) {
+      for (int n = 0; n < ticks; ++n) {
+        now += 50;
+        const float dx = goal.x - s.position.x, dy = goal.y - s.position.y;
+        const float dist = std::hypot(dx, dy);
+        if (dist > 0.05f) {
+          const float step = std::min(0.40f, dist);
+          s.position.x += dx / dist * step;
+          s.position.y += dy / dist * step;
+          s.facing = std::atan2(dy, dx);
+        }
+        last = motion.step(s, now, nullptr);
+        assert(last.stopReason.empty());
+        assert(!last.replan);
+        assert(last.replanReason.find("No forward progress") ==
+               std::string::npos);
+      }
+    };
+    for (int i = 1; i <= 12; ++i)
+      walkToward(winding[size_t(i)], 20);
+    std::vector<Position> rebuilt;
+    rebuilt.push_back(s.position);
+    for (size_t i = 0; i < winding.size(); ++i) {
+      if (winding[i].x + 0.2f >= s.position.x)
+        rebuilt.push_back(winding[i]);
+    }
+    motion.replace(rebuilt, s, now + 50);
+    now += 50;
+    assert(motion.lastReplanAge(now) == 0);
+    assert(motion.lastReplanAge(now + 800) == 800);
+    for (int i = 13; i <= 24; ++i)
+      walkToward(winding[size_t(i)], 20);
+    assert(motion.allowReplan(
+        now + 10, "No forward progress. Check W/A/D bindings or an obstacle."));
+    assert(motion.lastReplanAge(now + 10) > 0);
+  }
+
   std::cout << "PASS: live replan recovery for off-route, hill-slip Z drop, "
-               "brief stall, forward-guard, replace/W hold, and failure limits\n";
+               "brief stall, forward-guard, replace/W hold, failure limits, "
+               "and winding-route progress after replace\n";
 }

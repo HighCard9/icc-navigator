@@ -599,6 +599,15 @@ int main() {
   moving.update(still, 0, 50);
   Position moved{0.2f, 0, 0};
   assert(!moving.update(moved, 50, 50));
+  HarvestStopGate stationaryLong;
+  stationaryLong.update(still, 0, 50);
+  for (uint64_t t = 50; t <= 2000; t += 50)
+    stationaryLong.update(still, t, 50);
+  assert(stationaryLong.ready());
+  assert(!stationaryLong.timedOut);
+  assert(stationaryLong.speed == 0.f && stationaryLong.displacement == 0.f);
+  assert(stationaryLong.update(still, 5750, 50));
+  assert(!stationaryLong.timedOut);
   assert(slopeStall({0, 0, 10}, {0.1f, 0, 10.5f}));
   assert(!slopeStall({0, 0, 10}, {1.5f, 0, 10.5f}));
   Position back{};
@@ -1011,10 +1020,100 @@ int main() {
       findAttackingMob(pickScan, 1, at(3, 0));
   assert(chosen && chosen->guid == 81);
 
+  // Huge outdoor detours are rejected; a nearby reasonable node wins.
+  assert(!gatherDetourAcceptable(166.2f, 627.1f));
+  assert(gatherDetourAcceptable(166.2f, 172.3f));
+  assert(gatherDetourAcceptable(0.8f, 1.0f));
+  GatherController detourPick;
+  detourPick.setLoop(loop);
+  detourPick.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot detourScan;
+  detourScan.valid = true;
+  detourScan.objects = {herb(90, 1617, at(166, 0)), herb(91, 1618, at(40, 0))};
+  player.position = at(0, 0);
+  obs = {player, detourScan};
+  auto wildDetour = [](Position a, Position b) {
+    RouteResult r;
+    r.complete = true;
+    r.distance = gatherHorizontal(a, b) * 3.8f;
+    r.straightDistance = gatherHorizontal(a, b);
+    r.points = {a, b};
+    return r;
+  };
+  auto mixedRoute = [&](Position a, Position b) {
+    if (gatherHorizontal(b, at(166, 0)) < 1.f)
+      return wildDetour(a, b);
+    RouteResult r;
+    r.complete = true;
+    r.distance = gatherHorizontal(a, b);
+    r.straightDistance = r.distance;
+    r.points = {a, b};
+    return r;
+  };
+  detourPick.start(0, player.position);
+  auto detourTick = detourPick.step(obs, 20, mixedRoute, pick);
+  assert(detourPick.targetGuid() == 91);
+  assert(detourTick.phase == GatherPhase::GoToNode ||
+         detourTick.phase == GatherPhase::Harvest);
+
+  GatherController onlyWild;
+  onlyWild.setLoop(loop);
+  onlyWild.setProfession(GatherProfession::Herbalism);
+  onlyWild.start(0, player.position);
+  auto wildTick = onlyWild.step(obs, 20, wildDetour, pick);
+  assert(onlyWild.targetGuid() == 0);
+  assert(wildTick.phase == GatherPhase::Patrol);
+
+  // Standing on the approach point, just outside 4.8 yd of the node, harvests
+  // instead of staying in GoToNode.
+  assert(gatherAtNodeArrival(at(5.1f, 0), at(0, 0), at(5.1f, 0)));
+  assert(!gatherNeedsNodeRoute(at(5.1f, 0), at(0, 0), at(5.1f, 0)));
+  assert(gatherNeedsNodeRoute(at(20, 0), at(0, 0), at(4, 0)));
+  GatherController approachArrive;
+  approachArrive.setLoop(loop);
+  approachArrive.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot approachScan;
+  approachScan.valid = true;
+  approachScan.objects = {herb(92, 1617, at(0, 0))};
+  player.position = at(20, 0);
+  obs = {player, approachScan};
+  approachArrive.start(0, player.position);
+  approachArrive.step(obs, 10, route, pick);
+  assert(approachArrive.phase() == GatherPhase::GoToNode);
+  player.position = approachArrive.approachPosition();
+  if (gatherHorizontal(player.position, at(0, 0)) <= 4.8f)
+    player.position = at(5.15f, 0);
+  obs.player = player;
+  auto arrivedApproach = approachArrive.step(obs, 40, route, pick);
+  assert(arrivedApproach.phase == GatherPhase::Harvest ||
+         arrivedApproach.phase == GatherPhase::Dismount);
+
+  // A committed node that leaves the 180 yd scan stays targeted from the last
+  // known pose instead of silently rejoining.
+  GatherController holdScan;
+  holdScan.setLoop(loop);
+  holdScan.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot holdNodes;
+  holdNodes.valid = true;
+  holdNodes.objects = {herb(93, 1617, at(30, 0))};
+  player.position = at(0, 0);
+  obs = {player, holdNodes};
+  holdScan.start(0, player.position);
+  holdScan.step(obs, 10, route, pick);
+  assert(holdScan.targetGuid() == 93);
+  player.position = at(210, 0);
+  obs.player = player;
+  holdNodes.objects.clear();
+  obs.scan = holdNodes;
+  auto held = holdScan.step(obs, 40, route, pick);
+  assert(holdScan.targetGuid() == 93);
+  assert(held.phase == GatherPhase::GoToNode);
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
                "close-range harvest, skip expiry, stuck recovery, forward "
-               "loop re-anchor, mount/dismount/remount lifecycle, and "
-               "node combat startattack/reharvest\n";
+               "loop re-anchor, mount/dismount/remount lifecycle, "
+               "node combat startattack/reharvest, detour rejection, "
+               "approach arrival, scan-hold, and stationary stop-gate\n";
 }
