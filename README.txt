@@ -1,3 +1,10 @@
+ICC NAVIGATOR 0.18.0 EXPERIMENTAL -- 3D HARVEST RANGE AND RETRY BACKOFF
+Harvest arrival uses 3D distance and approach points sit 2.0-3.0 yards from
+the node. An out-of-range DLL harvest steps closer instead of standing still.
+DLL retries wait for movement or 500 ms, and leaving a node clears guid=0
+retries. Jump/airborne ticks keep the current route. Diagnostics log 3D
+range, node/player XYZ, and movement-loop tick gaps over 1.5 seconds.
+
 ICC NAVIGATOR 0.17.0 EXPERIMENTAL -- HARVEST COMPLETION AND TRAVEL REMOUNT
 A successful harvest leaves Harvest even if a vein re-tap cleared the cast
 flag. Patrol starts from the live position when the character is off the

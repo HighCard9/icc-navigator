@@ -65,6 +65,9 @@ class MovementDiag {
   std::deque<MovementEvent> events_;
   std::deque<RouteDiagSample> routes_;
   uint64_t lastTickAt_ = 0;
+  uint64_t lastHeartbeatAt_ = 0;
+  uint64_t maxTickGapMs_ = 0;
+  int tickGaps_ = 0;
   uint64_t wHeldSince_ = 0;
   uint64_t wHeldTotalMs_ = 0;
   float distanceMoved_ = 0;
@@ -94,7 +97,9 @@ public:
     events_.clear();
     routes_.clear();
     harvestWindows_.clear();
-    lastTickAt_ = wHeldSince_ = wHeldTotalMs_ = 0;
+    lastTickAt_ = lastHeartbeatAt_ = maxTickGapMs_ = wHeldSince_ =
+        wHeldTotalMs_ = 0;
+    tickGaps_ = 0;
     distanceMoved_ = 0;
     havePos_ = false;
     replans_ = unsticks_ = harvests_ = harvestAttempts_ = jumps_ = 0;
@@ -104,6 +109,24 @@ public:
   void setLoopPlan(const RoutedPatrolLoop &plan) { loopPlan_ = plan; }
   const RoutedPatrolLoop &loopPlan() const { return loopPlan_; }
   void noteStop(const std::string &reason) { lastStop_ = reason; }
+  static constexpr uint64_t kTickGapMs = 1500;
+  uint64_t heartbeat(uint64_t now) {
+    uint64_t gap = 0;
+    if (lastHeartbeatAt_ && now >= lastHeartbeatAt_)
+      gap = now - lastHeartbeatAt_;
+    lastHeartbeatAt_ = now;
+    if (gap > kTickGapMs) {
+      ++tickGaps_;
+      if (gap > maxTickGapMs_)
+        maxTickGapMs_ = gap;
+      event(now, "tick-gap",
+            "movement update gap_ms=" + std::to_string(gap));
+    }
+    return gap;
+  }
+  int tickGaps() const { return tickGaps_; }
+  uint64_t maxTickGapMs() const { return maxTickGapMs_; }
+  uint64_t lastHeartbeatAt() const { return lastHeartbeatAt_; }
   int replans() const { return replans_; }
   int unsticks() const { return unsticks_; }
   int harvests() const { return harvests_; }
@@ -189,6 +212,9 @@ public:
       << "    \"harvests\": " << harvests_ << ",\n"
       << "    \"harvest_attempts\": " << harvestAttempts_ << ",\n"
       << "    \"jumps\": " << jumps_ << ",\n"
+      << "    \"tick_gaps\": " << tickGaps_ << ",\n"
+      << "    \"max_tick_gap_ms\": " << maxTickGapMs_ << ",\n"
+      << "    \"last_heartbeat_ms\": " << lastHeartbeatAt_ << ",\n"
       << "    \"loop_complete\": " << (loopPlan_.complete ? "true" : "false")
       << ",\n"
       << "    \"loop_drawn_yd\": " << loopPlan_.drawnLength << ",\n"

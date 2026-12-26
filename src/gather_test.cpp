@@ -1,5 +1,7 @@
 #include "client_state.h"
 #include "gather.h"
+#include "harvest_bridge.h"
+#include "harvest_retry.h"
 #include "harvest_stop.h"
 #include "gather_nodes.h"
 #include "movement_diag.h"
@@ -128,7 +130,7 @@ int main() {
   };
   assert(planApproachPoint(at(0, 0), at(10, 0), pick, approach));
   float d = gatherHorizontal(approach, at(10, 0));
-  assert(d >= 3.4f && d <= 4.6f);
+  assert(d >= 1.8f && d <= 3.2f);
 
   GatherController gather;
   gather.setLoop(loop);
@@ -1066,11 +1068,19 @@ int main() {
   assert(onlyWild.targetGuid() == 0);
   assert(wildTick.phase == GatherPhase::Patrol);
 
-  // Standing on the approach point, just outside 4.8 yd of the node, harvests
-  // instead of staying in GoToNode.
-  assert(gatherAtNodeArrival(at(5.1f, 0), at(0, 0), at(5.1f, 0)));
-  assert(!gatherNeedsNodeRoute(at(5.1f, 0), at(0, 0), at(5.1f, 0)));
+  // Arrival is 3D distance to the node, not 2D horizontal range.
+  assert(gatherAtNodeArrival(at(4.4f, 0), at(0, 0), at(4.4f, 0)));
+  assert(!gatherAtNodeArrival(at(5.1f, 0), at(0, 0), at(5.1f, 0)));
+  assert(!gatherNeedsNodeRoute(at(4.4f, 0), at(0, 0), at(4.4f, 0)));
+  assert(gatherNeedsNodeRoute(at(5.1f, 0), at(0, 0), at(5.1f, 0)));
   assert(gatherNeedsNodeRoute(at(20, 0), at(0, 0), at(4, 0)));
+  // Live slope case: 4.9 yd horizontal and +3.35 yd uphill is 5.97 yd in 3D.
+  Position slopePlayer{4.94f, 0.f, 10.f};
+  Position slopeNode{0.f, 0.f, 13.35f};
+  assert(std::fabs(gatherHorizontal(slopePlayer, slopeNode) - 4.94f) < 0.01f);
+  assert(std::fabs(gatherDistance3d(slopePlayer, slopeNode) - 5.97f) < 0.02f);
+  assert(!gatherAtNodeArrival(slopePlayer, slopeNode, slopePlayer));
+  assert(gatherNeedsNodeRoute(slopePlayer, slopeNode, slopePlayer));
   GatherController approachArrive;
   approachArrive.setLoop(loop);
   approachArrive.setProfession(GatherProfession::Herbalism);
@@ -1083,12 +1093,27 @@ int main() {
   approachArrive.step(obs, 10, route, pick);
   assert(approachArrive.phase() == GatherPhase::GoToNode);
   player.position = approachArrive.approachPosition();
-  if (gatherHorizontal(player.position, at(0, 0)) <= 4.8f)
-    player.position = at(5.15f, 0);
   obs.player = player;
   auto arrivedApproach = approachArrive.step(obs, 40, route, pick);
   assert(arrivedApproach.phase == GatherPhase::Harvest ||
          arrivedApproach.phase == GatherPhase::Dismount);
+  player.position = at(5.15f, 0);
+  obs.player = player;
+  GatherController farArrive;
+  farArrive.setLoop(loop);
+  farArrive.setProfession(GatherProfession::Herbalism);
+  farArrive.start(0, at(20, 0));
+  NearbySnapshot farArriveScan;
+  farArriveScan.valid = true;
+  farArriveScan.objects = {herb(192, 1617, at(0, 0))};
+  obs.scan = farArriveScan;
+  obs.player = player;
+  farArrive.step(obs, 10, route, pick);
+  player.position = at(5.15f, 0);
+  obs.player = player;
+  auto stillGoing = farArrive.step(obs, 40, route, pick);
+  assert(stillGoing.phase == GatherPhase::GoToNode);
+  obs.scan = approachScan;
 
   // A committed node that leaves the 180 yd scan stays targeted from the last
   // known pose instead of silently rejoining.
@@ -1379,6 +1404,143 @@ int main() {
   auto afterBackoff = mountBackoff.step(obs, 14200, route, pick);
   assert(afterBackoff.phase == GatherPhase::Remount);
 
+  // HarvestOutOfRange steps toward the node instead of standing still.
+  GatherController closeIn;
+  closeIn.setLoop(loop);
+  closeIn.setProfession(GatherProfession::Mining);
+  NearbySnapshot closeInScan;
+  closeInScan.valid = true;
+  closeInScan.objects = {herb(210, 1731, at(0, 0))};
+  player.position = at(2.4f, 0);
+  player.facing = 0;
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.gatherValid = true;
+  obs = {player, closeInScan};
+  obs.harvestStopped = true;
+  closeIn.start(0, player.position);
+  closeIn.step(obs, 10, route, pick);
+  if (closeIn.phase() != GatherPhase::Harvest) {
+    player.position = closeIn.approachPosition();
+    obs.player = player;
+    closeIn.step(obs, 20, route, pick);
+  }
+  assert(closeIn.phase() == GatherPhase::Harvest);
+  obs.dllHarvestGuid = 210;
+  obs.dllHarvestResult = HarvestOutOfRange;
+  player.position = at(4.2f, 0);
+  obs.player = player;
+  auto stepCloser = closeIn.step(obs, 40, route, pick);
+  assert(stepCloser.phase == GatherPhase::Harvest);
+  assert(stepCloser.moving);
+  assert(!stepCloser.interact);
+  assert(std::fabs(stepCloser.goal.x) < 0.01f &&
+         std::fabs(stepCloser.goal.y) < 0.01f);
+
+  // Out-of-range combat steps toward the attacker before startattack.
+  GatherController meleeFight;
+  meleeFight.setLoop(loop);
+  meleeFight.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot meleeFightScan;
+  meleeFightScan.valid = true;
+  meleeFightScan.objects = {herb(211, 1617, at(4, 0)),
+                            hostile(82, at(12, 0), 1)};
+  player.position = at(3, 0);
+  player.guid = 1;
+  player.inCombat = true;
+  player.mounted = false;
+  obs = {player, meleeFightScan};
+  obs.harvestStopped = true;
+  meleeFight.start(0, player.position);
+  meleeFight.step(obs, 10, route, pick);
+  player.position = at(3.2f, 0);
+  obs.player = player;
+  auto fightClose = meleeFight.step(obs, 30, route, pick);
+  if (meleeFight.phase() != GatherPhase::Combat) {
+    player.inCombat = true;
+    obs.player = player;
+    fightClose = meleeFight.step(obs, 40, route, pick);
+  }
+  assert(meleeFight.phase() == GatherPhase::Combat);
+  assert(fightClose.moving);
+  assert(!fightClose.attack);
+  assert(std::fabs(fightClose.goal.x - 12.f) < 0.01f);
+
+  // Loot left open must not silence the harvest watchdog.
+  GatherController lootWatch;
+  lootWatch.setLoop(loop);
+  lootWatch.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot lootScan;
+  lootScan.valid = true;
+  lootScan.objects = {herb(212, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.lootReadable = true;
+  obs = {player, lootScan};
+  obs.harvestStopped = true;
+  obs.dllHarvestResult = HarvestIdle;
+  obs.dllHarvestGuid = 0;
+  lootWatch.start(0, player.position);
+  lootWatch.step(obs, 10, route, pick);
+  player.facing = std::atan2(0.f - player.position.y, 4.f - player.position.x);
+  obs.player = player;
+  lootWatch.step(obs, 40, route, pick);
+  player.castingSpellId = 2366;
+  obs.player = player;
+  lootWatch.step(obs, 80, route, pick);
+  player.castingSpellId = 0;
+  player.lootOpen = true;
+  obs.player = player;
+  lootWatch.step(obs, 120, route, pick);
+  auto lootTimeout = lootWatch.step(obs, 8200, route, pick);
+  assert(lootTimeout.phase == GatherPhase::Rejoin ||
+         lootTimeout.phase == GatherPhase::Patrol ||
+         lootTimeout.phase == GatherPhase::Remount);
+
+  // DLL retry gate: no per-tick spam, no guid=0 after leaving a node.
+  DllHarvestRetryGate retryGate;
+  Position nodePos = at(0, 0);
+  Position stand = at(4.9f, 0);
+  assert(!retryGate.shouldIssue(0, 100, stand, nodePos, true));
+  retryGate.noteIssued(55, 100, stand, nodePos);
+  retryGate.noteResult(HarvestOutOfRange);
+  assert(!retryGate.shouldIssue(55, 162, stand, nodePos, false));
+  assert(retryGate.shouldIssue(55, 700, stand, nodePos, false));
+  Position closer = at(3.4f, 0);
+  assert(retryGate.shouldIssue(55, 200, closer, nodePos, false));
+  int issued = 1;
+  for (uint64_t t = 162; t <= 162 + 62 * 20; t += 62) {
+    if (retryGate.shouldIssue(55, t, stand, nodePos, false)) {
+      ++issued;
+      retryGate.noteIssued(55, t, stand, nodePos);
+      retryGate.noteResult(HarvestOutOfRange);
+    }
+  }
+  assert(issued < 6);
+  assert(issued >= 2);
+  retryGate.noteTarget(0);
+  assert(!retryGate.retry);
+  assert(!retryGate.shouldIssue(0, 800, stand, nodePos, true));
+  assert(!retryGate.shouldIssue(0, 900, stand, nodePos, false));
+
+  assert(gatherHoldRouteWhileAirborne(true, 0, 1000));
+  assert(gatherHoldRouteWhileAirborne(false, 1000, 1500));
+  assert(!gatherHoldRouteWhileAirborne(false, 1000, 1900));
+  assert(!gatherHoldRouteWhileAirborne(false, 0, 1000));
+
+  MovementDiag gapDiag;
+  gapDiag.reset("gather");
+  gapDiag.heartbeat(1000);
+  assert(gapDiag.heartbeat(1600) == 600);
+  assert(gapDiag.tickGaps() == 0);
+  assert(gapDiag.heartbeat(4000) == 2400);
+  assert(gapDiag.tickGaps() == 1);
+  assert(gapDiag.maxTickGapMs() == 2400);
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
@@ -1386,6 +1548,7 @@ int main() {
                "loop re-anchor, mount/dismount/remount lifecycle, "
                "node combat startattack/reharvest, detour rejection, "
                "approach arrival, scan-hold, stationary stop-gate, "
-               "harvest despawn completion, far patrol join, and travel "
-               "remount backoff\n";
+               "harvest despawn completion, far patrol join, travel "
+               "remount backoff, 3D harvest range, out-of-range step-closer, "
+               "DLL retry backoff, airborne route hold, and tick-gap heartbeat\n";
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "navigation.h"
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -54,7 +55,11 @@ inline ClientState readClientState(const MemoryRead &read, uint32_t imageBase,
       object = 0;
     std::unordered_set<uint32_t> visited;
     bool found = false;
+    const auto walkDeadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
     for (int n = 0; pointerOK(object) && n < 5000; ++n) {
+      if (std::chrono::steady_clock::now() >= walkDeadline)
+        break;
       if (!visited.insert(object).second)
         break;
       if (!get(object + 0x30, checkGuid) || !get(object + 0x14, type))

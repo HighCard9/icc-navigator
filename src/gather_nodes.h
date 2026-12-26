@@ -577,3 +577,8 @@ inline float gatherHorizontal(Position a, Position b) {
   float dx = a.x - b.x, dy = a.y - b.y;
   return std::sqrt(dx * dx + dy * dy);
 }
+
+inline float gatherDistance3d(Position a, Position b) {
+  float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+  return std::sqrt(dx * dx + dy * dy + dz * dz);
+}

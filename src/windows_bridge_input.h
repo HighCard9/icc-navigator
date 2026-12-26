@@ -411,6 +411,8 @@ public:
            L" thread_ok=" +
            std::to_wstring(bridgeRead(shared_->harvestThreadOk)) + L" step=" +
            widenStep(harvestDllStepName(int(bridgeRead(shared_->harvestStep)))) +
+           L" dist3d_cm=" +
+           std::to_wstring(bridgeRead(shared_->harvestDistanceCm)) +
            L" right_click_live=" + hex(shared_->harvestRightClickLive, 32) +
            L" object_ptr_live=" + hex(shared_->harvestObjectPtrLive, 32);
   }

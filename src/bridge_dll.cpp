@@ -183,6 +183,15 @@ void noteHarvest(int step, uint32_t walkPtr, uint32_t lookupPtr, uint32_t type,
   InterlockedExchange(&ipc->harvestLiveType, LONG(type));
   InterlockedExchange(&ipc->harvestThreadOk, threadOk);
 }
+void noteHarvestDistance(float yards) {
+  if (!ipc)
+    return;
+  if (!std::isfinite(yards) || yards < 0.f)
+    InterlockedExchange(&ipc->harvestDistanceCm, -1);
+  else
+    InterlockedExchange(&ipc->harvestDistanceCm,
+                        LONG(yards * 100.f + 0.5f));
+}
 // 12340 ClntObjMgrObjectPtr is cdecl(guid, typemask, file, line). Callers in
 // this client push 0x14 bytes. The reconstructed body does not read file or
 // line, but the live call still passes both so the stack matches those sites.
@@ -211,6 +220,7 @@ bool callUnitRightClick(uint32_t object) {
 int harvestObject(uint64_t guid) {
   const int threadOk = GetCurrentThreadId() == inputThread ? 1 : 0;
   noteHarvest(HarvestStepNone, 0, 0, 0, threadOk);
+  noteHarvestDistance(-1.f);
   recordHarvestPrologues();
   if (!threadOk) {
     noteHarvest(HarvestStepThread, 0, 0, 0, 0);
@@ -288,6 +298,7 @@ int harvestObject(uint64_t guid) {
       }
       const float dx = x - px, dy = y - py, dz = z - pz;
       view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+      noteHarvestDistance(view.distance);
       const int checked = validateHarvestTarget(view);
       if (checked != HarvestOk) {
         noteHarvest(HarvestStepWalk, current, 0, type, threadOk);

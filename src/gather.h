@@ -1,6 +1,7 @@
 #pragma once
 #include "client_state.h"
 #include "gather_nodes.h"
+#include "harvest_bridge.h"
 #include "mob_avoid.h"
 #include "nearby_objects.h"
 #include "patrol_loop.h"
@@ -66,6 +67,8 @@ struct GatherObservation {
   bool harvestStopped = false;
   bool swimming = false;
   bool falling = false;
+  int dllHarvestResult = HarvestIdle;
+  uint64_t dllHarvestGuid = 0;
 };
 
 struct GatherCommand {
@@ -168,12 +171,17 @@ inline const NearbyObject *findAttackingMob(const NearbySnapshot &scan,
   return bestTargeting ? bestTargeting : bestCombat;
 }
 
-// Approach a walkable point 3.5-4.5 yd from the node, inside the 5 yd
-// default interact range.
-inline constexpr float kGatherArriveYards = 4.8f;
+// Approach a walkable point 2.0-3.0 yd from the node so the 3D interact
+// check stays inside the DLL's 5.5 yd limit, including on slopes.
+inline constexpr float kGatherArriveYards = 4.5f;
 inline constexpr float kGatherHarvestYards = 5.5f;
 inline constexpr float kGatherApproachArriveYards = 1.35f;
 inline constexpr float kGatherScanHoldYards = 170.f;
+inline constexpr float kGatherMeleeYards = 5.0f;
+inline constexpr float kGatherApproachMinYards = 1.8f;
+inline constexpr float kGatherApproachMaxYards = 3.2f;
+inline constexpr float kGatherApproachFallbackMinYards = 3.4f;
+inline constexpr float kGatherApproachFallbackMaxYards = 4.6f;
 
 // Outdoor gather walks should stay near the straight-line distance. The live
 // Eastern Kingdoms run accepted a 627 yd centerline path for a 166 yd node.
@@ -188,19 +196,13 @@ inline bool gatherDetourAcceptable(float straightYards, float pathYards) {
 }
 
 inline bool gatherWithinHarvestRange(Position player, Position node) {
-  return gatherHorizontal(player, node) <= kGatherHarvestYards;
+  return gatherDistance3d(player, node) <= kGatherArriveYards;
 }
 
 inline bool gatherAtNodeArrival(Position player, Position node,
                                 Position approach) {
-  const float nodeDist = gatherHorizontal(player, node);
-  if (nodeDist <= kGatherArriveYards)
-    return true;
-  // Approach points sit 3.5-4.5 yd from the node. Standing on that point can
-  // still be just outside the 4.8 yd node radius, which used to keep GoToNode
-  // alive and repath every tick.
-  return nodeDist <= kGatherHarvestYards &&
-         gatherHorizontal(player, approach) <= kGatherApproachArriveYards;
+  (void)approach;
+  return gatherDistance3d(player, node) <= kGatherArriveYards;
 }
 
 inline bool gatherNeedsNodeRoute(Position player, Position node,
@@ -210,27 +212,36 @@ inline bool gatherNeedsNodeRoute(Position player, Position node,
 
 inline bool planApproachPoint(Position player, Position node, GatherPickFn pick,
                               Position &out) {
-  const float ranges[] = {4.0f, 3.6f, 4.4f, 3.5f, 4.5f};
   float dx = player.x - node.x, dy = player.y - node.y;
   float dist = std::hypot(dx, dy);
-  float base = dist > 0.2f ? std::atan2(dy, dx)
-                           : 0.f;
+  float base = dist > 0.2f ? std::atan2(dy, dx) : 0.f;
   const float turns[] = {0.f, 0.4f, -0.4f, 0.9f, -0.9f, 1.6f, -1.6f, 3.14f};
-  for (float range : ranges) {
-    for (float turn : turns) {
-      float a = base + turn;
-      Position guess{node.x + range * std::cos(a), node.y + range * std::sin(a),
-                     node.z};
-      Position hit;
-      if (pick && pick(guess, hit) && gatherHorizontal(hit, node) >= 3.4f &&
-          gatherHorizontal(hit, node) <= 4.6f &&
-          std::abs(hit.z - node.z) < 4.f) {
-        out = hit;
-        return true;
+  auto tryRanges = [&](const float *ranges, int count, float minYards,
+                       float maxYards) {
+    for (int i = 0; i < count; ++i) {
+      for (float turn : turns) {
+        float a = base + turn;
+        Position guess{node.x + ranges[i] * std::cos(a),
+                       node.y + ranges[i] * std::sin(a), node.z};
+        Position hit;
+        if (pick && pick(guess, hit) &&
+            gatherHorizontal(hit, node) >= minYards &&
+            gatherHorizontal(hit, node) <= maxYards &&
+            std::abs(hit.z - node.z) < 4.f) {
+          out = hit;
+          return true;
+        }
       }
     }
-  }
-  return false;
+    return false;
+  };
+  const float close[] = {2.5f, 2.2f, 2.8f, 2.0f, 3.0f};
+  if (tryRanges(close, 5, kGatherApproachMinYards, kGatherApproachMaxYards))
+    return true;
+  // Closer ground was unwalkable. Fall back to the previous 3.5-4.5 yd ring.
+  const float fallback[] = {4.0f, 3.6f, 4.4f, 3.5f, 4.5f};
+  return tryRanges(fallback, 5, kGatherApproachFallbackMinYards,
+                   kGatherApproachFallbackMaxYards);
 }
 
 class GatherController {
@@ -283,6 +294,13 @@ class GatherController {
   static constexpr float kTravelRemountNodeYards = 18.f;
   uint64_t attackAt_ = 0;
   uint64_t attackGuid_ = 0;
+  bool stepCloser_ = false;
+  uint64_t stepCloserAt_ = 0;
+  Position stepCloserFrom_{};
+  int stepCloserTries_ = 0;
+  static constexpr uint64_t kStepCloserTimeoutMs = 4000;
+  static constexpr uint64_t kStepCloserStuckMs = 1200;
+  static constexpr int kStepCloserMaxTries = 4;
 
   void expireSkipped(uint64_t now) {
     for (auto it = skipped_.begin(); it != skipped_.end();) {
@@ -328,6 +346,22 @@ class GatherController {
       mountTries_ = 0;
       sawMountCast_ = false;
     }
+    if (phase != GatherPhase::Harvest)
+      clearStepCloser();
+  }
+  void clearStepCloser() {
+    stepCloser_ = false;
+    stepCloserAt_ = 0;
+    stepCloserFrom_ = {};
+    stepCloserTries_ = 0;
+  }
+  void beginStepCloser(uint64_t now, Position player) {
+    if (!stepCloser_) {
+      stepCloser_ = true;
+      stepCloserAt_ = now;
+      stepCloserFrom_ = player;
+      ++stepCloserTries_;
+    }
   }
   void resetHarvestFlags() {
     interactTries_ = 0;
@@ -335,6 +369,7 @@ class GatherController {
     harvestAttempted_ = false;
     lootAt_ = harvestStartAt_ = harvestProgressAt_ = 0;
     interactAt_ = 0;
+    clearStepCloser();
   }
   void noteHarvestProgress(uint64_t now) { harvestProgressAt_ = now; }
   bool wantsRemount(const GatherObservation &obs) const {
@@ -529,6 +564,7 @@ public:
     sawMountCast_ = false;
     attackAt_ = 0;
     attackGuid_ = 0;
+    clearStepCloser();
     travelStatus_.clear();
     hasRejoinGoal_ = false;
     rejoinPlanAt_ = lastNodeRouteAt_ = 0;
@@ -592,6 +628,15 @@ public:
     if (!obs.player.valid) {
       cmd.moving = false;
       cmd.status = "Waiting for live character readings.";
+      const uint64_t harvestAnchor =
+          harvestProgressAt_ ? harvestProgressAt_ : phaseAt_;
+      if (phase_ == GatherPhase::Harvest && harvestAnchor && now >= harvestAnchor &&
+          now - harvestAnchor > kHarvestWatchdogMs) {
+        leaveNodeForTravel(now, obs,
+                           "Harvest made no progress; rejoining the loop.");
+        cmd.phase = phase_;
+        cmd.status = status_;
+      }
       return cmd;
     }
     if (!loop_.closed()) {
@@ -676,13 +721,27 @@ public:
         cmd.face = attacker->position;
         cmd.faceNode = true;
         cmd.attackGuid = attacker->guid;
+        const float melee =
+            gatherDistance3d(obs.player.position, attacker->position);
+        if (melee > kGatherMeleeYards) {
+          cmd.moving = true;
+          cmd.arrivedHold = false;
+          cmd.goal = attacker->position;
+          cmd.status =
+              "Combat at the harvest node; stepping closer to the attacker.";
+        }
         const bool retarget = attackGuid_ != attacker->guid;
-        if (retarget || !attackAt_ || now - attackAt_ >= kAttackRetryMs) {
+        if (melee <= kGatherMeleeYards &&
+            (retarget || !attackAt_ || now - attackAt_ >= kAttackRetryMs)) {
           cmd.attack = true;
           attackAt_ = now;
           attackGuid_ = attacker->guid;
+          cmd.status =
+              "Combat at the harvest node; startattack and facing the attacker.";
+        } else if (melee <= kGatherMeleeYards) {
+          cmd.status =
+              "Combat at the harvest node; startattack and facing the attacker.";
         }
-        cmd.status = "Combat at the harvest node; startattack and facing the attacker.";
       } else {
         cmd.status = "Combat at the harvest node; waiting for combat to end.";
       }
@@ -760,7 +819,6 @@ public:
       cmd.status = "Patrol  s=" + std::to_string(int(sProg_)) + " / " +
                    std::to_string(int(loop_.length()));
     } else if (phase_ == GatherPhase::GoToNode) {
-      float dist = gatherHorizontal(obs.player.position, target_.position);
       if (gatherAtNodeArrival(obs.player.position, target_.position,
                               approach_)) {
         arriveAtNode(now, obs);
@@ -770,7 +828,14 @@ public:
         enter(GatherPhase::Stuck, now, "Could not reach the node.");
       } else {
         cmd.moving = true;
-        cmd.goal = approach_;
+        const bool nearApproach =
+            gatherHorizontal(obs.player.position, approach_) <=
+            kGatherApproachArriveYards + 0.4f;
+        cmd.goal = (nearApproach &&
+                    gatherDistance3d(obs.player.position, target_.position) >
+                        kGatherArriveYards)
+                       ? target_.position
+                       : approach_;
         cmd.status = std::string("Going to ") + target_.name;
       }
     }
@@ -814,6 +879,56 @@ public:
       cmd.moving = false;
       cmd.face = target_.position;
       cmd.arrivedHold = true;
+      const float node3d =
+          gatherDistance3d(obs.player.position, target_.position);
+      const bool dllOutOfRange =
+          obs.dllHarvestGuid == targetGuid_ &&
+          obs.dllHarvestResult == HarvestOutOfRange;
+      if (node3d > kGatherArriveYards || dllOutOfRange)
+        beginStepCloser(now, obs.player.position);
+      if (stepCloser_) {
+        const bool closerStuck =
+            stepCloserAt_ && now >= stepCloserAt_ &&
+            now - stepCloserAt_ >= kStepCloserStuckMs &&
+            gatherDistance3d(obs.player.position, stepCloserFrom_) < 0.35f;
+        const bool closerTimeout =
+            stepCloserAt_ && now >= stepCloserAt_ &&
+            now - stepCloserAt_ >= kStepCloserTimeoutMs;
+        const float closeEnough =
+            dllOutOfRange ? 3.2f : kGatherArriveYards;
+        if (!harvestProgressAt_)
+          harvestProgressAt_ = phaseAt_ ? phaseAt_ : now;
+        if (harvestProgressAt_ && now - harvestProgressAt_ > kHarvestWatchdogMs) {
+          leaveNodeForTravel(now, obs,
+                             "Harvest made no progress; rejoining the loop.");
+        } else if (node3d <= closeEnough) {
+          clearStepCloser();
+        } else if ((closerStuck || closerTimeout) &&
+                   stepCloserTries_ >= kStepCloserMaxTries) {
+          leaveNodeForTravel(now, obs,
+                             "Could not get within harvest range; rejoining.");
+        } else if (closerStuck || closerTimeout) {
+          stepCloserAt_ = now;
+          stepCloserFrom_ = obs.player.position;
+          ++stepCloserTries_;
+          cmd.moving = true;
+          cmd.arrivedHold = false;
+          cmd.goal = target_.position;
+          cmd.interact = false;
+          cmd.status = "Harvest out of range; stepping closer to the node.";
+          cmd.phase = phase_;
+          return cmd;
+        } else {
+          cmd.moving = true;
+          cmd.arrivedHold = false;
+          cmd.goal = target_.position;
+          cmd.interact = false;
+          cmd.faceNode = false;
+          cmd.status = "Harvest out of range; stepping closer to the node.";
+          cmd.phase = phase_;
+          return cmd;
+        }
+      }
       // Face only after the stop gate. Turning before that keeps steering keys
       // down and the gather cast is cancelled by movement.
       cmd.faceNode = obs.harvestStopped;
@@ -844,20 +959,22 @@ public:
         sawCast_ = true;
         harvestAttempted_ = true;
         harvestStartAt_ = harvestStartAt_ ? harvestStartAt_ : now;
-        noteHarvestProgress(now);
         cmd.faceNode = false;
         cmd.status = "Harvest cast/channel in progress.";
       } else if (sawCast_ && !harvesting) {
         waitingLoot_ = true;
         if (!lootAt_)
           lootAt_ = now;
+        if (!harvestStartAt_)
+          harvestStartAt_ = lootAt_ ? lootAt_ : now;
       }
       if (obs.player.lootReadable && obs.player.lootOpen) {
         sawLoot_ = true;
         sawCast_ = true;
         harvestAttempted_ = true;
         waitingLoot_ = true;
-        noteHarvestProgress(now);
+        if (!harvestStartAt_)
+          harvestStartAt_ = now;
         cmd.status = "Loot window open.";
       }
       bool harvestDone = false;

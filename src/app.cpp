@@ -17,6 +17,7 @@
 #include "gather.h"
 #include "harvest_bridge.h"
 #include "harvest_attach.h"
+#include "harvest_retry.h"
 #include "harvest_stop.h"
 #include "gather_nodes.h"
 #include "world_to_screen.h"
@@ -137,6 +138,8 @@ int dllHarvestTries = 0;
 bool dllHarvestRetry = false;
 bool dllHarvestCancelRetry = false;
 bool dllHarvestCastSeen = false;
+DllHarvestRetryGate dllHarvestGate;
+uint64_t lastJumpAt = 0;
 HarvestStopGate harvestStop;
 uint64_t harvestStopSampleAt = 0;
 int lastCompletedHarvests = 0;
@@ -199,6 +202,8 @@ void pulseInteract() {
   else
     keyboard.pulseInteract();
 }
+void clearDllHarvestState();
+std::string harvestPoseDiag(const ClientState &state);
 void pulseMount() {
   if (mountVk <= 0)
     return;
@@ -252,6 +257,11 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     return;
   }
   const uint64_t guid = gather.targetGuid();
+  dllHarvestGate.noteTarget(guid);
+  if (!guid) {
+    clearDllHarvestState();
+    return;
+  }
   harvestViaDll = true;
   ensureHarvestBridge(client, now);
   const bool bridgeReady = backgroundInput.attached();
@@ -272,38 +282,50 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
   if (cancelled && harvestStop.ready()) {
     dllHarvestRetry = true;
     dllHarvestCancelRetry = true;
+    dllHarvestGate.retry = true;
+    dllHarvestGate.guid = guid;
+    dllHarvestGate.lastResult = HarvestOk;
+    dllHarvestGate.lastCallAt = dllHarvestAt;
   }
   const bool firstDll = bridgeReady && (!dllHarvestAt || dllHarvestGuid != guid);
-  const bool retryDll =
-      bridgeReady && dllHarvestRetry && dllHarvestGuid == guid;
-  if (firstDll || retryDll) {
+  const bool retryDue = dllHarvestGate.shouldIssue(
+      guid, now, client.state.position, gather.targetPosition(), firstDll);
+  const bool retryDll = bridgeReady && dllHarvestRetry &&
+                        dllHarvestGuid == guid && retryDue;
+  if ((firstDll || retryDll) && guid) {
     const bool cancelRetry = dllHarvestCancelRetry;
     dllHarvestRetry = false;
     dllHarvestCancelRetry = false;
+    dllHarvestGate.retry = false;
     noteHarvestWindow(now);
     navigatorLog().write("harvest",
                          std::string("dll request guid ") + std::to_string(guid) +
                              " try " + std::to_string(dllHarvestTries + 1) +
-                             " " + harvestStopDiag);
+                             " " + harvestStopDiag + harvestPoseDiag(client.state));
+    dllHarvestGate.noteIssued(guid, now, client.state.position,
+                              gather.targetPosition());
     backgroundInput.harvestGuid(guid, dllHarvestResult);
     gatherClickDiag = L"dll harvest call issued";
     navigatorLog().write(
         "harvest",
         std::string("dll ack result ") + harvestDllResultName(dllHarvestResult) +
-            " " + narrow(backgroundInput.harvestDetail()));
+            " " + narrow(backgroundInput.harvestDetail()) +
+            harvestPoseDiag(client.state));
     dllHarvestGuid = guid;
     dllHarvestAt = now;
     dllHarvestCastSeen = false;
     ++dllHarvestTries;
+    dllHarvestGate.noteResult(dllHarvestResult);
     const bool failed = dllHarvestResult != HarvestOk;
     if (failed) {
-      dllHarvestRetry = true;
+      dllHarvestRetry = dllHarvestGate.retry;
       moveDiag.event(now, "harvest",
                      std::string("method dll guid ") + std::to_string(guid) +
                          " result " + harvestDllResultName(dllHarvestResult) +
                          " " + harvestStopDiag +
                          " retry pending after failed call " +
-                         narrow(backgroundInput.harvestDetail()));
+                         narrow(backgroundInput.harvestDetail()) +
+                         harvestPoseDiag(client.state));
       return;
     }
     moveDiag.event(now, "harvest",
@@ -312,7 +334,7 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
                        " " + harvestStopDiag +
                        (cancelRetry ? " retry after cancelled gather" : "") +
                        " " + narrow(backgroundInput.harvestDetail()) +
-                       " path dll");
+                       harvestPoseDiag(client.state) + " path dll");
     return;
   }
   if (dllHarvestRetry)
@@ -359,10 +381,29 @@ void startAttack(uint64_t guid, uint64_t now) {
                      " result " + harvestDllResultName(result));
 }
 void pulseJump() {
+  lastJumpAt = GetTickCount64();
   if (postSteer())
     wasdInput.pulseJump();
   else if (!backgroundMouse)
     keyboard.pulseJump();
+}
+void clearDllHarvestState() {
+  dllHarvestAt = dllHarvestGuid = 0;
+  dllHarvestTries = 0;
+  dllHarvestRetry = false;
+  dllHarvestCancelRetry = false;
+  dllHarvestCastSeen = false;
+  dllHarvestResult = HarvestIdle;
+  dllHarvestGate.clear();
+}
+std::string harvestPoseDiag(const ClientState &state) {
+  const Position node = gather.targetPosition();
+  const float dist = gatherDistance3d(state.position, node);
+  std::ostringstream out;
+  out << " player_xyz=" << state.position.x << "," << state.position.y << ","
+      << state.position.z << " node_xyz=" << node.x << "," << node.y << ","
+      << node.z << " dist3d=" << dist;
+  return out.str();
 }
 int currentFault() { return wasdInput.fault(); }
 void refreshHarvestHeartbeat() {
@@ -670,11 +711,7 @@ void stopMovement(const std::wstring &reason) {
   harvestBridgeStarted = false;
   harvestAttachAt = 0;
   harvestAttachFails = 0;
-  dllHarvestAt = dllHarvestGuid = 0;
-  dllHarvestTries = 0;
-  dllHarvestRetry = false;
-  dllHarvestCancelRetry = false;
-  dllHarvestCastSeen = false;
+  clearDllHarvestState();
   harvestStop.reset();
   harvestStopSampleAt = 0;
   lastCompletedHarvests = 0;
@@ -1291,6 +1328,11 @@ void gatherTick(WowClient &client, uint64_t now) {
   obs.falling = lastGatherPosAt && now > lastGatherPosAt &&
                 now - lastGatherPosAt <= 400 &&
                 lastGatherPos.z - client.state.position.z >= 1.2f;
+  obs.dllHarvestResult = dllHarvestResult;
+  obs.dllHarvestGuid = dllHarvestGuid;
+  dllHarvestGate.noteTarget(gather.targetGuid());
+  if (!gather.targetGuid())
+    clearDllHarvestState();
   lastGatherPos = client.state.position;
   lastGatherPosAt = now;
   GatherSkills skills;
@@ -1353,6 +1395,12 @@ void gatherTick(WowClient &client, uint64_t now) {
     dllHarvestRetry = false;
     dllHarvestCancelRetry = false;
     dllHarvestCastSeen = false;
+    dllHarvestGate.clear();
+  }
+  if (gather.phase() != GatherPhase::Harvest || !gather.targetGuid()) {
+    dllHarvestRetry = false;
+    dllHarvestCancelRetry = false;
+    dllHarvestGate.clear();
   }
   auto cmd = gather.step(obs, now, routeFn, pickFn);
   if (!cmd.stopReason.empty()) {
@@ -1360,9 +1408,17 @@ void gatherTick(WowClient &client, uint64_t now) {
       stopMovement(widen(cmd.stopReason));
     return;
   }
+  if (!client.state.valid) {
+    recordMovementTick(now, client.state, gatherPhaseName(cmd.phase),
+                       cmd.interact);
+    return;
+  }
   if (cmd.phase != lastGatherPhase) {
-    moveDiag.event(now, "state",
-                   std::string(gatherPhaseName(cmd.phase)) + " | " + cmd.status);
+    std::string stateReason =
+        std::string(gatherPhaseName(cmd.phase)) + " | " + cmd.status;
+    if (cmd.phase == GatherPhase::Dismount || cmd.phase == GatherPhase::Harvest)
+      stateReason += harvestPoseDiag(client.state);
+    moveDiag.event(now, "state", stateReason);
     lastGatherPhase = cmd.phase;
     gatherHasGoal = false;
     motion.stop();
@@ -1387,6 +1443,8 @@ void gatherTick(WowClient &client, uint64_t now) {
     turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
   } else if (cmd.moving) {
     if (cmd.phase == GatherPhase::Patrol) {
+      const bool airborne =
+          gatherHoldRouteWhileAirborne(obs.falling, lastJumpAt, now);
       if (gather.notePatrolOscillation(now, client.state.position)) {
         gatherHasGoal = false;
         motion.stop();
@@ -1394,7 +1452,7 @@ void gatherTick(WowClient &client, uint64_t now) {
                        "oscillation; skipped ahead on the loop s=" +
                            std::to_string(int(gather.progress())));
       }
-      if (!motion.active()) {
+      if (!motion.active() && !airborne) {
         loadLoopTiles(nav, routedPatrol.complete ? routedPatrol.routed : patrol,
                       400.f);
         auto slice = buildPatrolRoute(nav, gather.loop(), client.state.position,
@@ -1414,7 +1472,8 @@ void gatherTick(WowClient &client, uint64_t now) {
                              std::to_string(int(gather.progress())) +
                              " lateral=" + std::to_string(lateral));
         }
-      } else if (motion.distanceToRoute(client.state.position) > 4.2f) {
+      } else if (!airborne &&
+                 motion.distanceToRoute(client.state.position) > 4.2f) {
         auto rebuilt = buildPatrolRoute(nav, gather.loop(), client.state.position,
                                         gather.progress());
         rebuilt = prunePathZigzags(rebuilt);
@@ -1435,7 +1494,8 @@ void gatherTick(WowClient &client, uint64_t now) {
           applyLiveRoute(client, back, now, false);
         }
       }
-      if (gatherHasGoal)
+      if (gatherHasGoal &&
+          !gatherHoldRouteWhileAirborne(obs.falling, lastJumpAt, now))
         maybeReplanForMobs(client, gatherGoal, now);
       if (gatherHasGoal) {
         std::wstring stopReason;
@@ -1454,7 +1514,12 @@ void gatherTick(WowClient &client, uint64_t now) {
     } else {
       if (!gatherHasGoal) {
         const bool nodeLeg = cmd.phase == GatherPhase::GoToNode;
-        if (nodeLeg &&
+        const bool airborne =
+            gatherHoldRouteWhileAirborne(obs.falling, lastJumpAt, now);
+        if (airborne) {
+          moveDiag.event(now, "replan",
+                         "holding route while airborne or just after a jump");
+        } else if (nodeLeg &&
             !gatherNeedsNodeRoute(client.state.position,
                                   gather.targetPosition(),
                                   gather.approachPosition())) {
@@ -1578,7 +1643,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   if (turnFallback == 2)
     forward = true;
-  const bool harvestHold = gatherStationaryPhase(cmd.phase);
+  const bool harvestHold = gatherStationaryPhase(cmd.phase) && !cmd.moving;
   if (harvestHold) {
     forward = false;
     dx = 0;
@@ -1628,7 +1693,8 @@ void gatherTick(WowClient &client, uint64_t now) {
       moveDiag.event(now, "harvest-attempt",
                      std::string("dll harvest call ") +
                          std::to_string(dllHarvestTries) + " " +
-                         narrow(gatherClickDiag));
+                         narrow(gatherClickDiag) + harvestPoseDiag(client.state) +
+                         " " + narrow(backgroundInput.harvestDetail()));
   }
   recordMovementTick(now, client.state, gatherPhaseName(cmd.phase),
                      cmd.interact);
@@ -1841,6 +1907,7 @@ void movementTick() {
   if (!armed && !moving)
     return;
   ULONGLONG now = GetTickCount64();
+  moveDiag.heartbeat(now);
   if (emergencyStopRequested(GetAsyncKeyState(VK_F8) & 0x8000, false)) {
     stopMovement(L"Stopped with F8.");
     return;
@@ -1872,8 +1939,10 @@ void movementTick() {
       stopMovement(L"Stopped: character health is zero.");
       return;
     }
-    if (!client->state.valid)
+    if (!client->state.valid) {
+      gatherTick(*client, now);
       return;
+    }
     if (client->state.guid != movementGuid) {
       stopMovement(L"Stopped: selected WoW client is no longer available.");
       return;
@@ -1904,14 +1973,9 @@ void movementTick() {
       return;
     }
     harvestBridgeStarted = backgroundInput.attachedTo(client->pid);
-    dllHarvestAt = dllHarvestGuid = 0;
-  dllHarvestTries = 0;
-  dllHarvestRetry = false;
-  dllHarvestCancelRetry = false;
-  dllHarvestCastSeen = false;
-  harvestStop.reset();
-  harvestStopSampleAt = 0;
-    dllHarvestResult = HarvestIdle;
+    clearDllHarvestState();
+    harvestStop.reset();
+    harvestStopSampleAt = 0;
     harvestViaDll = gatherMode;
     if (gatherMode) {
       ensureHarvestBridge(*client, GetTickCount64());

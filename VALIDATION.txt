@@ -1,3 +1,20 @@
+ICC Navigator 0.18.0 -- 3D harvest range, retry backoff, tick-gap heartbeat
+
+CHANGES
+Approach points sit 2.0-3.0 yd from the node. Arrival requires 3D distance
+<= 4.5 yd. HarvestOutOfRange steps closer instead of standing still. DLL
+retries wait for a closer position or 500 ms, and a dropped node cannot
+issue guid=0. Harvest watchdogs expire on wall-clock time even if cast or
+loot flags stay set. Airborne ticks keep the current route. Combat steps
+toward an attacker outside melee range. Diagnostics record 3D distance,
+player/node XYZ, and movement-update gaps over 1.5 s. The client-state
+object walk now has a 40 ms budget so a corrupt list cannot stall the
+movement timer.
+
+VERIFICATION
+Linux `bash check-linux.sh` is the regression gate for this version.
+Windows binaries are cross-compiled with Zig 0.13.0.
+
 ICC Navigator 0.17.0 -- harvest completion, far patrol join, travel remount
 
 CHANGES
