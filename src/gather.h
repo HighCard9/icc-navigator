@@ -64,6 +64,8 @@ struct GatherObservation {
   ClientState player;
   NearbySnapshot scan;
   bool harvestStopped = false;
+  bool swimming = false;
+  bool falling = false;
 };
 
 struct GatherCommand {
@@ -251,13 +253,19 @@ class GatherController {
   float rejoinS_ = 0;
   bool hasRejoinGoal_ = false;
   uint64_t rejoinPlanAt_ = 0, lastNodeRouteAt_ = 0;
-  int taps_ = 0, interactTries_ = 0;
+  int taps_ = 0, interactTries_ = 0, completedHarvests_ = 0;
   uint64_t phaseAt_ = 0, interactAt_ = 0, harvestStartAt_ = 0, lootAt_ = 0;
+  uint64_t harvestProgressAt_ = 0;
   bool sawCast_ = false, sawLoot_ = false, waitingLoot_ = false;
+  bool harvestAttempted_ = false;
   bool mountEnabled_ = false, sawMountCast_ = false;
   uint64_t mountAt_ = 0;
   int mountTries_ = 0;
   std::string travelStatus_;
+  GatherPhase resumeAfterMount_ = GatherPhase::Rejoin;
+  uint64_t travelMountRetryAt_ = 0;
+  int travelMountFails_ = 0;
+  bool travelRemount_ = false;
   float bestScore_ = 1e9f;
   std::unordered_map<uint64_t, uint64_t> skipped_;
   int stuckRecoveries_ = 0;
@@ -268,6 +276,11 @@ class GatherController {
   static constexpr uint64_t kRemountTimeoutMs = 6000;
   static constexpr uint64_t kMountedWaitMs = 4000;
   static constexpr uint64_t kAttackRetryMs = 1200;
+  static constexpr uint64_t kHarvestRetryMs = 1800;
+  static constexpr uint64_t kHarvestWatchdogMs = 14000;
+  static constexpr uint64_t kTravelMountBackoffMs = 8000;
+  static constexpr uint64_t kTravelMountFailBackoffMs = 20000;
+  static constexpr float kTravelRemountNodeYards = 18.f;
   uint64_t attackAt_ = 0;
   uint64_t attackGuid_ = 0;
 
@@ -305,6 +318,9 @@ class GatherController {
       mountTries_ = 0;
       sawMountCast_ = false;
     }
+    if (phase != GatherPhase::Remount && phase != GatherPhase::Dismount &&
+        phase != GatherPhase::Harvest && phase != GatherPhase::Combat)
+      resumeAfterMount_ = phase;
     if (phase == GatherPhase::Combat) {
       attackAt_ = 0;
       attackGuid_ = 0;
@@ -316,9 +332,11 @@ class GatherController {
   void resetHarvestFlags() {
     interactTries_ = 0;
     sawCast_ = sawLoot_ = waitingLoot_ = false;
-    lootAt_ = harvestStartAt_ = 0;
+    harvestAttempted_ = false;
+    lootAt_ = harvestStartAt_ = harvestProgressAt_ = 0;
     interactAt_ = 0;
   }
+  void noteHarvestProgress(uint64_t now) { harvestProgressAt_ = now; }
   bool wantsRemount(const GatherObservation &obs) const {
     return mountEnabled_ && obs.player.gatherValid && !obs.player.mounted &&
            !obs.player.inCombat;
@@ -329,8 +347,45 @@ class GatherController {
     targetGuid_ = 0;
     resetHarvestFlags();
     travelStatus_ = status;
+    resumeAfterMount_ = GatherPhase::Rejoin;
+    travelRemount_ = false;
     if (wantsRemount(obs))
       enter(GatherPhase::Remount, now, "Remounting before travel.");
+    else
+      enter(GatherPhase::Rejoin, now, status);
+  }
+  bool travelCastingOrLooting(const GatherObservation &obs) const {
+    return (obs.player.gatherValid &&
+            (obs.player.castingSpellId || obs.player.channelSpellId)) ||
+           (obs.player.lootReadable && obs.player.lootOpen);
+  }
+  bool shouldTravelRemount(const GatherObservation &obs, uint64_t now) const {
+    if (!mountEnabled_ || !obs.player.gatherValid)
+      return false;
+    if (obs.player.mounted || obs.player.inCombat)
+      return false;
+    if (travelCastingOrLooting(obs) || obs.swimming || obs.falling)
+      return false;
+    if (travelMountRetryAt_ && now < travelMountRetryAt_)
+      return false;
+    if (phase_ == GatherPhase::GoToNode && targetGuid_ &&
+        gatherHorizontal(obs.player.position, target_.position) <=
+            kTravelRemountNodeYards)
+      return false;
+    return phase_ == GatherPhase::Patrol || phase_ == GatherPhase::Rejoin ||
+           phase_ == GatherPhase::GoToNode;
+  }
+  void noteTravelMountFailure(uint64_t now) {
+    ++travelMountFails_;
+    const uint64_t wait = travelMountFails_ >= 2 ? kTravelMountFailBackoffMs
+                                                 : kTravelMountBackoffMs;
+    travelMountRetryAt_ = now + wait;
+  }
+  void resumeTravelAfterMount(uint64_t now, const char *status) {
+    if (resumeAfterMount_ == GatherPhase::GoToNode && targetGuid_)
+      enter(GatherPhase::GoToNode, now, status);
+    else if (resumeAfterMount_ == GatherPhase::Patrol)
+      enter(GatherPhase::Patrol, now, status);
     else
       enter(GatherPhase::Rejoin, now, status);
   }
@@ -440,7 +495,7 @@ public:
 
 public:
   std::vector<Position> patrolSlice(Position player) const {
-    return sliceLoopForward(loop_, player, sProg_);
+    return joinPatrolFromPlayer(loop_, player, sProg_);
   }
   void setProfession(GatherProfession profession) {
     profession_ = profession;
@@ -460,6 +515,9 @@ public:
   Position targetPosition() const { return target_.position; }
   Position approachPosition() const { return approach_; }
   int taps() const { return taps_; }
+  int completedHarvests() const { return completedHarvests_; }
+  bool sawCast() const { return sawCast_; }
+  bool harvestAttempted() const { return harvestAttempted_; }
   const std::string &status() const { return status_; }
   void stop() {
     phase_ = GatherPhase::Idle;
@@ -481,10 +539,14 @@ public:
       return false;
     skipped_.clear();
     targetGuid_ = 0;
-    taps_ = stuckRecoveries_ = 0;
+    taps_ = stuckRecoveries_ = completedHarvests_ = 0;
     mountAt_ = 0;
     mountTries_ = 0;
     sawMountCast_ = false;
+    travelMountRetryAt_ = 0;
+    travelMountFails_ = 0;
+    travelRemount_ = false;
+    resumeAfterMount_ = GatherPhase::Patrol;
     attackAt_ = 0;
     attackGuid_ = 0;
     travelStatus_.clear();
@@ -545,7 +607,7 @@ public:
                           phase_ == GatherPhase::Rejoin;
     const bool atHarvestNode =
         phase_ == GatherPhase::Harvest || phase_ == GatherPhase::Dismount ||
-        phase_ == GatherPhase::Remount ||
+        (phase_ == GatherPhase::Remount && !travelRemount_) ||
         (phase_ == GatherPhase::GoToNode && targetGuid_ != 0 &&
          gatherHorizontal(obs.player.position, target_.position) <= 6.0f);
     if (obs.player.gatherValid && obs.player.inCombat && atHarvestNode) {
@@ -570,12 +632,18 @@ public:
         enter(GatherPhase::Rejoin, now,
               "Combat ended; node gone, rejoining the loop.");
       } else if (wantsRemount(obs)) {
+        resumeAfterMount_ = GatherPhase::Rejoin;
+        travelRemount_ = false;
         enter(GatherPhase::Remount, now, "Combat ended; remounting.");
       } else {
         enter(GatherPhase::Rejoin, now,
               "Combat ended; rejoining the loop.");
       }
     }
+
+    const bool scanningNow = phase_ == GatherPhase::Patrol ||
+                             phase_ == GatherPhase::GoToNode ||
+                             phase_ == GatherPhase::Rejoin;
 
     if (phase_ == GatherPhase::Combat) {
       cmd.phase = phase_;
@@ -621,7 +689,7 @@ public:
       return cmd;
     }
 
-    if (scanning) {
+    if (scanningNow) {
       const bool committed =
           phase_ == GatherPhase::GoToNode && targetGuid_ != 0;
       if (committed) {
@@ -707,6 +775,15 @@ public:
       }
     }
 
+    if (shouldTravelRemount(obs, now)) {
+      resumeAfterMount_ = phase_;
+      travelRemount_ = true;
+      travelStatus_ = "Remounted; continuing travel.";
+      enter(GatherPhase::Remount, now, "Unmounted during travel; remounting.");
+      cmd.moving = false;
+      cmd.interact = false;
+    }
+
     if (phase_ == GatherPhase::Dismount) {
       cmd.moving = false;
       cmd.arrivedHold = true;
@@ -761,9 +838,13 @@ public:
           (isHarvestSpell(obs.player.castingSpellId) ||
            isHarvestSpell(obs.player.channelSpellId) ||
            obs.player.castingSpellId || obs.player.channelSpellId);
+      if (!harvestProgressAt_)
+        harvestProgressAt_ = phaseAt_ ? phaseAt_ : now;
       if (harvesting) {
         sawCast_ = true;
+        harvestAttempted_ = true;
         harvestStartAt_ = harvestStartAt_ ? harvestStartAt_ : now;
+        noteHarvestProgress(now);
         cmd.faceNode = false;
         cmd.status = "Harvest cast/channel in progress.";
       } else if (sawCast_ && !harvesting) {
@@ -774,7 +855,9 @@ public:
       if (obs.player.lootReadable && obs.player.lootOpen) {
         sawLoot_ = true;
         sawCast_ = true;
+        harvestAttempted_ = true;
         waitingLoot_ = true;
+        noteHarvestProgress(now);
         cmd.status = "Loot window open.";
       }
       bool harvestDone = false;
@@ -787,17 +870,27 @@ public:
         } else if (lootAt_ && now - lootAt_ > 1400) {
           harvestDone = true; // timeout fallback
         }
-        if (!present)
-          harvestDone = true; // node despawn fallback
       }
-      if (!obs.harvestStopped) {
+      // A vein re-tap clears sawCast_. Despawn still means the node is gone
+      // once any interact was issued or a cast was seen for this node.
+      const bool attempted =
+          sawCast_ || harvestAttempted_ || interactAt_ != 0 || interactTries_ > 0;
+      if (!present && attempted)
+        harvestDone = true;
+      const bool clickPending =
+          interactAt_ && now >= interactAt_ && now - interactAt_ <= kHarvestRetryMs;
+      if (harvestDone) {
+        // Completion wins over another interact this tick.
+      } else if (!obs.harvestStopped) {
         cmd.faceNode = false;
         cmd.interact = false;
         cmd.status = "Waiting for the character to stop before harvest.";
-      } else if (!sawCast_ && interactAt_ && now - interactAt_ > 1800) {
+      } else if (!sawCast_ && interactAt_ && now - interactAt_ > kHarvestRetryMs) {
         if (interactTries_ < 3) {
           cmd.interact = true;
           interactAt_ = now;
+          harvestAttempted_ = true;
+          noteHarvestProgress(now);
           ++interactTries_;
           cmd.interactAttempt = interactTries_ - 1;
           cmd.status = "Retrying harvest click.";
@@ -805,32 +898,41 @@ public:
           leaveNodeForTravel(now, obs,
                              "Harvest did not start; rejoining the loop.");
         }
-      } else if (!sawCast_ && !cmd.interact) {
+      } else if (!sawCast_ && !cmd.interact && !clickPending) {
         float facingError = std::remainder(
             std::atan2(target_.position.y - obs.player.position.y,
                        target_.position.x - obs.player.position.x) -
                 obs.player.facing,
             6.28318530718f);
-        if (std::abs(facingError) < 0.18f) {
+        if (std::abs(facingError) < 0.18f && !interactAt_) {
           cmd.interact = true;
           interactAt_ = now;
+          harvestAttempted_ = true;
+          noteHarvestProgress(now);
           ++interactTries_;
           cmd.interactAttempt = interactTries_ - 1;
           cmd.status = "Harvesting the stopped node.";
+        } else if (interactAt_) {
+          cmd.status = "Waiting for harvest cast.";
         } else {
           cmd.status = "Facing the node.";
         }
+      } else if (!sawCast_ && clickPending) {
+        cmd.status = "Waiting for harvest cast.";
       }
-      if (harvestDone) {
+      if (harvestDone && phase_ == GatherPhase::Harvest) {
         ++taps_;
         sawCast_ = sawLoot_ = waitingLoot_ = false;
         lootAt_ = harvestStartAt_ = 0;
         interactTries_ = 0;
+        interactAt_ = 0;
+        noteHarvestProgress(now);
         const bool vein = target_.kind == NodeKind::Vein;
         if (vein && present && taps_ < 4) {
           if (obs.harvestStopped) {
             cmd.interact = true;
             interactAt_ = now;
+            harvestAttempted_ = true;
             cmd.interactAttempt = interactTries_;
             cmd.status = "Mining vein still present; tapping again.";
           } else {
@@ -838,11 +940,17 @@ public:
             cmd.status = "Waiting for the character to stop before harvest.";
           }
         } else {
+          ++completedHarvests_;
           leaveNodeForTravel(now, obs,
                              "Harvest finished; diagonal forward rejoin.");
         }
-      } else if (sawCast_ && harvestStartAt_ && now - harvestStartAt_ > 8000) {
+      } else if (phase_ == GatherPhase::Harvest && sawCast_ && harvestStartAt_ &&
+                 now - harvestStartAt_ > 8000) {
         leaveNodeForTravel(now, obs, "Harvest timed out; rejoining.");
+      } else if (phase_ == GatherPhase::Harvest && harvestProgressAt_ &&
+                 now - harvestProgressAt_ > kHarvestWatchdogMs) {
+        leaveNodeForTravel(now, obs,
+                           "Harvest made no progress; rejoining the loop.");
       }
     }
 
@@ -853,13 +961,26 @@ public:
       cmd.faceNode = false;
       cmd.mount = false;
       if (!mountEnabled_ || (obs.player.gatherValid && obs.player.mounted)) {
-        enter(GatherPhase::Rejoin, now,
-              travelStatus_.empty() ? "Harvest finished; diagonal forward rejoin."
-                                    : travelStatus_.c_str());
+        if (obs.player.mounted)
+          travelMountFails_ = 0;
+        travelRemount_ = false;
+        resumeTravelAfterMount(
+            now, travelStatus_.empty()
+                     ? "Harvest finished; diagonal forward rejoin."
+                     : travelStatus_.c_str());
       } else if (obs.player.inCombat) {
-        enter(GatherPhase::Rejoin, now, "Combat; skipping remount and rejoining.");
+        noteTravelMountFailure(now);
+        travelRemount_ = false;
+        resumeTravelAfterMount(now, "Combat; skipping remount and continuing.");
+      } else if (obs.swimming || obs.falling) {
+        noteTravelMountFailure(now);
+        travelRemount_ = false;
+        resumeTravelAfterMount(now,
+                               "Swimming or falling; continuing without mount.");
       } else if (now - phaseAt_ > kRemountTimeoutMs) {
-        enter(GatherPhase::Rejoin, now, "Mount timed out; rejoining on foot.");
+        noteTravelMountFailure(now);
+        travelRemount_ = false;
+        resumeTravelAfterMount(now, "Mount timed out; continuing on foot.");
       } else if (!obs.harvestStopped) {
         cmd.status = "Waiting for the character to stop before mounting.";
       } else {
@@ -878,7 +999,9 @@ public:
           cmd.mount = true;
           mountAt_ = now;
           ++mountTries_;
-          cmd.status = "Remounting after harvest.";
+          cmd.status = travelStatus_.find("Harvest finished") != std::string::npos
+                           ? "Remounting after harvest."
+                           : "Remounting during travel.";
         } else {
           cmd.status = "Waiting for the mount.";
         }

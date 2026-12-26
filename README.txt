@@ -1,3 +1,10 @@
+ICC NAVIGATOR 0.17.0 EXPERIMENTAL -- HARVEST COMPLETION AND TRAVEL REMOUNT
+A successful harvest leaves Harvest even if a vein re-tap cleared the cast
+flag. Patrol starts from the live position when the character is off the
+loop. Unmounted travel remounts when a mount key is set, with backoff after
+a failed mount. Harvest diagnostics count completed nodes separately from
+DLL harvest calls.
+
 ICC NAVIGATOR 0.16.0 EXPERIMENTAL -- OUTDOOR GATHER ROUTING STABILITY
 Gather node selection rejects huge navmesh detours, committed nodes stay
 targeted when they leave the nearby scan, arrival at the approach point

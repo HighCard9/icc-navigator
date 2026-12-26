@@ -344,3 +344,110 @@ inline Position nearestForwardLoopPoint(const PatrolLoop &loop, Position player,
     s = sProg;
   return loop.pointAt(loop.wrap(s + minAhead));
 }
+
+inline constexpr float kPatrolOnLoopYards = 4.f;
+
+inline float patrolLoopLateral(const PatrolLoop &loop, Position player,
+                               float sProg = -1.f) {
+  LoopProjection proj;
+  if (sProg >= 0.f)
+    proj = loop.projectForward(player, sProg, 40.f);
+  if (!proj.valid)
+    proj = loop.project(player);
+  return proj.valid ? proj.dPerp : 1e9f;
+}
+
+inline std::vector<Position>
+joinPatrolFromPlayer(const PatrolLoop &loop, Position player, float sProg,
+                     const std::vector<Position> *approach = nullptr) {
+  auto slice = sliceLoopForward(loop, player, sProg);
+  if (patrolLoopLateral(loop, player, sProg) <= kPatrolOnLoopYards)
+    return slice;
+  std::vector<Position> out;
+  if (approach && approach->size() >= 2) {
+    out = *approach;
+  } else {
+    out.push_back(player);
+    out.push_back(nearestForwardLoopPoint(loop, player, sProg, 8.f));
+  }
+  Position join = out.back();
+  auto rest = sliceLoopForward(loop, join, sProg);
+  appendRoutePoints(out, rest);
+  if (out.size() < 2) {
+    out = {player, nearestForwardLoopPoint(loop, player, sProg, 8.f)};
+  }
+  return out;
+}
+
+inline std::vector<Position> buildPatrolRoute(Navigation &nav,
+                                              const PatrolLoop &loop,
+                                              Position player, float sProg) {
+  if (patrolLoopLateral(loop, player, sProg) <= kPatrolOnLoopYards)
+    return sliceLoopForward(loop, player, sProg);
+  Position ahead = nearestForwardLoopPoint(loop, player, sProg, 8.f);
+  nav.prepareCorridor(player, ahead, 400.f);
+  auto approach = nav.route(player, ahead);
+  if ((!approach.complete || approach.points.size() < 2) && nav.lazy()) {
+    nav.prepareCorridor(player, ahead, 1600.f);
+    approach = nav.route(player, ahead);
+  }
+  if (approach.points.size() >= 2)
+    return joinPatrolFromPlayer(loop, player, sProg, &approach.points);
+  return joinPatrolFromPlayer(loop, player, sProg, nullptr);
+}
+
+inline float pathHeading(Position a, Position b) {
+  return std::atan2(b.y - a.y, b.x - a.x);
+}
+
+inline float pathTurn(Position a, Position b, Position c) {
+  float h1 = pathHeading(a, b);
+  float h2 = pathHeading(b, c);
+  float d = h2 - h1;
+  while (d > 3.14159265f)
+    d -= 6.2831853f;
+  while (d < -3.14159265f)
+    d += 6.2831853f;
+  return std::abs(d);
+}
+
+// Drop near-duplicate vertices and short reverse zigzags that make the
+// outdoor controller stop and turn in place at a node approach.
+inline std::vector<Position> prunePathZigzags(const std::vector<Position> &pts,
+                                              float dupYards = 0.55f,
+                                              float zigzagYards = 2.6f) {
+  if (pts.size() < 2)
+    return pts;
+  std::vector<Position> compact;
+  compact.push_back(pts.front());
+  for (size_t i = 1; i < pts.size(); ++i) {
+    const float d =
+        std::hypot(pts[i].x - compact.back().x, pts[i].y - compact.back().y);
+    if (d < dupYards && i + 1 < pts.size())
+      continue;
+    compact.push_back(pts[i]);
+  }
+  if (compact.size() < 3)
+    return compact;
+  std::vector<Position> out;
+  out.push_back(compact.front());
+  for (size_t i = 1; i + 1 < compact.size(); ++i) {
+    const Position &a = out.back();
+    const Position &b = compact[i];
+    const Position &c = compact[i + 1];
+    const float ab = std::hypot(b.x - a.x, b.y - a.y);
+    const float bc = std::hypot(c.x - b.x, c.y - b.y);
+    const float ac = std::hypot(c.x - a.x, c.y - a.y);
+    const float turn = pathTurn(a, b, c);
+    const bool shortLegs = ab <= zigzagYards && bc <= zigzagYards;
+    const bool reverse = turn > 2.35f;
+    const bool foldsBack = ac + 0.15f < ab;
+    if (shortLegs && (reverse || foldsBack))
+      continue;
+    if (ab < dupYards)
+      continue;
+    out.push_back(b);
+  }
+  out.push_back(compact.back());
+  return out;
+}

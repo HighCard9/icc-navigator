@@ -1,7 +1,11 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.13.0 experimental** replaces the outdoor follower/reroute/unstick stack with one motion controller for click-to-move and gathering, keeps wall clearance on wide ground even when a route pinches, and stops tile loading from dropping the active corridor.
+Version **0.17.0 experimental** finishes a harvest when the node despawns after an interact, joins the patrol loop from the live position, remounts during unmounted travel, and writes clearer harvest diagnostics.
+
+## Gathering in 0.17.0
+
+Harvest treats a missing node as complete after any interact or cast, even if a vein re-tap cleared `sawCast`. Interact retries wait for the retry interval instead of re-arming every tick, and a 14 s Harvest watchdog remounts or rejoins if the node never finishes. Patrol more than about 4 yd off the loop routes from the player to a forward loop point. After a stall, the route rebuilds from the current position. If a mount key is set, Patrol, Rejoin, and far GoToNode remount when the character is unmounted, out of combat, and not swimming or falling. Failed mounts wait 8–20 s before another try.
 
 ## Outdoor movement in 0.13.0
 

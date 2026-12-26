@@ -37,6 +37,8 @@ struct MovementTickSample {
   float loopS = 0;
   float snapDist = 0;
   float lateralOffset = 0;
+  bool mounted = false, casting = false, channeling = false, lootOpen = false;
+  bool targetPresent = false, sawCast = false;
 };
 
 struct MovementEvent {
@@ -68,7 +70,7 @@ class MovementDiag {
   float distanceMoved_ = 0;
   Position lastPos_{};
   bool havePos_ = false;
-  int replans_ = 0, unsticks_ = 0, harvests_ = 0, jumps_ = 0;
+  int replans_ = 0, unsticks_ = 0, harvests_ = 0, harvestAttempts_ = 0, jumps_ = 0;
   std::string lastStop_;
   std::string mode_;
   RoutedPatrolLoop loopPlan_{};
@@ -95,7 +97,7 @@ public:
     lastTickAt_ = wHeldSince_ = wHeldTotalMs_ = 0;
     distanceMoved_ = 0;
     havePos_ = false;
-    replans_ = unsticks_ = harvests_ = jumps_ = 0;
+    replans_ = unsticks_ = harvests_ = harvestAttempts_ = jumps_ = 0;
     lastStop_.clear();
     mode_ = mode;
   }
@@ -105,6 +107,7 @@ public:
   int replans() const { return replans_; }
   int unsticks() const { return unsticks_; }
   int harvests() const { return harvests_; }
+  int harvestAttempts() const { return harvestAttempts_; }
   int jumps() const { return jumps_; }
   float distanceMoved() const { return distanceMoved_; }
   uint64_t wHeldTotalMs() const { return wHeldTotalMs_; }
@@ -117,11 +120,14 @@ public:
       ++replans_;
     else if (kind == "unstick")
       ++unsticks_;
-    else if (kind == "harvest")
+    else if (kind == "harvest-done")
       ++harvests_;
-    else if (kind == "jump")
+    else if (kind == "harvest-attempt" || kind == "harvest")
+      ++harvestAttempts_;
+    else if (kind == "jump") {
       ++jumps_;
-    else if (kind == "stop")
+      ++unsticks_;
+    } else if (kind == "stop")
       lastStop_ = reason;
   }
 
@@ -181,6 +187,7 @@ public:
       << "    \"replans\": " << replans_ << ",\n"
       << "    \"unsticks\": " << unsticks_ << ",\n"
       << "    \"harvests\": " << harvests_ << ",\n"
+      << "    \"harvest_attempts\": " << harvestAttempts_ << ",\n"
       << "    \"jumps\": " << jumps_ << ",\n"
       << "    \"loop_complete\": " << (loopPlan_.complete ? "true" : "false")
       << ",\n"
@@ -281,7 +288,13 @@ public:
         << s.vmapPoint.x << ',' << s.vmapPoint.y << ',' << s.vmapPoint.z
         << "],\"swimming\":" << (s.swimming ? "true" : "false")
         << ",\"loop_s\":" << s.loopS << ",\"snap_dist\":" << s.snapDist
-        << ",\"lateral\":" << s.lateralOffset << "}";
+        << ",\"lateral\":" << s.lateralOffset
+        << ",\"mounted\":" << (s.mounted ? "true" : "false")
+        << ",\"casting\":" << (s.casting ? "true" : "false")
+        << ",\"channeling\":" << (s.channeling ? "true" : "false")
+        << ",\"loot_open\":" << (s.lootOpen ? "true" : "false")
+        << ",\"target_present\":" << (s.targetPresent ? "true" : "false")
+        << ",\"saw_cast\":" << (s.sawCast ? "true" : "false") << "}";
     }
     if (!ticks_.empty())
       f << '\n' << "  ";

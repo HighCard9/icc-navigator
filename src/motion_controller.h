@@ -34,6 +34,7 @@ struct MotionCommand {
   float stallMs = 0;
   float stallDisp = 0;
   Position aim{};
+  bool aimSet = false;
 };
 
 class MotionController {
@@ -293,8 +294,10 @@ public:
       if (!points_.empty()) {
         auto prHold = project(s.position);
         d.aim = lookahead(s.position, prHold);
-        if (d.aim.x == 0.f && d.aim.y == 0.f && d.aim.z == 0.f)
+        d.aimSet = true;
+        if (!std::isfinite(d.aim.x) || !std::isfinite(d.aim.y)) {
           d.aim = points_[std::min(next_, points_.size() - 1)];
+        }
       }
       return d;
     };
@@ -368,6 +371,10 @@ public:
       d.stallDisp = unstick_.lastStallDisp();
       d.forwardGate = "unstick maneuver";
       wantProgress_ = d.forward;
+      if (!points_.empty()) {
+        d.aim = lookahead(s.position, pr);
+        d.aimSet = true;
+      }
       if (unstick_.consumeFinished()) {
         d.replan = outdoor_;
         d.replanReason = "Unstick maneuver finished; rebuild the route.";
@@ -377,6 +384,7 @@ public:
 
     Position pursuit = lookahead(s.position, pr);
     d.aim = pursuit;
+    d.aimSet = true;
     float rawHeading =
         std::atan2(pursuit.y - s.position.y, pursuit.x - s.position.x);
     if (haveHeading_ && keyboardTurns_ &&
@@ -501,6 +509,10 @@ public:
         wantProgress_ = d.forward;
         haveUnstickAnchor_ = true;
         unstickAnchor_ = s.position;
+        if (!d.aimSet && !points_.empty()) {
+          d.aim = pursuit;
+          d.aimSet = true;
+        }
         return d;
       }
       d.unstickAttempts = unstick_.attempts();
@@ -551,9 +563,10 @@ public:
 
     wantProgress_ = d.forward;
     d.waypoint = next_;
-    if ((d.aim.x == 0.f && d.aim.y == 0.f && d.aim.z == 0.f) &&
-        !points_.empty())
+    if (!d.aimSet && !points_.empty()) {
       d.aim = points_[std::min(next_, points_.size() - 1)];
+      d.aimSet = true;
+    }
     return d;
   }
 };

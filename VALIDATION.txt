@@ -1,3 +1,15 @@
+ICC Navigator 0.17.0 -- harvest completion, far patrol join, travel remount
+
+CHANGES
+Harvest leaves the node when it despawns after an interact or cast, even if a
+vein re-tap cleared sawCast. Interact is issued once per retry window. Patrol
+more than 4 yd off the loop routes from the player. Unmounted travel remounts
+when a mount key is set, with backoff after a failed mount.
+
+VERIFICATION
+Linux `bash check-linux.sh` is the regression gate for this version.
+Windows binaries are cross-compiled with Zig 0.13.0.
+
 ICC Navigator 0.12.1 -- camera-projected harvest right-click
 
 CHANGES

@@ -122,7 +122,7 @@ bool gatherClickProjected = false, gatherCameraValid = false;
 float gatherClickX = 0, gatherClickY = 0, gatherCameraFov = 0;
 Position gatherCameraPos{};
 int gatherClickAttempt = 0;
-std::wstring gatherClickDiag = L"gather_click idle";
+std::wstring gatherClickDiag = L"dll harvest idle";
 std::wstring harvestAttachDiag = L"dll harvest idle";
 bool harvestViaDll = false, harvestBridgeStarted = false;
 uint64_t harvestAttachAt = 0;
@@ -139,6 +139,7 @@ bool dllHarvestCancelRetry = false;
 bool dllHarvestCastSeen = false;
 HarvestStopGate harvestStop;
 uint64_t harvestStopSampleAt = 0;
+int lastCompletedHarvests = 0;
 float lastSnapDist = 0;
 std::string harvestStopDiag = "harvest stop idle";
 marrowgar::Driver dpsDriver;
@@ -285,6 +286,7 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
                              " try " + std::to_string(dllHarvestTries + 1) +
                              " " + harvestStopDiag);
     backgroundInput.harvestGuid(guid, dllHarvestResult);
+    gatherClickDiag = L"dll harvest call issued";
     navigatorLog().write(
         "harvest",
         std::string("dll ack result ") + harvestDllResultName(dllHarvestResult) +
@@ -338,10 +340,6 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
   lastRetryLog = now;
   dllHarvestRetry = bridgeReady;
   gatherClickDiag = L"dll harvest " + widen(choice.result);
-  moveDiag.event(now, "harvest",
-                 std::string("method dll guid ") + std::to_string(guid) +
-                     " path dll reason " + choice.result + " " +
-                     harvestStopDiag);
 }
 void startAttack(uint64_t guid, uint64_t now) {
   if (!guid)
@@ -452,6 +450,23 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.snapDist = lastSnapDist;
   sample.lateralOffset = lastMotionCmd.lateralOffset;
   sample.rightClick = rightClick;
+  sample.mounted = state.mounted;
+  sample.casting = state.castingSpellId != 0;
+  sample.channeling = state.channelSpellId != 0;
+  sample.lootOpen = state.lootOpen;
+  sample.sawCast = gatherMode && gather.sawCast();
+  sample.targetPresent = false;
+  if (gatherMode && gather.targetGuid()) {
+    auto scan = nearbyHistory.live(now, state);
+    if (scan) {
+      for (const auto &o : scan->objects) {
+        if (o.guid == gather.targetGuid()) {
+          sample.targetPresent = true;
+          break;
+        }
+      }
+    }
+  }
   if (backgroundWasd) {
     sample.w = wasdInput.wHeld();
     sample.a = wasdInput.aHeld();
@@ -470,7 +485,13 @@ void recordMovementTick(uint64_t now, const ClientState &state,
        << " dface=" << sample.facingDelta
        << " stall=" << sample.stallMs << "/" << sample.stallDisp
        << " swim=" << (sample.swimming ? 1 : 0) << " speed=" << sample.speed
-       << " loop_s=" << sample.loopS << " snap=" << sample.snapDist;
+       << " loop_s=" << sample.loopS << " snap=" << sample.snapDist
+       << " mounted=" << (sample.mounted ? 1 : 0)
+       << " casting=" << (sample.casting ? 1 : 0)
+       << " channeling=" << (sample.channeling ? 1 : 0)
+       << " loot_open=" << (sample.lootOpen ? 1 : 0)
+       << " target_present=" << (sample.targetPresent ? 1 : 0)
+       << " saw_cast=" << (sample.sawCast ? 1 : 0);
   navigatorLog().write("tick", line.str());
 }
 HWND child(const wchar_t *type, const wchar_t *text, int id, DWORD style = 0) {
@@ -656,6 +677,7 @@ void stopMovement(const std::wstring &reason) {
   dllHarvestCastSeen = false;
   harvestStop.reset();
   harvestStopSampleAt = 0;
+  lastCompletedHarvests = 0;
   if (backgroundWasd)
     log(wasdInput.diagnostics());
   follower.stop();
@@ -977,9 +999,10 @@ bool driveMotion(WowClient &client, Position dest, uint64_t now, bool &forward,
   if (cmd.replan && outdoorLiveReroute()) {
     if (!motion.allowReplan(now, cmd.replanReason)) {
       cmd.replan = false;
-      if ((cmd.aim.x == 0.f && cmd.aim.y == 0.f && cmd.aim.z == 0.f) &&
-          !route.points.empty())
+      if (!cmd.aimSet && !route.points.empty()) {
         cmd.aim = route.points[std::min(motion.waypoint(), route.points.size() - 1)];
+        cmd.aimSet = true;
+      }
       cmd.headingError = RouteFollower::angle(
           std::atan2(cmd.aim.y - client.state.position.y,
                      cmd.aim.x - client.state.position.x) -
@@ -1262,6 +1285,14 @@ void gatherTick(WowClient &client, uint64_t now) {
   obs.player = client.state;
   if (scan)
     obs.scan = *scan;
+  obs.swimming = nav.waterAt(client.state.position);
+  static Position lastGatherPos{};
+  static uint64_t lastGatherPosAt = 0;
+  obs.falling = lastGatherPosAt && now > lastGatherPosAt &&
+                now - lastGatherPosAt <= 400 &&
+                lastGatherPos.z - client.state.position.z >= 1.2f;
+  lastGatherPos = client.state.position;
+  lastGatherPosAt = now;
   GatherSkills skills;
   skills.readable = client.state.skillsReadable;
   skills.herbalism = client.state.herbalism;
@@ -1364,19 +1395,45 @@ void gatherTick(WowClient &client, uint64_t now) {
                            std::to_string(int(gather.progress())));
       }
       if (!motion.active()) {
-        auto slice = gather.patrolSlice(client.state.position);
+        loadLoopTiles(nav, routedPatrol.complete ? routedPatrol.routed : patrol,
+                      400.f);
+        auto slice = buildPatrolRoute(nav, gather.loop(), client.state.position,
+                                      gather.progress());
+        slice = prunePathZigzags(slice);
         if (slice.size() >= 2) {
           gatherGoal = slice.back();
           beginPoints(slice);
+          const float lateral =
+              patrolLoopLateral(gather.loop(), client.state.position,
+                                gather.progress());
           moveDiag.event(now, "patrol-slice",
-                         "following routed loop, " +
+                         std::string(lateral > kPatrolOnLoopYards
+                                         ? "joining routed loop from player, "
+                                         : "following routed loop, ") +
                              std::to_string(slice.size()) + " points s=" +
-                             std::to_string(int(gather.progress())));
+                             std::to_string(int(gather.progress())) +
+                             " lateral=" + std::to_string(lateral));
         }
       } else if (motion.distanceToRoute(client.state.position) > 4.2f) {
-        Position back = nearestForwardLoopPoint(
-            gather.loop(), client.state.position, gather.progress());
-        applyLiveRoute(client, back, now, false);
+        auto rebuilt = buildPatrolRoute(nav, gather.loop(), client.state.position,
+                                        gather.progress());
+        rebuilt = prunePathZigzags(rebuilt);
+        if (rebuilt.size() >= 2) {
+          gatherGoal = rebuilt.back();
+          route.points = rebuilt;
+          route.complete = true;
+          motion.replace(rebuilt, client.state, now);
+          motion.setOutdoor(true);
+          motion.setKeyboardTurns(postSteer());
+          gatherHasGoal = true;
+          moveDiag.event(now, "patrol-slice",
+                         "rebuilt patrol from current position, " +
+                             std::to_string(rebuilt.size()) + " points");
+        } else {
+          Position back = nearestForwardLoopPoint(
+              gather.loop(), client.state.position, gather.progress());
+          applyLiveRoute(client, back, now, false);
+        }
       }
       if (gatherHasGoal)
         maybeReplanForMobs(client, gatherGoal, now);
@@ -1407,6 +1464,8 @@ void gatherTick(WowClient &client, uint64_t now) {
           loadLoopTiles(nav, routedPatrol.routed, 400.f);
           nav.prepareCorridor(client.state.position, cmd.goal);
           route = nav.route(client.state.position, cmd.goal);
+          if (route.points.size() >= 2)
+            route.points = prunePathZigzags(route.points);
           moveDiag.route(now, nodeLeg ? "node-detour" : "rejoin", route);
           gatherGoal = cmd.goal;
           if (nodeLeg && routeUsable(route) &&
@@ -1556,12 +1615,19 @@ void gatherTick(WowClient &client, uint64_t now) {
     pulseMount();
   if (cmd.attack && cmd.attackGuid)
     startAttack(cmd.attackGuid, now);
+  if (gather.completedHarvests() > lastCompletedHarvests) {
+    lastCompletedHarvests = gather.completedHarvests();
+    moveDiag.event(now, "harvest-done",
+                   "completed node harvests=" +
+                       std::to_string(lastCompletedHarvests));
+  }
   if ((cmd.interact && obs.harvestStopped) || dllHarvestRetry || harvestWatch) {
+    const int triesBefore = dllHarvestTries;
     harvestInteract(client, cmd, now);
-    if (cmd.interact || dllHarvestRetry)
-      moveDiag.event(now, "harvest",
-                     std::string("attempt ") +
-                         std::to_string(cmd.interactAttempt) + " " +
+    if (dllHarvestTries > triesBefore)
+      moveDiag.event(now, "harvest-attempt",
+                     std::string("dll harvest call ") +
+                         std::to_string(dllHarvestTries) + " " +
                          narrow(gatherClickDiag));
   }
   recordMovementTick(now, client.state, gatherPhaseName(cmd.phase),

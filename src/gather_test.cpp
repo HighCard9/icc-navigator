@@ -2,8 +2,10 @@
 #include "gather.h"
 #include "harvest_stop.h"
 #include "gather_nodes.h"
+#include "movement_diag.h"
 #include "nearby_objects.h"
 #include "patrol_loop.h"
+#include "routed_patrol.h"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -1007,7 +1009,7 @@ int main() {
   obs.player = player;
   auto harvestAgain = nodeFight.step(obs, 160, route, pick);
   assert(harvestAgain.phase == GatherPhase::Harvest);
-  assert(harvestAgain.interact);
+  assert(resumeHarvest.interact || harvestAgain.interact);
   assert(!harvestAgain.attack);
 
   NearbySnapshot pickScan;
@@ -1109,11 +1111,281 @@ int main() {
   assert(holdScan.targetGuid() == 93);
   assert(held.phase == GatherPhase::GoToNode);
 
+  // Vein harvested, re-tap clears sawCast, then the node despawns: leave
+  // Harvest and remount instead of clicking forever.
+  GatherController veinGone;
+  veinGone.setLoop(loop);
+  veinGone.setProfession(GatherProfession::Mining);
+  veinGone.setMountEnabled(true);
+  NearbySnapshot veinGoneScan;
+  veinGoneScan.valid = true;
+  veinGoneScan.objects = {herb(101, 1731, at(8, 0))};
+  player.position = at(4.2f, 0);
+  player.facing = 0;
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.health = 100;
+  player.gatherValid = true;
+  player.lootReadable = true;
+  obs = {player, veinGoneScan};
+  obs.harvestStopped = true;
+  veinGone.start(0, player.position);
+  veinGone.step(obs, 10, route, pick);
+  if (veinGone.phase() != GatherPhase::Harvest) {
+    player.position = at(4.2f, 0);
+    obs.player = player;
+    veinGone.step(obs, 20, route, pick);
+  }
+  assert(veinGone.phase() == GatherPhase::Harvest);
+  player.facing = std::atan2(0.f - player.position.y, 8.f - player.position.x);
+  obs.player = player;
+  auto veinClick = veinGone.step(obs, 40, route, pick);
+  if (!veinClick.interact)
+    veinClick = veinGone.step(obs, 50, route, pick);
+  assert(veinGone.harvestAttempted() || veinClick.interact);
+  player.castingSpellId = 2575;
+  obs.player = player;
+  veinGone.step(obs, 80, route, pick);
+  player.castingSpellId = 0;
+  player.lootOpen = true;
+  obs.player = player;
+  veinGone.step(obs, 120, route, pick);
+  player.lootOpen = false;
+  obs.player = player;
+  auto veinRetap = veinGone.step(obs, 160, route, pick);
+  assert(veinGone.phase() == GatherPhase::Harvest);
+  assert(veinRetap.interact);
+  assert(!veinGone.sawCast());
+  veinGoneScan.objects.clear();
+  obs.scan = veinGoneScan;
+  auto veinDespawn = veinGone.step(obs, 200, route, pick);
+  assert(veinGone.phase() == GatherPhase::Remount ||
+         veinGone.phase() == GatherPhase::Rejoin);
+  assert(veinDespawn.phase != GatherPhase::Harvest);
+  assert(veinGone.completedHarvests() >= 1);
+
+  // Node despawns after an interact even when no cast was seen.
+  GatherController noCastGone;
+  noCastGone.setLoop(loop);
+  noCastGone.setProfession(GatherProfession::Herbalism);
+  noCastGone.setMountEnabled(true);
+  NearbySnapshot noCastScan;
+  noCastScan.valid = true;
+  noCastScan.objects = {herb(102, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.facing = std::atan2(0.f - player.position.y, 4.f - player.position.x);
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.mounted = false;
+  obs = {player, noCastScan};
+  obs.harvestStopped = true;
+  noCastGone.start(0, player.position);
+  noCastGone.step(obs, 10, route, pick);
+  assert(noCastGone.phase() == GatherPhase::Harvest);
+  auto firstClick = noCastGone.step(obs, 40, route, pick);
+  if (!firstClick.interact)
+    firstClick = noCastGone.step(obs, 50, route, pick);
+  assert(noCastGone.harvestAttempted() || firstClick.interact);
+  noCastScan.objects.clear();
+  obs.scan = noCastScan;
+  auto goneAfterClick = noCastGone.step(obs, 80, route, pick);
+  assert(goneAfterClick.phase == GatherPhase::Remount ||
+         goneAfterClick.phase == GatherPhase::Rejoin);
+  assert(noCastGone.phase() != GatherPhase::Harvest);
+
+  // Facing must not re-arm interact every tick while waiting for a cast.
+  GatherController clickOnce;
+  clickOnce.setLoop(loop);
+  clickOnce.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot clickScan;
+  clickScan.valid = true;
+  clickScan.objects = {herb(103, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.facing = std::atan2(0.f - player.position.y, 4.f - player.position.x);
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, clickScan};
+  obs.harvestStopped = true;
+  clickOnce.start(0, player.position);
+  auto arriveClick = clickOnce.step(obs, 10, route, pick);
+  assert(clickOnce.phase() == GatherPhase::Harvest);
+  int interactTicks = arriveClick.interact ? 1 : 0;
+  bool prevInteract = arriveClick.interact;
+  for (uint64_t when = 40; when <= 400; when += 40) {
+    auto waitCast = clickOnce.step(obs, when, route, pick);
+    if (waitCast.interact) {
+      ++interactTicks;
+      assert(!prevInteract);
+    }
+    prevInteract = waitCast.interact;
+    assert(clickOnce.phase() == GatherPhase::Harvest);
+  }
+  assert(interactTicks == 1);
+  assert(clickOnce.harvestAttempted());
+
+  // Far-away patrol join starts at the player, so the motion route is not
+  // a 760 yd lateral snap onto the loop.
+  PatrolLoop farLoop;
+  farLoop.setPoints({at(-9546, 254), at(-9500, 254), at(-9500, 300),
+                     at(-9546, 300)});
+  Position farPlayer = at(-8865.2f, 591.9f);
+  auto rawSlice = sliceLoopForward(farLoop, farPlayer, 0.f);
+  assert(!rawSlice.empty());
+  assert(std::hypot(rawSlice.front().x - farPlayer.x,
+                    rawSlice.front().y - farPlayer.y) > 100.f);
+  auto joined = joinPatrolFromPlayer(farLoop, farPlayer, 0.f);
+  assert(joined.size() >= 2);
+  assert(std::hypot(joined.front().x - farPlayer.x,
+                    joined.front().y - farPlayer.y) < 0.2f);
+  assert(patrolLoopLateral(farLoop, farPlayer, 0.f) > 100.f);
+
+  auto zig = prunePathZigzags({at(0, 0), at(0.2f, 0), at(1.2f, 0.1f),
+                               at(1.3f, 1.4f), at(1.1f, 0.2f), at(4, 0)});
+  assert(zig.size() < 6);
+  assert(zig.size() >= 2);
+
+  MovementDiag diag;
+  diag.reset("gather");
+  diag.event(1, "harvest-attempt", "dll harvest call 1");
+  diag.event(2, "harvest-attempt", "dll harvest call 2");
+  diag.event(3, "harvest-done", "completed node");
+  diag.event(4, "jump", "stall jump");
+  assert(diag.harvests() == 1);
+  assert(diag.harvestAttempts() == 2);
+  assert(diag.unsticks() == 1);
+  assert(diag.jumps() == 1);
+
+  // Unmounted travel remounts on Patrol / Rejoin / far GoToNode.
+  GatherController travelMount;
+  travelMount.setLoop(loop);
+  travelMount.setProfession(GatherProfession::Herbalism);
+  travelMount.setMountEnabled(true);
+  player.position = at(0, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.gatherValid = true;
+  obs = {player, {}};
+  obs.scan.valid = true;
+  obs.harvestStopped = true;
+  travelMount.start(0, player.position);
+  auto patrolRemount = travelMount.step(obs, 10, route, pick);
+  assert(travelMount.phase() == GatherPhase::Remount);
+  assert(!patrolRemount.moving);
+  player.mounted = true;
+  obs.player = player;
+  auto afterTravelMount = travelMount.step(obs, 40, route, pick);
+  assert(afterTravelMount.phase == GatherPhase::Patrol ||
+         afterTravelMount.phase == GatherPhase::Rejoin);
+
+  GatherController rejoinMount;
+  rejoinMount.setLoop(loop);
+  rejoinMount.setMountEnabled(true);
+  player.position = at(20, -10);
+  player.mounted = false;
+  player.inCombat = false;
+  obs = {player, {}};
+  obs.scan.valid = true;
+  obs.harvestStopped = true;
+  rejoinMount.start(0, player.position);
+  rejoinMount.abandonAndAdvance(10, "Test rejoin remount.");
+  auto rejoinRemount = rejoinMount.step(obs, 20, route, pick);
+  assert(rejoinMount.phase() == GatherPhase::Remount);
+  assert(!rejoinRemount.moving);
+
+  GatherController farNodeMount;
+  farNodeMount.setLoop(loop);
+  farNodeMount.setProfession(GatherProfession::Herbalism);
+  farNodeMount.setMountEnabled(true);
+  NearbySnapshot farMountScan;
+  farMountScan.valid = true;
+  farMountScan.objects = {herb(104, 1617, at(30, 0))};
+  player.position = at(0, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  obs = {player, farMountScan};
+  obs.harvestStopped = true;
+  farNodeMount.start(0, player.position);
+  auto farRemount = farNodeMount.step(obs, 10, route, pick);
+  assert(farNodeMount.phase() == GatherPhase::Remount);
+  assert(!farRemount.interact);
+
+  // Do not remount in combat, while harvesting, already mounted, or close
+  // to the node.
+  GatherController noTravelMount;
+  noTravelMount.setLoop(loop);
+  noTravelMount.setProfession(GatherProfession::Herbalism);
+  noTravelMount.setMountEnabled(true);
+  player.position = at(0, 0);
+  player.mounted = false;
+  player.inCombat = true;
+  obs = {player, {}};
+  obs.scan.valid = true;
+  noTravelMount.start(0, player.position);
+  auto combatPatrol = noTravelMount.step(obs, 10, route, pick);
+  assert(combatPatrol.phase == GatherPhase::Patrol);
+  player.inCombat = false;
+  player.mounted = true;
+  obs.player = player;
+  auto mountedPatrol = noTravelMount.step(obs, 20, route, pick);
+  assert(mountedPatrol.phase == GatherPhase::Patrol);
+
+  GatherController closeNodeMount;
+  closeNodeMount.setLoop(loop);
+  closeNodeMount.setProfession(GatherProfession::Herbalism);
+  closeNodeMount.setMountEnabled(true);
+  NearbySnapshot closeMountScan;
+  closeMountScan.valid = true;
+  closeMountScan.objects = {herb(105, 1617, at(4, 0))};
+  player.position = at(3, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  obs = {player, closeMountScan};
+  obs.harvestStopped = true;
+  closeNodeMount.start(0, player.position);
+  closeNodeMount.step(obs, 10, route, pick);
+  assert(closeNodeMount.phase() == GatherPhase::Harvest ||
+         closeNodeMount.phase() == GatherPhase::GoToNode);
+  player.facing = std::atan2(0.f - player.position.y, 4.f - player.position.x);
+  player.castingSpellId = 2366;
+  obs.player = player;
+  auto harvestingMount = closeNodeMount.step(obs, 40, route, pick);
+  assert(harvestingMount.phase == GatherPhase::Harvest);
+  assert(!harvestingMount.mount);
+
+  // Failed travel mounts back off instead of immediately retrying.
+  GatherController mountBackoff;
+  mountBackoff.setLoop(loop);
+  mountBackoff.setMountEnabled(true);
+  player.position = at(0, 0);
+  player.mounted = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  obs = {player, {}};
+  obs.scan.valid = true;
+  obs.harvestStopped = true;
+  mountBackoff.start(0, player.position);
+  mountBackoff.step(obs, 10, route, pick);
+  assert(mountBackoff.phase() == GatherPhase::Remount);
+  auto mountTimeoutTravel = mountBackoff.step(obs, 6100, route, pick);
+  assert(mountTimeoutTravel.phase == GatherPhase::Patrol ||
+         mountTimeoutTravel.phase == GatherPhase::Rejoin);
+  auto duringBackoff = mountBackoff.step(obs, 6200, route, pick);
+  assert(duringBackoff.phase != GatherPhase::Remount);
+  auto afterBackoff = mountBackoff.step(obs, 14200, route, pick);
+  assert(afterBackoff.phase == GatherPhase::Remount);
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
                "close-range harvest, skip expiry, stuck recovery, forward "
                "loop re-anchor, mount/dismount/remount lifecycle, "
                "node combat startattack/reharvest, detour rejection, "
-               "approach arrival, scan-hold, and stationary stop-gate\n";
+               "approach arrival, scan-hold, stationary stop-gate, "
+               "harvest despawn completion, far patrol join, and travel "
+               "remount backoff\n";
 }

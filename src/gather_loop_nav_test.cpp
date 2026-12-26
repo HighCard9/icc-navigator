@@ -315,6 +315,57 @@ int main() {
             << " jumps=" << jumps << " end=" << s.position.x << ","
             << s.position.y << "\n";
 
+  PatrolLoop farLoop;
+  farLoop.setPoints({{-9546.f, 254.f, 0.f},
+                     {-9500.f, 254.f, 0.f},
+                     {-9500.f, 300.f, 0.f},
+                     {-9546.f, 300.f, 0.f}});
+  Position farPlayer{-8865.2f, 591.9f, 0.f};
+  auto rawFar = sliceLoopForward(farLoop, farPlayer, 0.f);
+  expect(!rawFar.empty() &&
+             std::hypot(rawFar.front().x - farPlayer.x,
+                        rawFar.front().y - farPlayer.y) > 100.f,
+         "raw loop slice starts on the far-away loop");
+  auto joinedFar = joinPatrolFromPlayer(farLoop, farPlayer, 0.f);
+  expect(joinedFar.size() >= 2, "joined patrol route has an approach");
+  expect(std::hypot(joinedFar.front().x - farPlayer.x,
+                    joinedFar.front().y - farPlayer.y) < 0.2f,
+         "joined patrol route starts at the player");
+  auto farChar = character(farPlayer);
+  farChar.facing = std::atan2(joinedFar[1].y - farPlayer.y,
+                              joinedFar[1].x - farPlayer.x);
+  MotionController farMotion;
+  farMotion.setOutdoor(true);
+  farMotion.setKeyboardTurns(true);
+  farMotion.begin(joinedFar, farChar, 0);
+  int leftRoute = 0;
+  uint64_t farNow = 0;
+  for (int i = 0; i < 40; ++i) {
+    farNow += 50;
+    auto step = farMotion.step(farChar, farNow, nullptr);
+    if (step.replan &&
+        step.replanReason.find("left the planned ground route") !=
+            std::string::npos)
+      ++leftRoute;
+    if (!step.aimSet)
+      expect(false, "patrol tick keeps a valid aim");
+    farChar.position.x += 0.35f * std::cos(farChar.facing);
+    farChar.position.y += 0.35f * std::sin(farChar.facing);
+  }
+  expect(true, "patrol ticks keep a valid aim");
+  expect(leftRoute == 0,
+         "far join does not fire false left-route replans (got " +
+             std::to_string(leftRoute) + ")");
+
+  auto pruned = prunePathZigzags({{0.f, 0.f, 0.f},
+                                  {0.2f, 0.f, 0.f},
+                                  {1.2f, 0.1f, 0.f},
+                                  {1.3f, 1.4f, 0.f},
+                                  {1.1f, 0.2f, 0.f},
+                                  {4.f, 0.f, 0.f}});
+  expect(pruned.size() >= 2 && pruned.size() < 6,
+         "node approach zigzags and near-duplicates are pruned");
+
   fs::remove_all(root);
   if (gFails) {
     std::cerr << gFails << " gather-loop checks failed\n";
