@@ -166,10 +166,14 @@ The new background mode loads `ICCInput32.dll` into the selected client's window
 
 The adapter holds a reference to its DLL until WoW exits, so callbacks cannot point into unloaded code. After normal stop, it restores its pointer substitutions and becomes dormant. Restart WoW before replacing the DLL with a newer build. It does not attempt to bypass blocked DLL loading or alter security checks.
 
+## Mob back overlay
+
+`MobBackOverlay.exe` and `MobBackVisuals32.dll` are a separate visuals-only tool. Attach to a running 12340 client to draw a red rear-arc cutout behind nearby hostile or neutral mobs. The overlay can show every nearby mob or only the current target, with range and arc controls. It does not move, harvest, or send input. See [mob back overlay](docs/mob-back-overlay.md).
+
 ## Build
 
 Install Zig **0.13.0**, put `zig.exe` on PATH, and run `build-windows.cmd` from the repository root. The script needs no extra flags or manual compile steps.
-The required outputs are `ICCNavigator.exe` (64-bit), `ICCInputHost32.exe` (32-bit), `ICCInput32.dll` (32-bit), and `ExtractWowMaps.exe` (64-bit). Keep them together with `data/`. No Python, .NET, or WRobot runtime is required. Extract world-map artwork with `ExtractWowMaps.exe` and a 3.3.5a `Data` directory; see `data/worldmaps/README.md`.
+The required outputs are `ICCNavigator.exe` (64-bit), `ICCInputHost32.exe` (32-bit), `ICCInput32.dll` (32-bit), and `ExtractWowMaps.exe` (64-bit). Keep them together with `data/`. The same script also builds the standalone `MobBackOverlay.exe` and `MobBackVisuals32.dll` (both 32-bit). No Python, .NET, or WRobot runtime is required. Extract world-map artwork with `ExtractWowMaps.exe` and a 3.3.5a `Data` directory; see `data/worldmaps/README.md`.
 
 Copy `data/mmaps/` from the complete package when building a fresh checkout. Map binaries are excluded from Git; provenance is in `data/`.
 

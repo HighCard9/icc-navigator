@@ -1,3 +1,17 @@
+Mob Back Overlay -- standalone rear-arc visuals
+
+CHANGES
+Standalone MobBackOverlay.exe attaches to a running 12340 client and loads
+MobBackVisuals32.dll. The DLL draws a red annular rear-arc cutout behind nearby
+hostile or neutral mobs. Overlay on/off, nearby vs current target, range, and
+arc are controlled from the small Win32 window. No movement, harvest, or input.
+
+VERIFICATION
+Linux `bash check-linux.sh` passed, including rear-arc facing, wrapped
+endpoints, hostile/neutral filtering, target-only selection, and near-camera
+clipping. MobBackOverlay.exe and MobBackVisuals32.dll cross-compiled with Zig
+0.13.0. No live Windows/WoW overlay test is available here.
+
 ICC Navigator 0.12.1 -- camera-projected harvest right-click
 
 CHANGES

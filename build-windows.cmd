@@ -20,5 +20,9 @@ for %%f in (vendor\miniz\miniz.c vendor\miniz\miniz_tinfl.c vendor\miniz\miniz_t
 )
 zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -DNDEBUG -I vendor/miniz -I vendor/bzip2 -I vendor/blast -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME tools/extract_wow_maps.cpp src/world_map_image.cpp src/world_map_extract.cpp src/mpq_reader.cpp miniz.o miniz_tinfl.o miniz_tdef.o blast.o bzlib.o compress.o decompress.o blocksort.o huffman.o crctable.o randtable.o -o ExtractWowMaps.exe
 if errorlevel 1 exit /b %errorlevel%
+zig c++ -target x86-windows-gnu -std=c++17 -O2 -DNDEBUG -shared src/mob_back_dll.cpp -o MobBackVisuals32.dll -luser32 -ld3d9
+if errorlevel 1 exit /b %errorlevel%
+zig c++ -target x86-windows-gnu -std=c++17 -O2 -DNDEBUG src/mob_back_overlay.cpp -o MobBackOverlay.exe -municode -Wl,--subsystem,windows -luser32 -lgdi32 -lcomctl32 -lversion
+if errorlevel 1 exit /b %errorlevel%
 del miniz.o miniz_tinfl.o miniz_tdef.o blast.o bzlib.o compress.o decompress.o blocksort.o huffman.o crctable.o randtable.o >nul 2>nul
 exit /b %errorlevel%
