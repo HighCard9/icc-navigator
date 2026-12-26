@@ -16,6 +16,7 @@
 #include "windows_overlay.h"
 #include "gather.h"
 #include "harvest_bridge.h"
+#include "harvest_attach.h"
 #include "harvest_stop.h"
 #include "gather_nodes.h"
 #include "world_to_screen.h"
@@ -124,7 +125,10 @@ int gatherClickAttempt = 0;
 std::wstring gatherClickDiag = L"gather_click idle";
 std::wstring harvestAttachDiag = L"dll harvest idle";
 bool harvestViaDll = false, harvestBridgeStarted = false;
+uint64_t harvestAttachAt = 0;
+int harvestAttachFails = 0;
 std::string narrow(const std::wstring &s);
+std::wstring widen(const std::string &s);
 const char *lastTurnMethod = "mouse";
 float lastFacingDelta = 0;
 uint64_t dllHarvestAt = 0, dllHarvestGuid = 0;
@@ -204,81 +208,41 @@ void pulseMount() {
   else
     keyboard.pulseMount();
 }
-bool pulseRightClick(int clientX, int clientY) {
-  if (postSteer())
-    return wasdInput.pulseRightClick(clientX, clientY);
-  if (backgroundMouse)
-    return backgroundInput.pulseRightClick(clientX, clientY);
-  return keyboard.pulseRightClick(clientX, clientY);
-}
-HWND gatherGameWindow(DWORD pid) {
-  if (postSteer()) {
-    if (HWND h = wasdInput.window())
-      return h;
-  } else if (backgroundMouse) {
-    if (HWND h = backgroundInput.window())
-      return h;
-  } else if (HWND h = keyboard.window()) {
-    return h;
-  }
-  struct Search {
-    DWORD pid;
-    HWND known = nullptr, fallback = nullptr;
-    int knownCount = 0, fallbackCount = 0;
-  } s{pid};
-  EnumWindows(
-      [](HWND h, LPARAM p) -> BOOL {
-        auto &s = *reinterpret_cast<Search *>(p);
-        DWORD ownerPid = 0;
-        GetWindowThreadProcessId(h, &ownerPid);
-        if (ownerPid != s.pid)
-          return TRUE;
-        wchar_t name[128]{};
-        GetClassNameW(h, name, 128);
-        RECT r{};
-        const bool rect = GetClientRect(h, &r);
-        const bool owned = GetWindow(h, GW_OWNER) != nullptr;
-        if (!owned && wcsncmp(name, L"GxWindowClass", 13) == 0) {
-          s.known = h;
-          ++s.knownCount;
-        }
-        if (!owned && IsWindowVisible(h) && rect && r.right >= 100 &&
-            r.bottom >= 100) {
-          s.fallback = h;
-          ++s.fallbackCount;
-        }
-        return TRUE;
-      },
-      reinterpret_cast<LPARAM>(&s));
-  if (s.knownCount == 1)
-    return s.known;
-  if (s.knownCount == 0 && s.fallbackCount == 1)
-    return s.fallback;
-  return nullptr;
-}
-void recordGatherClick(uint64_t now, const CameraState &camera, bool projected,
-                       float sx, float sy, int attempt, const wchar_t *action) {
-  gatherCameraValid = camera.valid;
-  gatherCameraFov = camera.fov;
-  gatherCameraPos = {camera.pos[0], camera.pos[1], camera.pos[2]};
-  gatherClickProjected = projected;
-  gatherClickX = sx;
-  gatherClickY = sy;
-  gatherClickAttempt = attempt;
-  wchar_t line[320]{};
-  swprintf(line, 320,
-           L"gather_click cam_valid=%d cam=(%.2f,%.2f,%.2f) fov=%.4f "
-           L"sx=%.1f sy=%.1f attempt=%d projected=%d %s",
-           camera.valid ? 1 : 0, camera.pos[0], camera.pos[1], camera.pos[2],
-           camera.fov, sx, sy, attempt, projected ? 1 : 0, action);
-  gatherClickDiag = line;
-  if (!lastGatherClickLog || now - lastGatherClickLog >= 400) {
-    log(gatherClickDiag);
-    lastGatherClickLog = now;
-  }
-}
 void noteHarvestWindow(uint64_t now) { moveDiag.beginHarvestWindow(now); }
+bool ensureHarvestBridge(WowClient &client, uint64_t now) {
+  harvestViaDll = true;
+  if (backgroundInput.attachedTo(client.pid)) {
+    harvestBridgeStarted = true;
+    backgroundInput.heartbeat();
+    return true;
+  }
+  harvestBridgeStarted = false;
+  const int fault = backgroundInput.fault();
+  if (!harvestAttachDue(true, false, now, harvestAttachAt, harvestAttachFails))
+    return false;
+  harvestAttachAt = now;
+  std::wstring error;
+  if (backgroundInput.ensureHarvest(client, error)) {
+    harvestAttachFails = 0;
+    harvestBridgeStarted = true;
+    harvestAttachDiag =
+        L"dll harvest attached. " + backgroundInput.attachReport();
+    log(harvestAttachDiag);
+    moveDiag.event(now, "harvest", narrow(harvestAttachDiag));
+    return true;
+  }
+  ++harvestAttachFails;
+  harvestAttachDiag = L"dll harvest attach failed: " + error + L" " +
+                      backgroundInput.attachReport() + L" fault=" +
+                      widen(harvestAttachFaultName(fault)) + L" retry_ms=" +
+                      std::to_wstring(harvestAttachRetryMs(harvestAttachFails));
+  log(harvestAttachDiag);
+  moveDiag.event(now, "harvest", narrow(harvestAttachDiag));
+  navigatorLog().write("harvest", narrow(harvestAttachDiag));
+  return false;
+}
 void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) {
+  (void)cmd;
   const bool casting = client.state.gatherValid &&
                        (client.state.castingSpellId ||
                         client.state.channelSpellId);
@@ -287,7 +251,9 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     return;
   }
   const uint64_t guid = gather.targetGuid();
-  const bool bridgeReady = harvestViaDll && backgroundInput.attached();
+  harvestViaDll = true;
+  ensureHarvestBridge(client, now);
+  const bool bridgeReady = backgroundInput.attached();
   if (bridgeReady)
     backgroundInput.heartbeat();
   bool confirmed = false;
@@ -302,13 +268,13 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
   const bool cancelled = bridgeReady && dllHarvestGuid == guid &&
                          dllHarvestResult == HarvestOk && !dllHarvestCastSeen &&
                          dllHarvestAt && now - dllHarvestAt >= 600;
-  if (cancelled && dllHarvestTries < 2 && harvestStop.ready()) {
+  if (cancelled && harvestStop.ready()) {
     dllHarvestRetry = true;
     dllHarvestCancelRetry = true;
   }
   const bool firstDll = bridgeReady && (!dllHarvestAt || dllHarvestGuid != guid);
-  const bool retryDll = bridgeReady && dllHarvestRetry && dllHarvestGuid == guid &&
-                        dllHarvestTries < 2;
+  const bool retryDll =
+      bridgeReady && dllHarvestRetry && dllHarvestGuid == guid;
   if (firstDll || retryDll) {
     const bool cancelRetry = dllHarvestCancelRetry;
     dllHarvestRetry = false;
@@ -328,7 +294,7 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     dllHarvestCastSeen = false;
     ++dllHarvestTries;
     const bool failed = dllHarvestResult != HarvestOk;
-    if (failed && dllHarvestTries == 1) {
+    if (failed) {
       dllHarvestRetry = true;
       moveDiag.event(now, "harvest",
                      std::string("method dll guid ") + std::to_string(guid) +
@@ -344,75 +310,55 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
                        " " + harvestStopDiag +
                        (cancelRetry ? " retry after cancelled gather" : "") +
                        " " + narrow(backgroundInput.harvestDetail()) +
-                       (dllHarvestResult == HarvestOk
-                            ? " path dll"
-                            : " path right_click fallback"));
-    if (dllHarvestResult == HarvestOk)
-      return;
+                       " path dll");
+    return;
   }
   if (dllHarvestRetry)
     return;
   // A successful DLL call owns the harvest until the cast starts or the
-  // retry window expires. Do not right-click while that call is still live.
+  // retry window expires. Harvest never falls back to a camera right-click.
   if (bridgeReady && dllHarvestResult == HarvestOk && dllHarvestGuid == guid &&
-      dllHarvestAt && dllHarvestTries < 2 && !cancelled)
+      dllHarvestAt && !cancelled)
     return;
-  if (cancelled && dllHarvestTries >= 2 && now - dllHarvestAt < 600)
+  if (cancelled && dllHarvestAt && now - dllHarvestAt < 600)
     return;
-  const bool cancelFallback = cancelled && dllHarvestTries >= 2;
+  const bool cancelRetry = cancelled;
   auto choice = chooseHarvestMethod(
-      harvestViaDll, bridgeReady, dllHarvestResult, confirmed,
-      timedOut || cancelFallback || !bridgeReady ||
+      true, bridgeReady, dllHarvestResult, confirmed,
+      timedOut || cancelRetry || !bridgeReady ||
           dllHarvestResult != HarvestOk);
-  if (choice.usedDll && !choice.usedRightClick)
+  if (choice.usedDll && !choice.retryDll)
     return;
-  if (cancelFallback)
+  if (cancelRetry)
     choice.result = "dll gather cancelled; no cast within 600 ms";
-  if (choice.usedRightClick) {
-    static uint64_t lastFallbackLog = 0;
-    if (!lastFallbackLog || now - lastFallbackLog >= 500)
-      navigatorLog().write("harvest", std::string("fallback ") + choice.result);
-    lastFallbackLog = now;
-  }
-  CameraState camera = client.readCamera();
-  HWND hwnd = gatherGameWindow(client.pid);
-  int width = 0, height = 0;
-  RECT area{};
-  const bool haveArea =
-      hwnd && GetClientRect(hwnd, &area) && area.right >= 10 &&
-      area.bottom >= 10;
-  if (haveArea) {
-    width = area.right;
-    height = area.bottom;
-  }
-  float sx = 0, sy = 0;
-  const bool projected =
-      camera.valid && haveArea &&
-      worldToScreen(camera, cmd.face, width, height, sx, sy);
-  if (projected) {
-    applyHarvestSpiral(cmd.interactAttempt, width, height, sx, sy);
-    noteHarvestWindow(now);
-    const bool clicked =
-        pulseRightClick(int(std::lround(sx)), int(std::lround(sy)));
-    recordGatherClick(now, camera, true, sx, sy, cmd.interactAttempt,
-                      clicked ? L"right_click" : L"right_click_failed");
-    moveDiag.event(now, "harvest",
-                   std::string("method right_click guid ") +
-                       std::to_string(guid) + " path right_click reason " +
-                       choice.result + " " + harvestStopDiag);
+  static uint64_t lastRetryLog = 0;
+  if (!lastRetryLog || now - lastRetryLog >= 500)
+    navigatorLog().write("harvest",
+                         std::string("dll retry ") + choice.result);
+  lastRetryLog = now;
+  dllHarvestRetry = bridgeReady;
+  gatherClickDiag = L"dll harvest " + widen(choice.result);
+  moveDiag.event(now, "harvest",
+                 std::string("method dll guid ") + std::to_string(guid) +
+                     " path dll reason " + choice.result + " " +
+                     harvestStopDiag);
+}
+void startAttack(uint64_t guid, uint64_t now) {
+  if (!guid)
+    return;
+  if (!backgroundInput.attached()) {
+    moveDiag.event(now, "combat", "startattack skipped; dll bridge unavailable");
     return;
   }
-  recordGatherClick(now, camera, false, sx, sy, cmd.interactAttempt,
-                    camera.valid ? L"projection_failed"
-                                 : L"camera_failed_interact_fallback");
-  moveDiag.event(now, "harvest",
-                 std::string("method right_click guid ") + std::to_string(guid) +
-                     " path right_click reason " + choice.result +
-                     (camera.valid ? " projection failed"
-                                   : " camera failed") +
-                     " " + harvestStopDiag);
-  if (!camera.valid)
-    pulseInteract();
+  backgroundInput.heartbeat();
+  int result = HarvestIdle;
+  backgroundInput.attackGuid(guid, result);
+  navigatorLog().write("combat",
+                       std::string("startattack guid ") + std::to_string(guid) +
+                           " result " + harvestDllResultName(result));
+  moveDiag.event(now, "combat",
+                 std::string("startattack guid ") + std::to_string(guid) +
+                     " result " + harvestDllResultName(result));
 }
 void pulseJump() {
   if (postSteer())
@@ -421,9 +367,14 @@ void pulseJump() {
     keyboard.pulseJump();
 }
 int currentFault() { return wasdInput.fault(); }
+void refreshHarvestHeartbeat() {
+  if (gatherMode)
+    backgroundInput.heartbeat();
+}
 void refreshWasdHeartbeat() {
   if (backgroundWasd)
     wasdInput.heartbeat();
+  refreshHarvestHeartbeat();
 }
 Position start = mapProfiles[0].sampleStart, goal = mapProfiles[0].sampleEnd;
 fs::path appDir;
@@ -696,6 +647,8 @@ void stopMovement(const std::wstring &reason) {
   if (backgroundMouse || harvestBridgeStarted)
     log(backgroundInput.diagnostics());
   harvestBridgeStarted = false;
+  harvestAttachAt = 0;
+  harvestAttachFails = 0;
   dllHarvestAt = dllHarvestGuid = 0;
   dllHarvestTries = 0;
   dllHarvestRetry = false;
@@ -1272,17 +1225,22 @@ void startGather() {
   dpsMode = false;
   movementPid = client.pid;
   movementGuid = client.state.guid;
+  harvestViaDll = true;
+  harvestAttachAt = 0;
+  harvestAttachFails = 0;
+  ensureHarvestBridge(client, GetTickCount64());
   countdownUntil = GetTickCount64() + 5000;
   armed = true;
   gatherHasGoal = false;
   movementControls();
-  movementStatus = L"Gathering starts in 5 seconds. Harvest right-clicks the "
-                   L"projected node; the interact key is a camera-fail "
-                   L"fallback. F8 stops.";
+  movementStatus = L"Gathering starts in 5 seconds. Harvest uses the DLL only. "
+                   L"Combat at a node dismounts, startattacks the attacker, "
+                   L"then harvests again. F8 stops.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
 }
 void gatherTick(WowClient &client, uint64_t now) {
+  ensureHarvestBridge(client, now);
   nearbyTick();
   auto scan = nearbyHistory.live(now, client.state);
   GatherObservation obs;
@@ -1297,6 +1255,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   gather.setSkills(skills);
   refreshMobThreats(now);
   auto routeFn = [&](Position a, Position b) {
+    refreshHarvestHeartbeat();
     loadLoopTiles(nav, routedPatrol.complete ? routedPatrol.routed : patrol,
                   400.f);
     nav.prepare(a, 900.f);
@@ -1324,8 +1283,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       return true;
     return nav.pick(guess.x, guess.y, guess.z, hit);
   };
-  if (gatherStationaryPhase(gather.phase()) &&
-      gather.phase() != GatherPhase::Combat) {
+  if (gatherStationaryPhase(gather.phase())) {
     obs.harvestStopped = harvestStop.update(client.state.position, now);
     harvestStopSampleAt = now;
     harvestStopDiag =
@@ -1450,7 +1408,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     gatherHasGoal = false;
     motion.stop();
   }
-  if (harvestBridgeStarted || (harvestViaDll && backgroundInput.attached()))
+  if (harvestBridgeStarted || backgroundInput.attached())
     backgroundInput.heartbeat();
   if (backgroundWasd)
     wasdInput.heartbeat();
@@ -1530,8 +1488,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   if (turnFallback == 2)
     forward = true;
-  const bool harvestHold = gatherStationaryPhase(cmd.phase) &&
-                           cmd.phase != GatherPhase::Combat;
+  const bool harvestHold = gatherStationaryPhase(cmd.phase);
   if (harvestHold) {
     forward = false;
     dx = 0;
@@ -1566,6 +1523,8 @@ void gatherTick(WowClient &client, uint64_t now) {
       dllHarvestGuid == gather.targetGuid();
   if (cmd.mount)
     pulseMount();
+  if (cmd.attack && cmd.attackGuid)
+    startAttack(cmd.attackGuid, now);
   if ((cmd.interact && obs.harvestStopped) || dllHarvestRetry || harvestWatch) {
     harvestInteract(client, cmd, now);
     if (cmd.interact || dllHarvestRetry)
@@ -1789,8 +1748,14 @@ void movementTick() {
     stopMovement(L"Stopped with F8.");
     return;
   }
-  if (armed && now < countdownUntil)
+  if (armed && now < countdownUntil) {
+    if (gatherMode) {
+      if (auto *client = movementClient())
+        ensureHarvestBridge(*client, now);
+      refreshHarvestHeartbeat();
+    }
     return;
+  }
   auto *client = movementClient();
   if (!client) {
     stopMovement(L"Movement client is unavailable.");
@@ -1803,6 +1768,8 @@ void movementTick() {
     }
   }
   client->poll();
+  if (gatherMode)
+    refreshHarvestHeartbeat();
   if (gatherMode) {
     if (client->state.valid && !client->state.health) {
       stopMovement(L"Stopped: character health is zero.");
@@ -1839,7 +1806,7 @@ void movementTick() {
       stopMovement(inputError);
       return;
     }
-    harvestBridgeStarted = false;
+    harvestBridgeStarted = backgroundInput.attachedTo(client->pid);
     dllHarvestAt = dllHarvestGuid = 0;
   dllHarvestTries = 0;
   dllHarvestRetry = false;
@@ -1848,18 +1815,12 @@ void movementTick() {
   harvestStop.reset();
   harvestStopSampleAt = 0;
     dllHarvestResult = HarvestIdle;
-    harvestAttachDiag = L"dll harvest off";
-    if (harvestViaDll && gatherMode) {
-      if (backgroundInput.beginHarvest(*client, inputError)) {
-        harvestBridgeStarted = true;
-        harvestAttachDiag = L"dll harvest attached. " + backgroundInput.attachReport();
-      } else {
-        harvestAttachDiag = L"dll harvest attach failed: " + inputError + L" " +
-                            backgroundInput.attachReport();
-      }
-      log(harvestAttachDiag);
-      moveDiag.event(GetTickCount64(), "harvest", narrow(harvestAttachDiag));
+    harvestViaDll = gatherMode;
+    if (gatherMode) {
+      ensureHarvestBridge(*client, GetTickCount64());
       SetWindowTextW(movementLabel, harvestAttachDiag.c_str());
+    } else {
+      harvestAttachDiag = L"dll harvest off";
     }
     now = GetTickCount64();
     mouseWarmupUntil = now + 250;
@@ -1923,6 +1884,7 @@ void movementTick() {
     }
   }
   if (now < mouseWarmupUntil) {
+    refreshHarvestHeartbeat();
     commandIdle();
     return;
   }
@@ -1959,8 +1921,10 @@ void movementTick() {
     if (dpsMode)
       dpsDriver.begin(client->state, now);
     else if (gatherMode) {
+      refreshHarvestHeartbeat();
       if (!routedPatrol.complete)
         routedPatrol = planRoutedPatrol(nav, patrol);
+      refreshHarvestHeartbeat();
       if (!routedPatrol.complete ||
           !gather.start(now, client->state.position)) {
         stopMovement(L"Closed routed patrol loop is missing.");
@@ -2938,6 +2902,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Harvest via DLL", HARVEST_DLL,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, HARVEST_DLL), BM_SETCHECK, BST_CHECKED, 0);
+    EnableWindow(GetDlgItem(h, HARVEST_DLL), FALSE);
     harvestViaDll = true;
     child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
     child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
@@ -3126,9 +3091,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     }
     case HARVEST_DLL:
-      harvestViaDll =
-          SendMessageW(GetDlgItem(h, HARVEST_DLL), BM_GETCHECK, 0, 0) ==
-          BST_CHECKED;
+      SendMessageW(GetDlgItem(h, HARVEST_DLL), BM_SETCHECK, BST_CHECKED, 0);
+      harvestViaDll = true;
       break;
     case SHOW_NPCS:
       showNpcs = SendMessageW(GetDlgItem(h, SHOW_NPCS), BM_GETCHECK, 0, 0) ==

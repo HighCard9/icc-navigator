@@ -22,7 +22,7 @@ struct NearbyObject {
   uint32_t displayId = 0, flags = 0, dynamicFlags = 0;
   uint8_t goState = 0, goType = 0;
   uint32_t level = 0, faction = 0, npcFlags = 0;
-  uint64_t summonedBy = 0;
+  uint64_t summonedBy = 0, targetGuid = 0;
   bool unitMetaValid = false;
   std::vector<uint32_t> auras;
   bool coldflame() const { return type == 3 && entry == 36672; }
@@ -156,7 +156,7 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
       if (ok) {
         uint32_t health = 0, level = 0, faction = 0, flags = 0, dyn = 0,
                  npc = 0;
-        uint64_t summoned = 0;
+        uint64_t summoned = 0, target = 0;
         if (get(uint64_t(fields) + 0x60, health) &&
             get(uint64_t(fields) + 0xd8, level) &&
             get(uint64_t(fields) + 0xdc, faction) &&
@@ -172,6 +172,10 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
           o.summonedBy = summoned;
           o.npcFlags = npc;
           o.unitMetaValid = true;
+          // UNIT_FIELD_TARGET is optional. A miss leaves targetGuid 0 so
+          // combat can still fall back to a nearby hostile in combat.
+          if (get(uint64_t(fields) + 0x48, target))
+            o.targetGuid = target;
         }
       }
       if (ok && o.entry == 36612) {
@@ -360,6 +364,8 @@ inline void writeNearbyJson(std::ostream &f, const NearbySnapshot &s) {
         << ",\"dynamic_flags\":" << o.dynamicFlags
         << ",\"go_state\":" << int(o.goState) << ",\"go_type\":" << int(o.goType)
         << ",\"transport_guid\":\"" << o.transportGuid << "\"";
+    if (o.type == 3 && o.unitMetaValid)
+      f << ",\"target_guid\":\"" << o.targetGuid << "\"";
     if (o.entry == 36612) {
       f << ",\"boss_state_valid\":" << (o.bossStateValid ? "true" : "false")
         << ",\"bone_storm\":" << (o.boneStorm ? "true" : "false")

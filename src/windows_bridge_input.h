@@ -2,6 +2,7 @@
 #include "windows_client.h"
 #include "bridge_protocol.h"
 #include "harvest_bridge.h"
+#include "harvest_attach.h"
 #include "windows_right_click.h"
 #include "postmessage_keys.h"
 
@@ -39,10 +40,16 @@ public:
     harvestOnlyPending_ = false;
     return ok;
   }
+  bool harvestOnly() const {
+    return shared_ && bridgeRead(shared_->harvestOnly) != 0;
+  }
   bool attached() const {
     return shared_ && bridgeRead(shared_->hookReady) &&
-           bridgeRead(shared_->run) && bridgeRead(shared_->status) != 4;
+           bridgeRead(shared_->run) && bridgeRead(shared_->status) != 4 &&
+           bridgeRead(shared_->status) != 3;
   }
+  DWORD attachedPid() const { return shared_ ? shared_->target : 0; }
+  bool attachedTo(DWORD pid) const { return attached() && attachedPid() == pid; }
   std::wstring attachReport() const {
     if (!shared_)
       return L"attach ipc=fail mapping missing";
@@ -115,45 +122,64 @@ public:
       InterlockedExchange(&shared_->heartbeat, GetTickCount());
   }
   bool begin(WowClient &client, std::wstring &error) {
+    if (attachedTo(client.pid) && harvestOnlyPending_) {
+      heartbeat();
+      return true;
+    }
     if (!stop()) {
-      error = L"Previous bridge has pending releases. Close that WoW client "
-              L"before retrying.";
+      error = L"Previous bridge has pending releases. Retrying harvest attach.";
       return false;
     }
     close();
     lastFault_ = 0;
     struct Search {
       DWORD pid;
-      HWND window;
-      int count;
+      HarvestAttachWindow windows[16]{};
+      HWND handles[16]{};
+      int count = 0;
     } search{client.pid};
     EnumWindows(
         [](HWND w, LPARAM context) -> BOOL {
           auto &s = *reinterpret_cast<Search *>(context);
           DWORD pid = 0;
-          RECT r{};
           GetWindowThreadProcessId(w, &pid);
-          if (pid == s.pid && IsWindowVisible(w) && !GetWindow(w, GW_OWNER) &&
-              GetClientRect(w, &r) && r.right >= 100 && r.bottom >= 100) {
-            s.window = w;
-            ++s.count;
+          if (pid != s.pid || s.count >= 16)
+            return TRUE;
+          wchar_t name[128]{};
+          GetClassNameW(w, name, 128);
+          RECT r{};
+          HarvestAttachWindow info;
+          info.gxClass = wcsncmp(name, L"GxWindowClass", 13) == 0;
+          info.visible = IsWindowVisible(w) != FALSE;
+          info.owned = GetWindow(w, GW_OWNER) != nullptr;
+          info.iconic = IsIconic(w) != FALSE;
+          if (GetClientRect(w, &r)) {
+            info.width = r.right;
+            info.height = r.bottom;
           }
+          s.handles[s.count] = w;
+          s.windows[s.count] = info;
+          ++s.count;
           return TRUE;
         },
         reinterpret_cast<LPARAM>(&search));
+    int gxCount = 0, fallbackCount = 0;
+    const int chosen = harvestAttachChooseWindow(search.windows, search.count,
+                                                 gxCount, fallbackCount);
+    HWND window = chosen >= 0 ? search.handles[chosen] : nullptr;
     DWORD foreground = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
-    if (search.count != 1 || IsIconic(search.window) ||
-        client.base != 0x400000 ||
+    if (!window || client.base != 0x400000 ||
         (!harvestOnlyPending_ && foreground == client.pid)) {
       error = L"Harvest bridge attach failed: windows=" +
-              std::to_wstring(search.count) + L" foreground_pid=" +
+              std::to_wstring(search.count) + L" gx=" +
+              std::to_wstring(gxCount) + L" fallback=" +
+              std::to_wstring(fallbackCount) + L" foreground_pid=" +
               std::to_wstring(foreground) + L" wow_pid=" +
               std::to_wstring(client.pid) + L" iconic=" +
-              std::to_wstring(IsIconic(search.window) ? 1 : 0) + L" base=" +
+              std::to_wstring(window && IsIconic(window) ? 1 : 0) + L" base=" +
               std::to_wstring(client.base) +
-              L". Foreground mouse may keep WoW in front; harvest-only attach "
-              L"allows that.";
+              L". Harvest-only attach allows WoW to stay in front.";
       return false;
     }
     wchar_t name[100];
@@ -161,9 +187,26 @@ public:
     bridgeName(name, 100, owner, client.pid);
     mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
                                   0, sizeof(BridgeShared), name);
+    if (mapping_ && GetLastError() == ERROR_ALREADY_EXISTS) {
+      CloseHandle(mapping_);
+      mapping_ = nullptr;
+      const DWORD waitStart = GetTickCount();
+      while (DWORD(GetTickCount() - waitStart) < 2000) {
+        Sleep(50);
+        mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr,
+                                      PAGE_READWRITE, 0, sizeof(BridgeShared),
+                                      name);
+        if (mapping_ && GetLastError() != ERROR_ALREADY_EXISTS)
+          break;
+        if (mapping_) {
+          CloseHandle(mapping_);
+          mapping_ = nullptr;
+        }
+      }
+    }
     if (!mapping_ || GetLastError() == ERROR_ALREADY_EXISTS) {
-      error = L"An input bridge is already attached or its mapping could not "
-              L"be created.";
+      error = L"An input bridge mapping is still busy after waiting for the "
+              L"previous helper to exit.";
       close();
       return false;
     }
@@ -174,7 +217,7 @@ public:
       close();
       return false;
     }
-    window_ = search.window;
+    window_ = window;
     LARGE_INTEGER counter;
     QueryPerformanceCounter(&counter);
     DWORD nonce = DWORD(counter.QuadPart) ^ owner ^ GetTickCount();
@@ -183,7 +226,7 @@ public:
                 sizeof(BridgeShared),
                 owner,
                 client.pid,
-                DWORD(reinterpret_cast<uintptr_t>(search.window)),
+                DWORD(reinterpret_cast<uintptr_t>(window)),
                 nonce};
     InterlockedExchange(&shared_->interactVk, 'G');
     InterlockedExchange(&shared_->harvestOnly, harvestOnlyPending_ ? 1 : 0);
@@ -219,23 +262,41 @@ public:
     // Keep command heartbeat alive while the helper hashes the client and
     // attaches.
     DWORD started = GetTickCount();
-    while (DWORD(GetTickCount() - started) < 4000 &&
+    while (DWORD(GetTickCount() - started) < 6000 &&
            !bridgeRead(shared_->hookReady) && !bridgeRead(shared_->fault)) {
       InterlockedExchange(&shared_->heartbeat, GetTickCount());
+      if (window_)
+        PostMessageW(window_, WM_NULL, 0, 0);
       if (WaitForSingleObject(helper_, 20) != WAIT_TIMEOUT)
         break;
     }
     if (!bridgeRead(shared_->hookReady) || bridgeRead(shared_->fault)) {
+      DWORD helperExit = STILL_ACTIVE;
+      if (helper_)
+        GetExitCodeProcess(helper_, &helperExit);
       error = L"Input helper did not attach. fault=" +
               std::to_wstring(bridgeRead(shared_->fault)) + L" win32_error=" +
               std::to_wstring(bridgeRead(shared_->winError)) +
               L" hook_ready=" +
               std::to_wstring(bridgeRead(shared_->hookReady)) +
+              L" helper_exit=" + std::to_wstring(helperExit) + L" " +
+              attachReport() +
               L" (1306 means this wow.exe hash is not in the allowed list).";
       stop();
+      close();
       return false;
     }
     return true;
+  }
+  bool ensureHarvest(WowClient &client, std::wstring &error) {
+    if (attachedTo(client.pid)) {
+      heartbeat();
+      return true;
+    }
+    harvestOnlyPending_ = true;
+    const bool ok = begin(client, error);
+    harvestOnlyPending_ = false;
+    return ok;
   }
   void command(bool forward, int dx) {
     if (!shared_ || !bridgeRead(shared_->run))
@@ -274,6 +335,27 @@ public:
   void setHarvestOnly(bool enabled) {
     if (shared_)
       InterlockedExchange(&shared_->harvestOnly, enabled ? 1 : 0);
+  }
+  bool attackGuid(uint64_t guid, int &result) {
+    result = 0;
+    if (!attached())
+      return false;
+    InterlockedExchange(&shared_->attackGuidLo, LONG(guid & 0xffffffffu));
+    InterlockedExchange(&shared_->attackGuidHi, LONG(guid >> 32));
+    InterlockedExchange(&shared_->attackResult, 0);
+    InterlockedIncrement(&shared_->attackSeq);
+    InterlockedExchange(&shared_->heartbeat, GetTickCount());
+    const LONG seq = bridgeRead(shared_->attackSeq);
+    const DWORD start = GetTickCount();
+    while (DWORD(GetTickCount() - start) < 800) {
+      if (bridgeRead(shared_->attackApplied) == seq) {
+        result = int(bridgeRead(shared_->attackResult));
+        return result == 1;
+      }
+      Sleep(10);
+    }
+    result = HarvestTimeout;
+    return false;
   }
   bool harvestGuid(uint64_t guid, int &result) {
     result = 0;
@@ -382,14 +464,23 @@ public:
       return true;
     InterlockedExchange(&shared_->forward, 0);
     InterlockedExchange(&shared_->run, 0);
+    const bool harvest = harvestOnly();
     DWORD start = GetTickCount();
     while (bridgeRead(shared_->status) != 4 &&
            DWORD(GetTickCount() - start) < 2500) {
+      InterlockedExchange(&shared_->heartbeat, GetTickCount());
       if (helper_ && WaitForSingleObject(helper_, 20) != WAIT_TIMEOUT)
         break;
     }
     lastFault_ = bridgeRead(shared_->fault);
-    return bridgeRead(shared_->status) == 4 && !bridgeRead(shared_->releases);
+    if (bridgeRead(shared_->status) == 4 && !bridgeRead(shared_->releases))
+      return true;
+    // Harvest-only never owns native input. If the helper already exited or
+    // the window thread missed the stop, do not wedge the next attach.
+    if (harvest && helper_ &&
+        WaitForSingleObject(helper_, 0) != WAIT_TIMEOUT)
+      return true;
+    return false;
   }
   void shutdown() {
     stop();

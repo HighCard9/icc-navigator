@@ -24,6 +24,22 @@ static NearbyObject herb(uint64_t guid, uint32_t entry, Position p) {
   return o;
 }
 
+static NearbyObject hostile(uint64_t guid, Position p, uint64_t target = 0) {
+  NearbyObject o;
+  o.guid = guid;
+  o.type = 3;
+  o.entry = 299;
+  o.position = p;
+  o.positioned = true;
+  o.health = 80;
+  o.level = 10;
+  o.faction = 14;
+  o.unitFlags = target ? 0x80000 : 0;
+  o.unitMetaValid = true;
+  o.targetGuid = target;
+  return o;
+}
+
 int main() {
   assert(isHerbEntry(1618) && isHerbEntry(190176) && isHerbEntry(190171) &&
          isHerbEntry(190172));
@@ -256,17 +272,21 @@ int main() {
   auto goingCombat = farFight.step(obs, 20, route, pick);
   assert(goingCombat.phase == GatherPhase::GoToNode && goingCombat.moving);
 
-  // Harvest combat pauses, stays paused past 20s, then resumes the node.
+  // Harvest combat fights the attacker, stays in combat past 20s, then
+  // resumes the node for another DLL harvest.
   GatherController longCombat;
   longCombat.setLoop(loop);
   longCombat.setProfession(GatherProfession::Herbalism);
   NearbySnapshot harvestScan;
   harvestScan.valid = true;
-  harvestScan.objects = {herb(32, 1617, at(4, 0))};
+  player.guid = 1;
+  harvestScan.objects = {herb(32, 1617, at(4, 0)),
+                         hostile(90, at(4.5f, 1), player.guid)};
   player.position = at(3, 0);
   player.health = 100;
   player.inCombat = false;
   player.gatherValid = true;
+  player.mounted = false;
   obs = {player, harvestScan};
   obs.harvestStopped = true;
   longCombat.start(0, player.position);
@@ -276,6 +296,9 @@ int main() {
   obs.player = player;
   auto stillPaused = longCombat.step(obs, 20, route, pick);
   assert(stillPaused.phase == GatherPhase::Combat && !stillPaused.moving);
+  assert(stillPaused.attack && stillPaused.attackGuid == 90);
+  assert(stillPaused.faceNode);
+  assert(std::abs(stillPaused.face.x - 4.5f) < 0.01f);
   stillPaused = longCombat.step(obs, 25000, route, pick);
   assert(stillPaused.stopReason.empty());
   assert(stillPaused.phase == GatherPhase::Combat && !stillPaused.moving);
@@ -288,6 +311,7 @@ int main() {
   assert(afterCombat.stopReason.empty());
   assert(afterCombat.phase == GatherPhase::Harvest);
   assert(longCombat.targetGuid() == 32);
+  assert(!afterCombat.attack);
 
   // GoToNode within 6 yd pauses for combat, then returns to the node if the
   // fight pulled the character slightly away.
@@ -310,6 +334,7 @@ int main() {
   obs.player = player;
   auto nearPaused = nearFight.step(obs, 20, route, pick);
   assert(nearPaused.phase == GatherPhase::Combat && !nearPaused.moving);
+  assert(!nearPaused.interact);
   player.position = at(4.0f, 0);
   player.inCombat = false;
   obs.player = player;
@@ -822,12 +847,13 @@ int main() {
   assert(veinMount.taps() == 4);
   assert(veinMount.phase() == GatherPhase::Remount);
 
-  // Combat skips remount and gathering continues on foot.
+  // Combat during remount fights at the node, then remounts or rejoins.
   GatherController combatMount;
   combatMount.setLoop(loop);
   combatMount.setProfession(GatherProfession::Herbalism);
   combatMount.setMountEnabled(true);
-  mountScan.objects = {herb(45, 1617, at(4, 0))};
+  mountScan.objects = {herb(45, 1617, at(4, 0)),
+                       hostile(91, at(3.5f, 1), player.guid)};
   player.position = at(3, 0);
   player.mounted = false;
   player.inCombat = false;
@@ -843,18 +869,23 @@ int main() {
   player.inCombat = true;
   obs.player = player;
   auto combatSkip = combatMount.step(obs, remountAt + 20, route, pick);
-  assert(combatSkip.phase == GatherPhase::Rejoin ||
-         combatSkip.phase == GatherPhase::Patrol);
+  assert(combatSkip.phase == GatherPhase::Combat);
   assert(!combatSkip.mount);
+  assert(combatSkip.attack && combatSkip.attackGuid == 91);
   player.inCombat = false;
   obs.player = player;
+  auto afterRemountCombat = combatMount.step(obs, remountAt + 40, route, pick);
+  assert(afterRemountCombat.phase == GatherPhase::Remount ||
+         afterRemountCombat.phase == GatherPhase::Rejoin ||
+         afterRemountCombat.phase == GatherPhase::Patrol);
 
-  // Combat during a mount cast also falls back instead of waiting forever.
+  // Combat during a mount cast fights instead of waiting forever.
   GatherController combatCast;
   combatCast.setLoop(loop);
   combatCast.setProfession(GatherProfession::Herbalism);
   combatCast.setMountEnabled(true);
-  mountScan.objects = {herb(46, 1617, at(4, 0))};
+  mountScan.objects = {herb(46, 1617, at(4, 0)),
+                       hostile(92, at(3.5f, 1), player.guid)};
   player.position = at(3, 0);
   player.mounted = false;
   player.inCombat = false;
@@ -868,8 +899,7 @@ int main() {
   player.inCombat = true;
   obs.player = player;
   auto combatCastTick = combatCast.step(obs, remountAt + 60, route, pick);
-  assert(combatCastTick.phase == GatherPhase::Rejoin ||
-         combatCastTick.phase == GatherPhase::Patrol);
+  assert(combatCastTick.phase == GatherPhase::Combat);
   player.castingSpellId = 0;
   player.inCombat = false;
   obs.player = player;
@@ -916,9 +946,75 @@ int main() {
   assert(!mountedTimeout.mount);
   player.mounted = false;
 
+  // Mounted combat at the node dismounts, startattacks the mob hitting the
+  // player, faces it, waits for combat to end, then harvests again.
+  GatherController nodeFight;
+  nodeFight.setLoop(loop);
+  nodeFight.setProfession(GatherProfession::Herbalism);
+  nodeFight.setMountEnabled(true);
+  NearbySnapshot fightScan;
+  fightScan.valid = true;
+  fightScan.objects = {herb(49, 1617, at(4, 0)),
+                       hostile(80, at(8, 0), 999),
+                       hostile(81, at(3.2f, 0.4f), player.guid)};
+  player.position = at(3, 0);
+  player.health = 100;
+  player.guid = 1;
+  player.inCombat = false;
+  player.mounted = true;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.gatherValid = true;
+  obs = {player, fightScan};
+  obs.harvestStopped = true;
+  nodeFight.start(0, player.position);
+  nodeFight.step(obs, 10, route, pick);
+  assert(nodeFight.phase() == GatherPhase::Dismount);
+  player.inCombat = true;
+  obs.player = player;
+  auto fightMount = nodeFight.step(obs, 20, route, pick);
+  assert(fightMount.phase == GatherPhase::Combat);
+  assert(fightMount.mount);
+  assert(!fightMount.attack);
+  assert(!fightMount.interact);
+  player.mounted = false;
+  obs.player = player;
+  auto fightAttack = nodeFight.step(obs, 40, route, pick);
+  assert(fightAttack.phase == GatherPhase::Combat);
+  assert(!fightAttack.mount);
+  assert(fightAttack.attack && fightAttack.attackGuid == 81);
+  assert(fightAttack.faceNode);
+  assert(std::abs(fightAttack.face.x - 3.2f) < 0.01f);
+  auto stillFighting = nodeFight.step(obs, 80, route, pick);
+  assert(stillFighting.phase == GatherPhase::Combat);
+  assert(!stillFighting.attack);
+  player.inCombat = false;
+  obs.player = player;
+  auto resumeHarvest = nodeFight.step(obs, 120, route, pick);
+  assert(resumeHarvest.phase == GatherPhase::Harvest);
+  assert(nodeFight.targetGuid() == 49);
+  player.facing =
+      std::atan2(0.f - player.position.y, 4.f - player.position.x);
+  obs.player = player;
+  auto harvestAgain = nodeFight.step(obs, 160, route, pick);
+  assert(harvestAgain.phase == GatherPhase::Harvest);
+  assert(harvestAgain.interact);
+  assert(!harvestAgain.attack);
+
+  NearbySnapshot pickScan;
+  pickScan.valid = true;
+  pickScan.objects = {hostile(80, at(8, 0), 999),
+                      hostile(81, at(3.2f, 0.4f), 1),
+                      hostile(82, at(2.5f, 0), 0)};
+  pickScan.objects[2].unitFlags = 0x80000;
+  const NearbyObject *chosen =
+      findAttackingMob(pickScan, 1, at(3, 0));
+  assert(chosen && chosen->guid == 81);
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
                "close-range harvest, skip expiry, stuck recovery, forward "
-               "loop re-anchor, and mount/dismount/remount lifecycle\n";
+               "loop re-anchor, mount/dismount/remount lifecycle, and "
+               "node combat startattack/reharvest\n";
 }

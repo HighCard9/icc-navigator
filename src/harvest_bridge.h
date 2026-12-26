@@ -91,13 +91,14 @@ inline int validateHarvestTarget(const HarvestObjectView &object,
   return HarvestOk;
 }
 
-// Fallback policy: try the DLL when the toggle and bridge are ready. If the
-// call is unverified, fails, times out, or the node is still present after the
-// confirm window, use the camera right-click path.
+// Harvest is DLL-only. Camera/mouse right-click is never selected, including
+// when the toggle is off, the bridge is missing, or the DLL call fails.
+inline constexpr bool harvestAllowsRightClick() { return false; }
+
 struct HarvestAttempt {
   bool usedDll = false;
   bool usedRightClick = false;
-  bool fallback = false;
+  bool retryDll = false;
   std::string method;
   std::string result;
 };
@@ -106,23 +107,21 @@ inline HarvestAttempt chooseHarvestMethod(bool dllToggle, bool bridgeReady,
                                           int dllResult, bool confirmed,
                                           bool timedOut) {
   HarvestAttempt attempt;
+  attempt.usedRightClick = false;
+  attempt.method = "dll";
   if (dllToggle && bridgeReady && dllResult == HarvestOk && confirmed) {
     attempt.usedDll = true;
-    attempt.method = "dll";
     attempt.result = "confirmed";
     return attempt;
   }
   if (dllToggle && bridgeReady && dllResult == HarvestOk && !timedOut) {
     attempt.usedDll = true;
-    attempt.method = "dll";
     attempt.result = "waiting for loot or despawn";
     return attempt;
   }
-  attempt.usedRightClick = true;
-  attempt.fallback = dllToggle;
-  attempt.method = "right_click";
+  attempt.retryDll = true;
   if (!dllToggle)
-    attempt.result = "dll harvest off";
+    attempt.result = "dll harvest required";
   else if (!bridgeReady)
     attempt.result = "dll bridge unavailable";
   else if (dllResult != HarvestOk)
@@ -130,4 +129,15 @@ inline HarvestAttempt chooseHarvestMethod(bool dllToggle, bool bridgeReady,
   else
     attempt.result = "dll harvest not confirmed";
   return attempt;
+}
+
+inline int validateAttackTarget(const HarvestObjectView &object,
+                                float rangeYards = 20.f) {
+  if (!object.found)
+    return HarvestMissing;
+  if (object.type != 3)
+    return HarvestWrongType;
+  if (!std::isfinite(object.distance) || object.distance > rangeYards)
+    return HarvestOutOfRange;
+  return HarvestOk;
 }

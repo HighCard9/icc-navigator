@@ -69,7 +69,8 @@ struct GatherObservation {
 struct GatherCommand {
   GatherPhase phase = GatherPhase::Idle;
   bool moving = false, faceNode = false, interact = false, arrivedHold = false;
-  bool mount = false;
+  bool mount = false, attack = false;
+  uint64_t attackGuid = 0;
   Position goal{};
   Position face{};
   int interactAttempt = 0;
@@ -132,6 +133,37 @@ inline const GatherNode *findNode(const std::vector<GatherNode> &nodes,
     if (n.guid == guid)
       return &n;
   return nullptr;
+}
+
+// Prefer the living unit whose current target is the player. If none is
+// readable, fall back to the nearest hostile already in combat.
+inline const NearbyObject *findAttackingMob(const NearbySnapshot &scan,
+                                            uint64_t playerGuid,
+                                            Position player) {
+  const NearbyObject *bestTargeting = nullptr;
+  const NearbyObject *bestCombat = nullptr;
+  float bestTargetingDist = 1e9f, bestCombatDist = 1e9f;
+  if (!scan.valid || !playerGuid)
+    return nullptr;
+  for (const auto &o : scan.objects) {
+    if (o.type != 3 || !o.positioned || !unitAlive(o))
+      continue;
+    if (o.coldflame() || o.entry == 36612)
+      continue;
+    const float dist = gatherHorizontal(player, o.position);
+    if (o.targetGuid && o.targetGuid == playerGuid) {
+      if (dist < bestTargetingDist) {
+        bestTargeting = &o;
+        bestTargetingDist = dist;
+      }
+      continue;
+    }
+    if ((o.unitFlags & 0x80000) && dist <= 12.f && dist < bestCombatDist) {
+      bestCombat = &o;
+      bestCombatDist = dist;
+    }
+  }
+  return bestTargeting ? bestTargeting : bestCombat;
 }
 
 // Approach a walkable point 3.5-4.5 yd from the node, inside the 5 yd
@@ -197,6 +229,9 @@ class GatherController {
   static constexpr uint64_t kDismountTimeoutMs = 4500;
   static constexpr uint64_t kRemountTimeoutMs = 6000;
   static constexpr uint64_t kMountedWaitMs = 4000;
+  static constexpr uint64_t kAttackRetryMs = 1200;
+  uint64_t attackAt_ = 0;
+  uint64_t attackGuid_ = 0;
 
   void expireSkipped(uint64_t now) {
     for (auto it = skipped_.begin(); it != skipped_.end();) {
@@ -228,6 +263,13 @@ class GatherController {
     phaseAt_ = now;
     status_ = status;
     if (phase == GatherPhase::Dismount || phase == GatherPhase::Remount) {
+      mountAt_ = 0;
+      mountTries_ = 0;
+      sawMountCast_ = false;
+    }
+    if (phase == GatherPhase::Combat) {
+      attackAt_ = 0;
+      attackGuid_ = 0;
       mountAt_ = 0;
       mountTries_ = 0;
       sawMountCast_ = false;
@@ -381,6 +423,8 @@ public:
     mountAt_ = 0;
     mountTries_ = 0;
     sawMountCast_ = false;
+    attackAt_ = 0;
+    attackGuid_ = 0;
     travelStatus_.clear();
     hasRejoinGoal_ = false;
     rejoinPlanAt_ = lastNodeRouteAt_ = 0;
@@ -395,6 +439,8 @@ public:
     mountAt_ = 0;
     mountTries_ = 0;
     sawMountCast_ = false;
+    attackAt_ = 0;
+    attackGuid_ = 0;
     travelStatus_.clear();
     hasRejoinGoal_ = false;
     rejoinPlanAt_ = lastNodeRouteAt_ = 0;
@@ -414,6 +460,8 @@ public:
     mountAt_ = 0;
     mountTries_ = 0;
     sawMountCast_ = false;
+    attackAt_ = 0;
+    attackGuid_ = 0;
     advanceAlongLoop();
     enter(GatherPhase::Rejoin, now, status);
   }
@@ -451,13 +499,18 @@ public:
                           phase_ == GatherPhase::Rejoin;
     const bool atHarvestNode =
         phase_ == GatherPhase::Harvest || phase_ == GatherPhase::Dismount ||
+        phase_ == GatherPhase::Remount ||
         (phase_ == GatherPhase::GoToNode && targetGuid_ != 0 &&
          gatherHorizontal(obs.player.position, target_.position) <= 6.0f);
     if (obs.player.gatherValid && obs.player.inCombat && atHarvestNode) {
-      enter(GatherPhase::Combat, now,
-            "Combat at the harvest node; gathering paused.");
+      if (phase_ != GatherPhase::Combat) {
+        resetHarvestFlags();
+        enter(GatherPhase::Combat, now,
+              "Combat at the harvest node; fighting the attacker.");
+      }
     } else if (phase_ == GatherPhase::Combat &&
                (!obs.player.gatherValid || !obs.player.inCombat)) {
+      resetHarvestFlags();
       if (auto *live = targetGuid_ ? findNode(nodes, targetGuid_) : nullptr) {
         target_ = *live;
         if (gatherHorizontal(obs.player.position, target_.position) <= 4.8f)
@@ -465,17 +518,59 @@ public:
         else
           enter(GatherPhase::GoToNode, now,
                 "Combat ended; returning to the node.");
-      } else {
+      } else if (targetGuid_) {
         targetGuid_ = 0;
         enter(GatherPhase::Rejoin, now,
               "Combat ended; node gone, rejoining the loop.");
+      } else if (wantsRemount(obs)) {
+        enter(GatherPhase::Remount, now, "Combat ended; remounting.");
+      } else {
+        enter(GatherPhase::Rejoin, now,
+              "Combat ended; rejoining the loop.");
       }
     }
 
     if (phase_ == GatherPhase::Combat) {
       cmd.phase = phase_;
-      cmd.status = status_;
       cmd.moving = false;
+      cmd.arrivedHold = true;
+      cmd.interact = false;
+      cmd.faceNode = false;
+      cmd.mount = false;
+      cmd.attack = false;
+      cmd.attackGuid = 0;
+      if (mountEnabled_ && obs.player.gatherValid && obs.player.mounted) {
+        if (!obs.harvestStopped) {
+          cmd.status = "Waiting for the character to stop before dismount.";
+        } else if (obs.player.castingSpellId || obs.player.channelSpellId) {
+          cmd.status = "Waiting for the current cast to finish before dismount.";
+        } else if (!mountAt_ || now - mountAt_ >= kMountRetryMs) {
+          cmd.mount = true;
+          mountAt_ = now;
+          ++mountTries_;
+          cmd.status = "Combat at the harvest node; dismounting.";
+        } else {
+          cmd.status = "Waiting for dismount before attacking.";
+        }
+        cmd.phase = phase_;
+        return cmd;
+      }
+      const NearbyObject *attacker =
+          findAttackingMob(obs.scan, obs.player.guid, obs.player.position);
+      if (attacker) {
+        cmd.face = attacker->position;
+        cmd.faceNode = true;
+        cmd.attackGuid = attacker->guid;
+        const bool retarget = attackGuid_ != attacker->guid;
+        if (retarget || !attackAt_ || now - attackAt_ >= kAttackRetryMs) {
+          cmd.attack = true;
+          attackAt_ = now;
+          attackGuid_ = attacker->guid;
+        }
+        cmd.status = "Combat at the harvest node; startattack and facing the attacker.";
+      } else {
+        cmd.status = "Combat at the harvest node; waiting for combat to end.";
+      }
       return cmd;
     }
 

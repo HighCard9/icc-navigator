@@ -20,6 +20,8 @@ struct ClientState {
        mounted = false, lootReadable = false, lootOpen = false;
   bool skillsReadable = false;
   int herbalism = 0, mining = 0, skinning = 0;
+  uint64_t targetGuid = 0;
+  bool targetReadable = false;
   std::string message = "Waiting for an in-world character.";
 };
 inline bool supportedClientMapId(int id) {
@@ -163,6 +165,12 @@ inline ClientState readClientState(const MemoryRead &read, uint32_t imageBase,
   if (get(imageBase + 0x7fa8d8, loot)) {
     s.lootReadable = true;
     s.lootOpen = loot != 0;
+  }
+  // 12340 CGGameUI::m_lockedTarget at 0xBD07B0.
+  uint64_t currentTarget = 0;
+  if (get(imageBase + 0x7d07b0, currentTarget)) {
+    s.targetGuid = currentTarget;
+    s.targetReadable = true;
   }
   s.valid = true;
   s.message = "Live position and health";

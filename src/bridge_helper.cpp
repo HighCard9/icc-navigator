@@ -110,7 +110,7 @@ int wmain(int argc, wchar_t **argv) {
       break;
     if (bridgeRead(s->status) == 4)
       break;
-    if (!bridgeRead(s->hookReady) && DWORD(GetTickCount() - began) > 3000) {
+    if (!bridgeRead(s->hookReady) && DWORD(GetTickCount() - began) > 5000) {
       fail(ERROR_TIMEOUT);
       break;
     }

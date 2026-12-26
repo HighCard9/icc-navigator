@@ -21,6 +21,15 @@ inline bool bridgeReleased(bool w, bool right, uint32_t control, uint32_t mode,
   return !w && !right && !(control & 0x11) && mode == 0 && !(buttons & 4) &&
          read < 16 && write < 16 && read == write;
 }
+// Harvest-only attach never owns W, mouse buttons, cursor mode, or the native
+// event queue. Waiting on those game-side states can leave release_pending=1
+// forever and wedge the next attach.
+inline bool harvestBridgeReleased() { return true; }
 inline bool bridgeExpired(uint32_t now, uint32_t heartbeat) {
   return uint32_t(now - heartbeat) > 350;
+}
+inline bool harvestBridgeExpired(uint32_t now, uint32_t heartbeat) {
+  // Harvest-only attach shares the UI/nav thread with route planning. A
+  // slightly longer watchdog avoids a false detach during a slow gather tick.
+  return uint32_t(now - heartbeat) > 1200;
 }

@@ -17,7 +17,7 @@ UINT_PTR timer;
 DWORD inputThread, stopAt;
 std::atomic<bool> downW, downRight, downInteract;
 int interactVk = 'G';
-LONG lastInteractPulse = 0, lastHarvestSeq = 0;
+LONG lastInteractPulse = 0, lastHarvestSeq = 0, lastAttackSeq = 0;
 bool harvestOnly = false;
 bool releasing;
 LONG lastMouse;
@@ -342,6 +342,93 @@ void serviceHarvest() {
   InterlockedExchange(&ipc->harvestApplied, seq);
   lastHarvestSeq = seq;
 }
+// startattack: target the living unit and use the verified CGUnit_C::OnRightClick
+// path already used for skinning. On a hostile this selects the unit and starts
+// auto-attack. No camera click and no Lua.
+int attackObject(uint64_t guid) {
+  const int threadOk = GetCurrentThreadId() == inputThread ? 1 : 0;
+  if (!threadOk)
+    return HarvestFailed;
+  uint32_t connection = 0, manager = 0, current = 0;
+  if (!readable(0xc79ce0, &connection, 4) || !pointerOk(connection) ||
+      !readable(connection + 0x2ed0, &manager, 4) || !pointerOk(manager) ||
+      !readable(manager + 0xac, &current, 4))
+    return HarvestMissing;
+  uint64_t playerGuid = 0;
+  float px = 0, py = 0, pz = 0;
+  bool havePlayer = false;
+  if (!readable(manager + 0xc0, &playerGuid, 8) || !playerGuid)
+    return HarvestMissing;
+  uint32_t scan = current;
+  for (int n = 0; pointerOk(scan) && !(scan & 1) && n < 5000; ++n) {
+    uint32_t next = 0, type = 0;
+    uint64_t objectGuid = 0;
+    if (!readable(scan + 0x3c, &next, 4) || !readable(scan + 0x14, &type, 4) ||
+        !readable(scan + 0x30, &objectGuid, 8))
+      return HarvestMissing;
+    if (type == 4 && objectGuid == playerGuid &&
+        readable(scan + 0x798, &px, 4) && readable(scan + 0x79c, &py, 4) &&
+        readable(scan + 0x7a0, &pz, 4)) {
+      havePlayer = true;
+      break;
+    }
+    scan = next;
+  }
+  if (!havePlayer)
+    return HarvestMissing;
+  for (int n = 0; pointerOk(current) && !(current & 1) && n < 5000; ++n) {
+    uint32_t next = 0, type = 0;
+    uint64_t objectGuid = 0;
+    if (!readable(current + 0x3c, &next, 4) ||
+        !readable(current + 0x14, &type, 4) ||
+        !readable(current + 0x30, &objectGuid, 8))
+      return HarvestMissing;
+    if (objectGuid == guid) {
+      HarvestObjectView view;
+      view.found = true;
+      view.type = type;
+      if (type != 3)
+        return HarvestWrongType;
+      float x = 0, y = 0, z = 0;
+      uint32_t fields = 0, health = 0;
+      if (!readable(current + 0x798, &x, 4) ||
+          !readable(current + 0x79c, &y, 4) ||
+          !readable(current + 0x7a0, &z, 4) ||
+          !readable(current + 8, &fields, 4) || !pointerOk(fields) ||
+          !readable(fields + 0x60, &health, 4) || !health)
+        return HarvestMissing;
+      const float dx = x - px, dy = y - py, dz = z - pz;
+      view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+      const int checked = validateAttackTarget(view);
+      if (checked != HarvestOk)
+        return checked;
+      if (!unitRightClickVerified(current))
+        return HarvestPrologueMismatch;
+      uint32_t liveType = 0;
+      uint64_t liveGuid = 0;
+      if (!readable(current + 0x14, &liveType, 4) || liveType != type)
+        return HarvestFailed;
+      if (!readable(current + 0x30, &liveGuid, 8) || liveGuid != guid)
+        return HarvestFailed;
+      callUnitRightClick(current);
+      return HarvestOk;
+    }
+    current = next;
+  }
+  return HarvestMissing;
+}
+void serviceAttack() {
+  const LONG seq = bridgeRead(ipc->attackSeq);
+  if (seq == lastAttackSeq)
+    return;
+  const uint64_t guid =
+      (uint64_t(uint32_t(bridgeRead(ipc->attackGuidHi))) << 32) |
+      uint32_t(bridgeRead(ipc->attackGuidLo));
+  const int result = guid ? attackObject(guid) : HarvestMissing;
+  InterlockedExchange(&ipc->attackResult, result);
+  InterlockedExchange(&ipc->attackApplied, seq);
+  lastAttackSeq = seq;
+}
 void requestStop(int fault) {
   if (fault)
     InterlockedCompareExchange(&ipc->fault, fault, 0);
@@ -378,7 +465,9 @@ void pulse() {
   if (!bridgeRead(ipc->run))
     requestStop(0);
   else if (WaitForSingleObject(ownerProcess, 0) != WAIT_TIMEOUT ||
-           bridgeExpired(now, DWORD(bridgeRead(ipc->heartbeat))))
+           (bridgeRead(ipc->harvestOnly)
+                ? harvestBridgeExpired(now, DWORD(bridgeRead(ipc->heartbeat)))
+                : bridgeExpired(now, DWORD(bridgeRead(ipc->heartbeat)))))
     requestStop(2);
   else if (GetAsyncKeyState(VK_F8) & 0x8000)
     requestStop(3);
@@ -391,12 +480,18 @@ void pulse() {
   telemetry();
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   serviceHarvest();
+  serviceAttack();
   if (bridgeRead(ipc->pathDrawWanted) && !pathdraw::hooked)
     pathdraw::requestDiscover(ipc, targetWindow);
   if (!bridgeRead(ipc->pathDrawWanted) && pathdraw::hooked)
     pathdraw::uninstall(ipc);
   pathdraw::publishTelemetry(ipc);
   if (releasing) {
+    if (harvestOnly) {
+      InterlockedExchange(&ipc->releases, harvestBridgeReleased() ? 0 : 1);
+      finish();
+      return;
+    }
     if (downW && enqueue(8, 'W', 1, 0))
       downW = false;
     if (downInteract && enqueue(8, interactVk, 1, 0))
@@ -496,8 +591,6 @@ void recordSignatures(BridgeShared *s) {
       LONG(reinterpret_cast<uintptr_t>(GetModuleHandleW(L"ICCInput32.dll"))));
 }
 void initialize(DWORD owner, DWORD nonce, HWND window) {
-  if (ipc)
-    return;
   wchar_t name[100];
   bridgeName(name, 100, owner, GetCurrentProcessId());
   HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
@@ -511,6 +604,23 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
       UnmapViewOfFile(s);
     CloseHandle(map);
     return;
+  }
+  if (ipc) {
+    const bool sameSession = mapping && ipc->owner == owner &&
+                             ipc->nonce == nonce && ipc->window == s->window;
+    if (sameSession && bridgeRead(ipc->run) && bridgeRead(ipc->hookReady)) {
+      UnmapViewOfFile(s);
+      CloseHandle(map);
+      return;
+    }
+    // The DLL stays pinned after the first attach. A new Navigator mapping
+    // must replace a finished or abandoned session instead of ignoring init.
+    finish();
+    if (ipc) {
+      UnmapViewOfFile(s);
+      CloseHandle(map);
+      return;
+    }
   }
   recordSignatures(s);
   if (!bridgeRead(s->attachSig)) {
@@ -531,7 +641,7 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   telemetry();
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   if (!ownerProcess || (!harvestOnly && fg == GetCurrentProcessId()) ||
-      IsIconic(window) || !GetClientRect(window, &rect) ||
+      (!harvestOnly && IsIconic(window)) || !GetClientRect(window, &rect) ||
       (!harvestOnly &&
        (bridgeRead(ipc->mouseMode) != 0 ||
         (bridgeRead(ipc->controlBits) & 0x13) || value(0xb41834) != 0))) {
@@ -553,7 +663,7 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   cursor = center;
   ClientToScreen(window, &cursor);
   downW = downRight = downInteract = releasing = false;
-  lastMouse = lastInteractPulse = lastHarvestSeq = 0;
+  lastMouse = lastInteractPulse = lastHarvestSeq = lastAttackSeq = 0;
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   interactVk = 'G';
   // Harvest-only attachment leaves cursor and key pointers untouched so

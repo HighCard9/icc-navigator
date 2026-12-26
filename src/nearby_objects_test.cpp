@@ -56,9 +56,18 @@ int main() {
   f.unit(0x300000, 10, 36672, 0x310000);
   f.unit(0x310000, 11, 36612, 0x320000);
   f.unit(0x320000, 12, 68, 1);
+  f.put(0x320160, uint32_t(40));
+  f.put(0x3201d8, uint32_t(12));
+  f.put(0x3201dc, uint32_t(14));
+  f.put(0x3201ec, uint32_t(0));
+  f.put(0x32023c, uint32_t(0));
+  f.put(0x320138, uint64_t(0));
+  f.put(0x320248, uint32_t(0));
+  f.put(0x320148, uint64_t(123));
   auto good = f.scan();
   assert(good.valid && good.complete && good.objects.size() == 3);
   assert(good.objects[0].coldflame() && !good.objects[1].coldflame());
+  assert(good.objects[2].unitMetaValid && good.objects[2].targetGuid == 123);
   // Boss metadata is optional for display but mandatory for encounter control.
   assert(!good.objects[1].bossStateValid && good.unitsComplete);
   f.put(0x310dd0, uint32_t(1));

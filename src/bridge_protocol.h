@@ -15,6 +15,8 @@ struct BridgeShared {
   volatile LONG interactVk, interactPulse, interactApplied;
   volatile LONG harvestOnly, harvestSeq, harvestGuidLo, harvestGuidHi;
   volatile LONG harvestResult, harvestApplied;
+  volatile LONG attackSeq, attackGuidLo, attackGuidHi;
+  volatile LONG attackResult, attackApplied;
   volatile LONG attachHost, attachInject, attachBase, attachHash, attachSig;
   volatile LONG attachPrologue, attachIpc;
   unsigned char queueActual[16], mouseActual[16];
@@ -29,10 +31,10 @@ struct BridgeShared {
   PathRoutePoint pathPoints[kPathRouteMaxPoints];
 };
 static_assert(sizeof(BridgeShared) ==
-                  264 + 28 + 28 + sizeof(PathRoutePoint) * 512,
+                  284 + 28 + 28 + sizeof(PathRoutePoint) * 512,
               "IPC layout");
 constexpr uint32_t BridgeMagic = 0x49434342;
-constexpr uint32_t BridgeVersion = 7;
+constexpr uint32_t BridgeVersion = 8;
 constexpr const wchar_t *BridgeMessage = L"ICCNavigator.InputBridge.2";
 inline LONG bridgeRead(volatile LONG &v) {
   return InterlockedCompareExchange(&v, 0, 0);
