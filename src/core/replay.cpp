@@ -20,7 +20,7 @@ double distance(const WorldSnapshot &a, const WorldSnapshot &b) {
   return std::hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 }
 void require(bool ok) {
-  if (!ok) throw std::runtime_error("Invalid or incomplete NAV1 observation stream");
+  if (!ok) throw std::runtime_error("Invalid or incomplete NAV observation stream");
 }
 }
 Report replay(std::istream &input) {
@@ -29,14 +29,37 @@ Report replay(std::istream &input) {
   Millis entered = 0;
   bool exceeded = false, stalled = false;
   std::string line;
-  require(bool(std::getline(input, line)) && line == "NAV1");
+  require(bool(std::getline(input, line)) && (line == "NAV1" || line == "NAV2"));
+  const bool timeline = line == "NAV2";
+  Millis lastRecord = 0, phaseStart = 0;
+  std::string phase;
   while (std::getline(input, line)) {
     std::istringstream row(line);
     std::string type, extra;
     long long stamp;
     require(bool(row >> type >> stamp) && stamp >= 0);
     const auto now = Millis(stamp);
-    require(now >= previous.time && report.stop.empty());
+    require(now >= lastRecord && report.stop.empty());
+    lastRecord = now;
+    if (timeline && (type == "A" || type == "H")) {
+      require(!(row >> extra));
+      if (type == "A") ++report.attacks;
+      else ++report.harvests;
+      continue;
+    }
+    if (timeline && (type == "P" || type == "S")) {
+      const auto duration = now - phaseStart;
+      if (phase == "Combat")
+        report.longestCombat = std::max(report.longestCombat, duration);
+      if (phase == "Takeoff")
+        report.longestTakeoff = std::max(report.longestTakeoff, duration);
+      if (budget(phase) && duration >= budget(phase)) ++report.phaseTimeouts;
+      if (type == "P") {
+        require(bool(row >> phase) && !(row >> extra));
+        phaseStart = now;
+        continue;
+      }
+    }
     const auto dt = now - previous.time;
     if (type == "S") {
       require(bool(row >> report.stop) && !(row >> extra));
