@@ -23,6 +23,7 @@ public:
   const std::string &status() const { return status_; }
   int loadedTiles() const { return int(tiles_.size()); }
   void prepare(Position around);
+  bool covered(Position point) const;
   VmapHit raycast(Position from, Position to) const;
   bool segmentClear(Position from, Position to, float waistYards = 1.05f) const;
   const VmapHit &lastHit() const { return lastHit_; }
@@ -37,7 +38,12 @@ private:
     float v[3][3]{};
     float bmin[3]{}, bmax[3]{};
   };
+  struct Branch {
+    float bmin[3], bmax[3];
+    unsigned begin, end, left = 0, right = 0;
+  };
   struct Model {
+    std::vector<Branch> index;
     std::string name;
     std::vector<Tri> tris;
   };
@@ -46,14 +52,20 @@ private:
     uint32_t id = 0;
     float pos[3]{}, rot[3]{}, scale = 1;
     float bmin[3]{}, bmax[3]{};
+    float axis[3][3]{};
     bool hasBound = false;
     std::string name;
   };
   struct Tile {
+    bool complete = false;
+    uint64_t touched = 0;
+    std::vector<Branch> index;
     std::vector<Spawn> spawns;
   };
 
   std::filesystem::path dir_;
+  uint64_t generation_ = 0;
+  int activeX_ = -1, activeY_ = -1;
   int mapId_ = 0;
   bool loaded_ = false;
   std::string status_ = "VMaps not loaded.";
