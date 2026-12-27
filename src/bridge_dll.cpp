@@ -2,6 +2,7 @@
 // Native queue calls execute ONLY on the hooked window/message-pump thread.
 #include "bridge_protocol.h"
 #include "bridge_safety.h"
+#include "camera_steps.h"
 #include "harvest_bridge.h"
 #include "client_hash.h"
 #include "path_draw_d3d.h"
@@ -22,6 +23,7 @@ LONG lastInteractPulse = 0, lastHarvestSeq = 0, lastAttackSeq = 0;
 bool harvestOnly = false;
 bool releasing;
 LONG lastMouse;
+CameraSteps camera;
 POINT cursor, center;
 SRWLOCK cursorLock = SRWLOCK_INIT;
 struct Replacement {
@@ -478,7 +480,13 @@ void pulse() {
   if (!bridgeRead(ipc->run))
     requestStop(0);
   else if (WaitForSingleObject(ownerProcess, 0) != WAIT_TIMEOUT ||
-           (bridgeRead(ipc->harvestOnly)
+           // Allow the harvest budget only with no motion, pulse or look
+           // queued or held. Moving still uses the short release watchdog.
+           ((bridgeRead(ipc->harvestOnly) ||
+             (!downW && !downUp && !downBack && !downDescend && !downInteract &&
+              !bridgeRead(ipc->forward) &&
+              bridgeRead(ipc->mouseTotal) == lastMouse &&
+              bridgeRead(ipc->interactPulse) == lastInteractPulse))
                 ? harvestBridgeExpired(now, DWORD(bridgeRead(ipc->heartbeat)))
                 : bridgeExpired(now, DWORD(bridgeRead(ipc->heartbeat)))))
     requestStop(2);
@@ -547,14 +555,24 @@ void pulse() {
   }
   const LONG total = bridgeRead(ipc->mouseTotal);
   if (total != lastMouse) {
-    const int dx = bridgeMouseAxis(total);
-    const int dy = bridgeMouseAxis(uint32_t(total) >> 8);
-    if (std::abs(dx) > 120 || std::abs(dy) > 120 || !enqueue(12, 0, dx, dy)) {
+    if (!camera.left) {
+      const int dx = bridgeMouseAxis(total);
+      const int dy = bridgeMouseAxis(uint32_t(total) >> 8);
+      if (std::abs(dx) > 120 || std::abs(dy) > 120) {
+        requestStop(4);
+        return;
+      }
+      camera.start(dx, dy);
+    }
+    int dx = 0, dy = 0;
+    if (camera.next(dx, dy) && !enqueue(12, 0, dx, dy)) {
       requestStop(4);
       return;
     }
-    lastMouse = total;
-    InterlockedExchange(&ipc->appliedMouse, total);
+    if (!camera.left) {
+      lastMouse = total;
+      InterlockedExchange(&ipc->appliedMouse, total);
+    }
   }
   const LONG keys = bridgeRead(ipc->forward);
   auto syncKey = [&](int vk, LONG bit, std::atomic<bool> &held) {
@@ -688,6 +706,7 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   ClientToScreen(window, &cursor);
   downUp = downDescend = downBack = false;
   downW = downRight = downInteract = releasing = false;
+  camera = {};
   lastMouse = lastInteractPulse = lastHarvestSeq = lastAttackSeq = 0;
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   interactVk = 'G';
@@ -706,7 +725,7 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
     pathdraw::requestDiscover(ipc, window);
   else
     pathdraw::setStatus(ipc, 0, "in-game path off");
-  timer = SetTimer(nullptr, 0, 20, timerProc);
+  timer = SetTimer(nullptr, 0, 12, timerProc);
   if (!timer) {
     InterlockedExchange(&ipc->fault, 4);
     finish();
