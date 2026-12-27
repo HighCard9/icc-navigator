@@ -13,6 +13,7 @@ struct WorldSnapshot {
 };
 struct Report {
   Millis ticks{}, changes{}, gaps{}, maxGap{}, stopGap{}, overdue{}, stalls{};
+  Millis longestCombat{}, longestTakeoff{}, attacks{}, harvests{}, phaseTimeouts{};
   std::string stop;
   double distance{};
 };
