@@ -1296,6 +1296,7 @@ int main() {
 
   MovementDiag diag;
   diag.reset("gather");
+  diag.event(1, "harvest", "method dll result pending");
   diag.event(1, "harvest-attempt", "dll harvest call 1");
   diag.event(2, "harvest-attempt", "dll harvest call 2");
   diag.event(3, "harvest-done", "completed node");
