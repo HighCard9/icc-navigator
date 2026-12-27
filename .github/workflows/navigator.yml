@@ -1,0 +1,28 @@
+name: Navigator
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build && cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+      - run: bash check-linux.sh
+      - run: g++ -std=c++17 -O2 -I vendor/Detour/Include src/smooth_flight_test.cpp -o build/smooth && build/smooth
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - run: .\\build-windows.cmd
+        shell: cmd
+      - run: python tools/package-release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: navigator-windows
+          path: dist/*.zip
+          if-no-files-found: error
