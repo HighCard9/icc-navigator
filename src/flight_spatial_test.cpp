@@ -60,6 +60,30 @@ int main() {
   assert(stalled.ascend);
   assert(stalled.state == FlightSubState::StuckRecover);
 
+  // A harvest in a basin, with the next waypoint nearly behind us.
+  FlightController departure;
+  obs.position = {5510.3f, 4877.19f, -198.23f};
+  obs.facing = 5.26f;
+  const Position route{5481.f, 4948.f, -174.f};
+  auto lift = departure.takeoff(obs, route, 2000, true);
+  assert(flightVerticalDeparture(lift.state) && lift.ascend && !lift.forward);
+  obs.flying = true;
+  obs.position.z = -194.69f;
+  departure.setTakeoffClearZ(-188.23f);
+  lift = departure.takeoff(obs, route, 2300, true);
+  assert(lift.ascend && flightVerticalDeparture(lift.state));
+  assert(std::abs(lift.headingError) > 2.8f);
+  lift = departure.takeoff(obs, route, 3600, true);
+  assert(lift.back && lift.state == FlightSubState::StuckRecover);
+  obs.position.z = -184.f;
+  lift = departure.takeoff(obs, route, 5300, true);
+  assert(lift.state == FlightSubState::Cruise && !flightVerticalDeparture(lift.state));
+
+  const Position origin{0, 0, 0};
+  auto blended = flightBlendAim(origin, {12, 0, 0}, {8, 10, 0}, .06f);
+  assert(std::abs(flightHeadingError(origin, blended, 0.f) - .24f) < .001f);
+  assert(flightBlendAim(origin, {12, 0, 0}, {-8, 0, 0}, .06f).x == -8);
+
   auto dir = fs::temp_directory_path() /
              ("icc-flight-spatial-" +
               std::to_string(std::chrono::steady_clock::now()
