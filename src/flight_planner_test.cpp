@@ -164,6 +164,28 @@ static float maxAimJump(const std::vector<Position> &aims) {
 }
 
 int main() {
+  // A snapped endpoint was behind the player, 9 yd short of the herb.
+  const Position herb{5222.45f, 5578.92f, -92.795f};
+  const Position stuck{5221.77f, 5568.5f, -86.3366f};
+  World empty;
+  auto direct = nodeApproach(empty, stuck, herb);
+  assert(direct.clear && !direct.centered);
+  assert(flightPlanHoriz(direct.aim, herb) < .01f);
+  assert(direct.aim.z < stuck.z);
+  const Position over{herb.x + 1.f, herb.y, herb.z + 14.f};
+  auto vertical = nodeApproach(empty, over, herb);
+  assert(vertical.clear && vertical.centered && vertical.aim.x == over.x);
+  auto side = nodeApproach(stuck, herb, [&](Position, Position end) {
+    return end.y < herb.y - 2.f;
+  });
+  assert(side.clear && side.aim.y < herb.y - 2.f);
+  assert(!nodeApproach(stuck, herb, [](Position, Position) { return false; }).clear);
+  ApproachProgress progress;
+  assert(!progress.expired(1, 12.f, 100));
+  assert(!progress.expired(1, 8.f, 5000));
+  assert(!progress.expired(1, 10.f, 10000));
+  assert(progress.expired(1, 9.f, 11500));
+  assert(!progress.expired(2, 12.f, 11600));
   const fs::path root = fs::temp_directory_path() / "icc-flight-planner-test";
   fs::remove_all(root);
   fs::create_directories(root / "maps");
