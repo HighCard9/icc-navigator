@@ -17,6 +17,7 @@
 #include "gather.h"
 #include "gatherer_profile.h"
 #include "flight.h"
+#include "smooth_flight.h"
 #include "flight_level.h"
 #include "harvest_bridge.h"
 #include "harvest_attach.h"
@@ -59,7 +60,7 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               GATHER = 138, GATHER_STOP = 139, LOOP_DRAW = 140, LOOP_CLEAR = 141,
               LOOP_SAVE = 142, LOOP_LOAD = 143, HILLSBRAD = 144,
               PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
-              SHOW_NAVMESH = 148, HARVEST_DLL = 149, ADVANCED = 150,
+              SHOW_NAVMESH = 148, SMOOTH_FLIGHT = 149, ADVANCED = 150,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
               TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
               MOUNT_KEY = 157, SHOLAZAR = 158, LEVEL_FLIGHT_Z = 159,
@@ -179,7 +180,12 @@ bool unfocusedMovement() { return true; }
 bool outdoorLiveReroute() {
   return outdoorMapId(mapProfiles[selectedMap].id);
 }
-const char *movementModeName() { return "Background WASD (PostMessage)"; }
+SmoothFlight smoothFlight;
+bool lastSmooth = false;
+const char *movementModeName() {
+  return (armed || moving ? backgroundMouse : lastSmooth)
+             ? "DLL smooth steering" : "Background WASD (PostMessage)";
+}
 RouteFollower follower;
 MouseSteering mouseSteering;
 bool postSteer() { return backgroundWasd || gatherPostSteer; }
@@ -201,16 +207,22 @@ void commandSteer(bool forward, int mousePixels, float facing, float headingErro
   else
     keyboard.command(forward, mousePixels);
 }
-void commandFlightSteer(const FlightCommand &fly, float facing, uint64_t now) {
+void commandFlightSteer(const FlightCommand &fly, const ClientState &state,
+                        uint64_t now) {
+  const float facing = state.facing;
   lastFlightCmd = fly;
   if (postSteer()) {
     auto keys =
         wasdSteering.step(facing, fly.headingError, fly.forward, false, now);
     wasdInput.commandFlight(keys.w, keys.a, keys.d, fly.ascend, fly.descend,
                             fly.back);
-  } else if (backgroundMouse)
-    backgroundInput.command(fly.forward, 0);
-  else
+  } else if (backgroundMouse) {
+    auto out = smoothFlight.step(state, fly, now, backgroundInput.mouseReady());
+    backgroundInput.command(out.forward, out.dx, out.dy, out.up, out.down, out.back);
+    lastFlightCmd.forward = out.forward;
+    lastFlightCmd.ascend = out.up;
+    lastFlightCmd.descend = out.down;
+  } else
     keyboard.command(fly.forward, 0);
 }
 void log(const std::wstring &s);
@@ -218,7 +230,7 @@ void pulseInteract() {
   if (postSteer())
     wasdInput.pulseInteract();
   else if (backgroundMouse)
-    backgroundInput.pulseInteract();
+    backgroundInput.pulseKey(interactVk);
   else
     keyboard.pulseInteract();
 }
@@ -230,7 +242,7 @@ void pulseMount() {
   if (postSteer())
     wasdInput.pulseMount();
   else if (backgroundMouse)
-    backgroundInput.pulseMount();
+    backgroundInput.pulseKey(mountVk);
   else
     keyboard.pulseMount();
 }
@@ -242,6 +254,9 @@ bool ensureHarvestBridge(WowClient &client, uint64_t now) {
     backgroundInput.heartbeat();
     return true;
   }
+  // A full mouse session must never silently reconnect as harvest-only.
+  if (backgroundMouse)
+    return false;
   harvestBridgeStarted = false;
   const int fault = backgroundInput.fault();
   if (!harvestAttachDue(true, false, now, harvestAttachAt, harvestAttachFails))
@@ -425,7 +440,9 @@ std::string harvestPoseDiag(const ClientState &state) {
       << node.z << " dist3d=" << dist;
   return out.str();
 }
-int currentFault() { return wasdInput.fault(); }
+int currentFault() {
+  return backgroundMouse ? backgroundInput.fault() : wasdInput.fault();
+}
 void refreshHarvestHeartbeat() {
   if (gatherMode)
     backgroundInput.heartbeat();
@@ -521,7 +538,7 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.falling = state.falling;
   sample.pitch = state.pitch;
   sample.flightState = gatherMode && flyingRoute
-                           ? flightSubStateName(gather.flightState())
+                           ? flightSubStateName(lastFlightCmd.state)
                            : "";
   sample.dist3d = lastFlightCmd.dist3d;
   sample.ascend = lastFlightCmd.ascend;
@@ -547,7 +564,7 @@ void recordMovementTick(uint64_t now, const ClientState &state,
     sample.a = wasdInput.aHeld();
     sample.d = wasdInput.dHeld();
   } else {
-    sample.w = lastMotionCmd.forward;
+    sample.w = backgroundMouse ? backgroundInput.forwardRequested() : lastMotionCmd.forward;
   }
   sample = moveDiag.tick(sample);
   std::ostringstream line;
@@ -755,6 +772,10 @@ void stopMovement(const std::wstring &reason) {
   lastCompletedHarvests = 0;
   if (backgroundWasd)
     log(wasdInput.diagnostics());
+  if (armed || moving)
+    lastSmooth = backgroundMouse;
+  backgroundMouse = false;
+  backgroundWasd = true;
   follower.stop();
   motion.stop();
   gather.stop();
@@ -949,7 +970,7 @@ void movementControls() {
         LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, SHOLAZAR,
         LEVEL_FLIGHT_Z, SAVE_LEVELED,
         PROFESSION,
-        INTERACT_KEY, MOUNT_KEY, HARVEST_DLL, TOGGLE_HERBS, TOGGLE_MINING,
+        INTERACT_KEY, MOUNT_KEY, SMOOTH_FLIGHT, TOGGLE_HERBS, TOGGLE_MINING,
         TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
@@ -1355,6 +1376,9 @@ void startGather() {
     keyboard.setMountVk(mountVk);
     wasdInput.setMountVk(mountVk);
     backgroundInput.setMountVk(mountVk);
+    backgroundMouse = SendMessageW(GetDlgItem(mainWindow, SMOOTH_FLIGHT),
+                                   BM_GETCHECK, 0, 0) == BST_CHECKED;
+    backgroundWasd = !backgroundMouse;
     gatherMode = true;
     dpsMode = false;
     movementPid = client.pid;
@@ -1362,14 +1386,17 @@ void startGather() {
     harvestViaDll = true;
     harvestAttachAt = 0;
     harvestAttachFails = 0;
-    ensureHarvestBridge(client, GetTickCount64());
+    if (!backgroundMouse)
+      ensureHarvestBridge(client, GetTickCount64());
     countdownUntil = GetTickCount64() + 5000;
     armed = true;
     gatherHasGoal = false;
     lastFlightCmd = {};
     movementControls();
-    movementStatus =
-        L"Flying gather starts in 5 seconds. Bind a flying mount to the mount "
+    movementStatus = backgroundMouse
+        ? L"DLL smooth steering in 5 seconds. Keep Navigator in front and WoW "
+          L"visible. Stand still for calibration. F8 stops."
+        : L"Flying gather starts in 5 seconds. Bind a flying mount to the mount "
         L"key, keep X as Sit/Descend, and Space as Jump/Ascend. F8 stops.";
     SetWindowTextW(movementLabel, movementStatus.c_str());
     log(movementStatus);
@@ -1383,6 +1410,7 @@ void startGather() {
                        "; nav tiles " + std::to_string(nav.tileCount()));
     return;
   }
+  lastSmooth = false;
   snapPatrolToMesh();
   routedPatrol = planRoutedPatrol(nav, patrol);
   if (!routedPatrol.drawn.points().empty())
@@ -1711,7 +1739,9 @@ void gatherTick(WowClient &client, uint64_t now) {
         lastMotionCmd.vmapHit = nearestHit.model.empty() ? "flight obstacle"
                                                          : nearestHit.model;
       }
-      if (avoid.blocked) {
+      // A tree beyond the landing point should not block a clear drop.
+      if (avoid.blocked && (cmd.phase != GatherPhase::Descend ||
+                            avoid.hitDistance <= nodeHoriz + 1.f)) {
         avoided = true;
         if (nearestHit.hit)
           nearestHit.obstacleTop = avoid.obstacleTop;
@@ -1722,7 +1752,8 @@ void gatherTick(WowClient &client, uint64_t now) {
         vmaps.rememberHit(none);
       }
     }
-    if (cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
+    if (!avoided && !fly.back && client.state.flying &&
+        cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
         nodeHoriz <= kFlightApproachHorizYards) {
       Position node = gather.targetPosition();
       Position ring[9];
@@ -1745,14 +1776,35 @@ void gatherTick(WowClient &client, uint64_t now) {
           clear[i + 1] = !vmaps.raycast(sky, low).hit;
         }
       }
+      if (std::none_of(clear, clear + 9, [](bool ok) { return ok; })) {
+        gather.abandonAndAdvance(now, "No clear landing column. Rejoining.");
+        commandIdle();
+        moveDiag.event(now, "flight", "All nine landing columns obstructed");
+        return;
+      }
       Position drop = flightClearDropPoint(node, ring, clear, 9);
       fly.aim.x = drop.x;
       fly.aim.y = drop.y;
+      // Align with the clear column before committing to a vertical drop.
+      // A ring point is 3 yd off center, so keep the final error below 1 yd.
+      const float error = gatherHorizontal(client.state.position, drop);
+      const bool centered = error <= (clear[0] ? 2.5f : 1.f);
+      if (centered && nodeHoriz <= 4.f &&
+          client.state.position.z >= node.z - 1.f) {
+        fly.state = FlightSubState::Land;
+      } else {
+        fly.state = FlightSubState::Descend;
+        if (client.state.position.z < node.z + 2.f) {
+          fly.ascend = true;
+          fly.descend = false;
+        }
+      }
     }
     if (fly.back || fly.state == FlightSubState::StuckRecover) {
-      fly.forward = false;
+      fly.forward = fly.descend = false;
+      fly.ascend = true;
       fly.headingError = 0.8f;
-    } else if (!avoided && gather.flightState() == FlightSubState::Land &&
+    } else if (!avoided && fly.state == FlightSubState::Land &&
                client.state.flying) {
       fly.headingError = 0;
       fly.forward = false;
@@ -1769,9 +1821,11 @@ void gatherTick(WowClient &client, uint64_t now) {
     lastFlightCmd = fly;
     lastMotionCmd.aim = fly.aim;
     lastMotionCmd.headingError = fly.headingError;
-    commandFlightSteer(fly, client.state.facing, now);
-    if (fly.mount)
-      pulseMount();
+    commandFlightSteer(fly, client.state, now);
+    if (backgroundMouse && smoothFlight.failed()) {
+      stopMovement(L"DLL steering stopped. No yaw or pitch response. Check mouse-look.");
+      return;
+    }
   } else if (cmd.moving) {
     if (cmd.phase == GatherPhase::Patrol) {
       const bool airborne =
@@ -1906,7 +1960,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   const float facingDelta = RouteFollower::angle(client.state.facing - lastFacing);
   lastFacing = client.state.facing;
   const bool turningInPlace =
-      !forward && std::abs(headingError) > 0.18f && !postSteer();
+      !backgroundMouse && !forward && std::abs(headingError) > 0.18f && !postSteer();
   if (!turningInPlace) {
     turnWatchAt = 0;
     turnFallback = 0;
@@ -1967,7 +2021,14 @@ void gatherTick(WowClient &client, uint64_t now) {
     }
   }
   int dx = 0;
-  if (!postSteer() && turnFallback == 0) {
+  const bool flyingDrive =
+      flyingRoute && (client.state.flying || cmd.phase == GatherPhase::Takeoff ||
+                      cmd.phase == GatherPhase::Descend ||
+                      ((cmd.phase == GatherPhase::Patrol ||
+                        cmd.phase == GatherPhase::Rejoin) &&
+                       (client.state.mounted || client.state.canFly ||
+                        cmd.flying)));
+  if (!postSteer() && turnFallback == 0 && (!flyingDrive || cmd.faceNode)) {
     dx = mouseSteering.step(client.state.facing, headingError, turn != 0, now);
     if (mouseSteering.blocksForward())
       forward = false;
@@ -1982,14 +2043,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (!cmd.faceNode)
       headingError = 0;
   }
-  const bool flyingDrive =
-      flyingRoute && (client.state.flying || cmd.phase == GatherPhase::Takeoff ||
-                      cmd.phase == GatherPhase::Descend ||
-                      ((cmd.phase == GatherPhase::Patrol ||
-                        cmd.phase == GatherPhase::Rejoin) &&
-                       (client.state.mounted || client.state.canFly ||
-                        cmd.flying)));
-  if (flyingDrive && !harvestHold) {
+  if (flyingDrive && !harvestHold && !cmd.faceNode) {
     // Flight keys were already posted above.
   } else if (!postSteer() && turnFallback > 0 && !harvestHold)
     keyboard.commandTurn(forward, headingError > 0 ? 1 : -1);
@@ -2011,7 +2065,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     wasdInput.repeatHeld();
     lastKeyRepeatAt = now;
   }
-  lastTurnMethod = turnFallback == 0 ? "mouse" : turnFallback == 1 ? "keys" : "arc";
+  lastTurnMethod = backgroundMouse ? "dll-smooth" : turnFallback == 0 ? "mouse" : turnFallback == 1 ? "keys" : "arc";
   lastFacingDelta = facingDelta;
   const bool harvestWatch =
       cmd.phase == GatherPhase::Harvest && dllHarvestAt &&
@@ -2279,6 +2333,10 @@ void movementTick() {
       stopMovement(L"Stopped: character health is zero.");
       return;
     }
+    if (backgroundMouse && (!client->state.valid || !client->state.movementValid)) {
+      stopMovement(L"DLL steering stopped. Position or pitch unavailable.");
+      return;
+    }
     if (!client->state.valid) {
       gatherTick(*client, now);
       return;
@@ -2308,7 +2366,13 @@ void movementTick() {
       return;
     }
     std::wstring inputError;
-    if (!wasdInput.begin(*client, inputError)) {
+    if (backgroundMouse) {
+      if (!backgroundInputReady || !backgroundInput.begin(*client, inputError)) {
+        stopMovement(L"DLL smooth steering could not start. " + inputError);
+        return;
+      }
+      backgroundProbe.begin(client->state, GetTickCount64());
+    } else if (!wasdInput.begin(*client, inputError)) {
       stopMovement(inputError);
       return;
     }
@@ -2331,9 +2395,16 @@ void movementTick() {
     lastGroundCheck = now;
     armed = false;
     moving = true;
-    log(L"Background WASD started for PID " + std::to_wstring(movementPid));
+    log(widen(movementModeName()) + L" started for PID " + std::to_wstring(movementPid));
   }
   int fault = currentFault();
+  if (backgroundMouse && (fault || !backgroundInput.attachedTo(movementPid) ||
+                          ForegroundInput::foregroundIs(movementPid))) {
+    stopMovement(fault == 3 ? L"Stopped with F8." :
+                 L"DLL steering stopped. Keep Navigator in front. Bridge fault " +
+                 std::to_wstring(fault));
+    return;
+  }
   if (fault) {
     const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     if (f8 || fault == 3) {
@@ -2452,6 +2523,8 @@ void movementTick() {
     mouseSteering.reset(client->state.facing,
                         backgroundMouse ? backgroundProbe.gain() : 0.006f,
                         backgroundMouse);
+    if (backgroundMouse)
+      smoothFlight.reset(backgroundProbe.gain());
     wasdSteering.reset(client->state.facing, now);
     outdoorGround.reset();
     outdoorUnstick.reset();
@@ -2730,7 +2803,7 @@ void exportReport() {
   f << ",\n  \"build\": \"ICC Navigator " << kNavigatorVersion
     << "\",\n  \"git_sha\": \"" << ICC_NAVIGATOR_GIT_SHA << "\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
-    << escape(narrow(backgroundWasd ? wasdInput.diagnostics()
+    << escape(narrow(!(armed || moving ? backgroundMouse : lastSmooth) ? wasdInput.diagnostics()
                                     : backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
     << "\",\n  \"ingame_path\": " << (ingamePathEnabled ? "true" : "false")
@@ -3327,7 +3400,7 @@ void layout() {
   place(SHOLAZAR, 150, 272, 126, 28);
   place(LEVEL_FLIGHT_Z, 16, 304, 126, 20);
   place(SAVE_LEVELED, 150, 300, 126, 28);
-  place(HARVEST_DLL, 16, 332, side - 32, 22);
+  place(SMOOTH_FLIGHT, 16, 332, side - 32, 22);
   place(AVOID_MOBS, 16, 354, side - 32, 20);
   place(GATHER, 16, 376, 126, 32);
   place(STOP, 150, 376, 126, 32);
@@ -3420,10 +3493,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(GetDlgItem(h, LEVEL_FLIGHT_Z), BM_SETCHECK, BST_CHECKED, 0);
     child(L"BUTTON", L"Save leveled XML", SAVE_LEVELED, WS_TABSTOP);
     child(L"BUTTON", L"Start gathering", GATHER, WS_TABSTOP);
-    child(L"BUTTON", L"Harvest via DLL", HARVEST_DLL,
+    child(L"BUTTON", L"DLL smooth steering (flight)", SMOOTH_FLIGHT,
           BS_AUTOCHECKBOX | WS_TABSTOP);
-    SendMessageW(GetDlgItem(h, HARVEST_DLL), BM_SETCHECK, BST_CHECKED, 0);
-    EnableWindow(GetDlgItem(h, HARVEST_DLL), FALSE);
+    SendMessageW(GetDlgItem(h, SMOOTH_FLIGHT), BM_SETCHECK, BST_CHECKED, 0);
+
     harvestViaDll = true;
     child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
     child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
@@ -3611,10 +3684,6 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     }
-    case HARVEST_DLL:
-      SendMessageW(GetDlgItem(h, HARVEST_DLL), BM_SETCHECK, BST_CHECKED, 0);
-      harvestViaDll = true;
-      break;
     case SHOW_NPCS:
       showNpcs = SendMessageW(GetDlgItem(h, SHOW_NPCS), BM_GETCHECK, 0, 0) ==
                  BST_CHECKED;
