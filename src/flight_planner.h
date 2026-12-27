@@ -64,6 +64,97 @@ inline bool flightWorldClear(World &world, Position a, Position b) {
   return clear(0, 0) && clear(1.6f, 0) && clear(-1.6f, 0) && clear(0, 2.f);
 }
 
+// The final movement gate may reject an avoidance turn after the route
+// controller has already decided it is making progress. Observe that gate
+// separately, and keep an exit fixed while the character turns toward it.
+struct PatrolEscape {
+  Position target{}, anchor{};
+  uint64_t blockedAt = 0, started = 0, retryAt = 0;
+  unsigned attempt = 0;
+  bool active = false, vertical = false;
+
+  template <typename Clear>
+  bool update(Position here, Position goal, float facing, uint64_t now,
+              bool blocked, Clear clear) {
+    if (active) {
+      const bool done = flightPlanDist(here, target) <= 1.8f ||
+                        flightPlanDist(here, anchor) >= 6.f;
+      if (!done && now - started < 3200 && clear(here, target))
+        return true;
+      active = false;
+      blockedAt = 0;
+      retryAt = now + 180;
+      if (done)
+        attempt = 0;
+      return false;
+    }
+    if (!blocked) {
+      blockedAt = 0;
+      if (flightPlanDist(here, anchor) > 3.f)
+        attempt = 0;
+      return false;
+    }
+    if (!blockedAt || flightPlanDist(here, anchor) > 1.5f) {
+      blockedAt = now;
+      anchor = here;
+    }
+    if (now < retryAt || now - blockedAt < 320)
+      return false;
+    retryAt = now + 450;
+    const float yaw = std::atan2(goal.y - here.y, goal.x - here.x);
+    float best = -1e9f;
+    Position candidate{};
+    // Look around both sides, including back toward open air. Prefer an
+    // exit that also opens the next leg. Rotate failed choices on retry.
+    for (int i = 0; i < 12; ++i) {
+      const float angle = yaw + i * .523598776f;
+      Position end{here.x + 8.f * std::cos(angle),
+                   here.y + 8.f * std::sin(angle), here.z};
+      float shortPenalty = 0;
+      if (!clear(here, end)) {
+        end = {here.x + 4.f * std::cos(angle),
+               here.y + 4.f * std::sin(angle), here.z};
+        if (!clear(here, end))
+          continue;
+        shortPenalty = 4.f;
+      }
+      const float onward = std::atan2(goal.y - end.y, goal.x - end.x);
+      Position next{end.x + 8.f * std::cos(onward),
+                    end.y + 8.f * std::sin(onward), end.z};
+      float score = 3.f * std::cos(angle - yaw) + std::cos(angle - facing) - shortPenalty;
+      if (clear(end, next))
+        score += 5.f;
+      if (attempt && flightPlanDist(end, target) < 5.f)
+        score -= 12.f;
+      if (score > best) {
+        best = score;
+        candidate = end;
+      }
+    }
+    vertical = best < -1e8f;
+    if (vertical) {
+      // An overhead obstruction can make a short descent the only way out.
+      bool found = false;
+      for (float dz : {6.f, -5.f}) {
+        Position end{here.x, here.y, here.z + dz};
+        if (clear(here, end)) {
+          candidate = end;
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+        return false;
+    }
+    target = candidate;
+    ++attempt;
+    anchor = here;
+    started = now;
+    active = true;
+    return true;
+  }
+};
+
 // The inflated cruise grid can end several yards away from a low herb.
 // Use actual model/terrain rays to finish the last leg at full resolution.
 struct NodeApproach {
