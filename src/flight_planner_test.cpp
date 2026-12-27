@@ -164,6 +164,31 @@ static float maxAimJump(const std::vector<Position> &aims) {
 }
 
 int main() {
+  // Patrol stalled beside a palm after a successful harvest. A changing
+  // route goal must not cancel the side exit halfway through the turn.
+  {
+    Position here{4811.47f, 5138.55f, -58.f}, goal{4803.56f, 5139.74f, -58.f};
+    auto sideOnly = [](Position a, Position b) { return b.y < a.y - .1f; };
+    PatrolEscape exit;
+    assert(!exit.update(here, goal, 3.f, 100, true, sideOnly));
+    assert(exit.update(here, goal, 3.f, 450, true, sideOnly));
+    Position chosen = exit.target;
+    assert(chosen.y < here.y && !exit.vertical);
+    assert(exit.update(here, here, 1.f, 900, false, sideOnly));
+    assert(flightPlanDist(chosen, exit.target) == 0.f);
+    assert(!exit.update(chosen, goal, 1.f, 1350, false, sideOnly));
+    auto sealed = [](Position, Position) { return false; };
+    assert(!exit.update(here, goal, 0, 2000, true, sealed));
+    assert(!exit.update(here, goal, 0, 2400, true, sealed));
+    auto up = [](Position a, Position b) { return b.z > a.z; };
+    assert(exit.update(here, goal, 0, 3000, true, up));
+    assert(exit.vertical && exit.target.z > here.z);
+    assert(!exit.update(here, goal, 0, 3050, true, sealed));
+    assert(!exit.update(here, goal, 0, 3400, true, sideOnly));
+    assert(exit.update(here, goal, 0, 3800, true, sideOnly));
+    assert(!exit.update(here, goal, 0, 7100, true, sideOnly));
+  }
+
   // A snapped endpoint was behind the player, 9 yd short of the herb.
   const Position herb{5222.45f, 5578.92f, -92.795f};
   const Position stuck{5221.77f, 5568.5f, -86.3366f};
