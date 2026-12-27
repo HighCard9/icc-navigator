@@ -10,6 +10,7 @@ class SmoothFlight {
     uint64_t sent = 0;
     bool calibrated = false;
     int misses = 0;
+    float rate = 0;
 
     int step(float actual, float error, float dt, uint64_t now, bool pitch) {
       if (pending) {
@@ -18,6 +19,7 @@ class SmoothFlight {
           if (now - sent < 320)
             return 0;
           pending = 0;
+          rate = 0;
           ++misses;
           return 0;
         }
@@ -34,11 +36,18 @@ class SmoothFlight {
         misses = 0;
         pending = 0;
       }
-      if (std::abs(error) < std::max(.012f, .6f * gain) || misses >= 3)
+      if (std::abs(error) < std::max(.014f, .7f * gain) || misses >= 3) {
+        rate = 0;
         return 0;
-      const float limit = (pitch ? 1.05f : 2.1f) * dt;
-      const float delta = std::clamp(error * (1.f - std::exp(-7.f * dt)),
-                                     -limit, limit);
+      }
+      const float limit = pitch ? .86f : 1.85f;
+      const float target = std::clamp(error * 5.5f, -limit, limit);
+      if (target * rate < 0)
+        rate = 0;
+      const float ramp = (pitch ? 4.5f : 8.f) * dt;
+      rate += std::clamp(target - rate, -ramp, ramp);
+      const float delta = std::copysign(
+          std::min(std::abs(error) * .45f, std::abs(rate) * dt), error);
       const int cap = calibrated ? 48 : 6;
       pending = std::clamp(int(std::round(sign * delta / gain)), -cap, cap);
       if (!pending && std::abs(error) > gain)
