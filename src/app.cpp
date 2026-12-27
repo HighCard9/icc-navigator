@@ -107,6 +107,7 @@ VmapCollision plannerModels;
 spatial::World plannerWorld;
 spatial::FlightPathService flightPlanner;
 spatial::FlightPlan activeFlightPlan;
+spatial::ApproachProgress approachProgress;
 spatial::WorldHit lastSpatialHit;
 spatial::CorridorResult lastCorridor;
 Position lastFlightPlanGoal{};
@@ -1804,6 +1805,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     return;
   }
   if (cmd.phase != lastGatherPhase) {
+    approachProgress = {};
     invalidateFlightPlan();
     std::string stateReason =
         std::string(gatherPhaseName(cmd.phase)) + " | " + cmd.status;
@@ -1887,6 +1889,22 @@ void gatherTick(WowClient &client, uint64_t now) {
         gather.targetGuid()
             ? gatherHorizontal(client.state.position, gather.targetPosition())
             : 1e9f;
+    const bool nearNode = cmd.phase == GatherPhase::Descend &&
+                          gather.targetGuid() && client.state.flying &&
+                          nodeHoriz <= kFlightApproachHorizYards;
+    if (nearNode && approachProgress.expired(gather.targetGuid(),
+            gatherDistance3d(client.state.position, gather.targetPosition()), now)) {
+      invalidateFlightPlan();
+      gather.abandonAndAdvance(now, "No progress toward node. Rejoining.");
+      commandIdle();
+      moveDiag.event(now, "flight", "Node approach stalled for 6.5 seconds");
+      return;
+    }
+    if (!nearNode && cmd.phase != GatherPhase::Descend)
+      approachProgress = {};
+    const auto approach = nearNode && !launching && !fly.back
+        ? spatial::nodeApproach(world, client.state.position, gather.targetPosition())
+        : spatial::NodeApproach{};
     auto noteCorridor = [&](float top) {
       corridorTop = std::max(corridorTop, top);
       haveCorridor = true;
@@ -1905,7 +1923,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       sampleAim.y = client.state.position.y +
                     (sampleAim.y - client.state.position.y) * scale;
     }
-    for (int s = 1; !launching && s <= 8; ++s) {
+    for (int s = 1; !launching && !nearNode && s <= 8; ++s) {
       refreshHarvestHeartbeat();
       const float t = float(s) / 8.f;
       const float cx =
@@ -1953,7 +1971,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     FlightProbeHit probes[18]{};
     int probeCount = 0;
     bool avoided = false;
-    if (!launching && vmaps.loaded()) {
+    if (!launching && !approach.clear && vmaps.loaded()) {
       const float aimYaw =
           std::atan2(fly.aim.y - client.state.position.y,
                      fly.aim.x - client.state.position.x);
@@ -2018,80 +2036,24 @@ void gatherTick(WowClient &client, uint64_t now) {
         vmaps.rememberHit(none);
       }
     }
-    if (!launching && !fly.back && client.state.flying &&
-        cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
-        nodeHoriz <= kFlightApproachHorizYards) {
-      Position node = gather.targetPosition();
-      Position ring[9];
-      bool clear[9];
-      ring[0] = node;
-      clear[0] = true;
-      if (vmaps.loaded()) {
-        Position sky{node.x, node.y, node.z + 160.f};
-        Position low{node.x, node.y, node.z + 2.0f};
-        clear[0] = !vmaps.raycast(sky, low).hit;
-      }
-      if (terrain.enabled())
-        clear[0] = clear[0] && world.landingColumnClear(node);
-      refreshHarvestHeartbeat();
-      for (int i = 0; i < 8; ++i) {
-        const float a = float(i) * 0.78539816f;
-        ring[i + 1] = {node.x + 3.0f * std::cos(a), node.y + 3.0f * std::sin(a),
-                       node.z};
-        clear[i + 1] = true;
-        if (vmaps.loaded()) {
-          Position sky{ring[i + 1].x, ring[i + 1].y, ring[i + 1].z + 160.f};
-          Position low{ring[i + 1].x, ring[i + 1].y, ring[i + 1].z + 2.0f};
-          clear[i + 1] = !vmaps.raycast(sky, low).hit;
-        }
-        if (terrain.enabled())
-          clear[i + 1] = clear[i + 1] && world.landingColumnClear(ring[i + 1]);
-      }
-      if (std::none_of(clear, clear + 9, [](bool ok) { return ok; })) {
-        gather.abandonAndAdvance(now, "No clear landing column. Rejoining.");
-        commandIdle();
-        moveDiag.event(now, "flight", "All nine landing columns obstructed");
-        return;
-      }
-      Position drop = flightClearDropPoint(node, ring, clear, 9);
-      fly.aim.x = drop.x;
-      fly.aim.y = drop.y;
-      // Final descent must be allowed below the cruise floor. Clamping the
-      // drop goal to terrain+14 yd left the character hovering above the node.
-      const auto dropGround = world.groundAt(drop.x, drop.y);
-      const float surface =
-          dropGround.terrain.known && !dropGround.terrain.hole
-              ? dropGround.terrain.z
-              : node.z;
-      fly.aim.z = std::max(node.z, surface) + 2.4f;
-      // Align with the clear column before committing to a vertical drop.
-      // A ring point is 3 yd off center, so keep the final error below 1 yd.
-      const float error = gatherHorizontal(client.state.position, drop);
-      const bool centered = error <= (clear[0] ? 2.5f : 1.f);
-      const float dropDz = client.state.position.z - node.z;
-      if (centered && nodeHoriz <= 4.f && flightCanCommitLand(error, dropDz) &&
-          client.state.position.z >= node.z - 1.f) {
-        fly.state = FlightSubState::Land;
-        avoided = false;
-      } else {
-        fly.state = FlightSubState::Descend;
-        if (!centered && client.state.position.z + 1.5f < surface +
-                                                           kFlightCruiseClearYards) {
-          fly.ascend = true;
-          fly.descend = false;
-        } else {
-          fly.descend = client.state.position.z > fly.aim.z + 0.8f;
-          fly.ascend = false;
-        }
-      }
-      refreshHarvestHeartbeat();
+    if (approach.clear) {
+      // Never let a cached, snapped cruise endpoint override a clear herb.
+      fly.aim = approach.aim;
+      const float dz = client.state.position.z - gather.targetPosition().z;
+      const bool land = approach.centered && flightCanCommitLand(nodeHoriz, dz);
+      fly.state = land ? FlightSubState::Land : FlightSubState::Descend;
+      fly.ascend = !land && fly.aim.z > client.state.position.z + .8f;
+      fly.descend = land || client.state.position.z > fly.aim.z + .8f;
+      fly.status = land ? "Landing at node." : "Direct node approach.";
+      if (lastFlightCmd.status != fly.status)
+        moveDiag.event(now, "flight", fly.status);
+    } else if (nearNode && !launching && !fly.back) {
+      // A blocked landing leg needs a detour even inside the old 6 yd cutoff.
+      fly.state = FlightSubState::Descend;
     }
-    const bool finalDrop =
-        cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
-        nodeHoriz <= 6.f && fly.state != FlightSubState::StuckRecover;
     bool holdFlight = false;
     const Position here = client.state.position;
-    const bool follow = !launching && client.state.flying && !finalDrop && !fly.back &&
+    const bool follow = !launching && client.state.flying && !approach.clear && !fly.back &&
                         (fly.state == FlightSubState::Cruise ||
                          fly.state == FlightSubState::Descend);
     if (follow) {
@@ -2108,7 +2070,10 @@ void gatherTick(WowClient &client, uint64_t now) {
       const Position goal = limit(avoided ? routeAim : fly.aim, 64.f);
       auto usable = [&](const spatial::FlightPlan &plan) {
         return plan.valid && plan.points.size() >= 2 &&
-               spatial::flightPlanDist(plan.goal, goal) <= 20.f &&
+               spatial::flightPlanDist(plan.goal, goal) <= (nearNode ? 4.f : 20.f) &&
+               (!nearNode || !plan.partial ||
+                spatial::flightPlanDist(plan.points.back(), goal) + 1.f <
+                    spatial::flightPlanDist(here, goal)) &&
                spatial::flightDistanceToPath(here, plan.points) <=
                    spatial::kFlightReplanDriftYards &&
                spatial::flightPlanDist(here, plan.points.back()) > 1.f;
@@ -2156,7 +2121,8 @@ void gatherTick(WowClient &client, uint64_t now) {
       if (!activeFlightPlan.valid) {
         // Continue along a short checked chord while the worker warms up.
         fly.aim = limit(fly.aim, 8.f);
-        holdFlight = !spatial::flightWorldClear(world, here, fly.aim);
+        holdFlight = (nearNode && !avoided) ||
+                     !spatial::flightWorldClear(world, here, fly.aim);
         if (holdFlight) {
           fly.ascend = fly.descend = false;
           fly.status = "Holding for a clear flight path.";
@@ -2204,6 +2170,9 @@ void gatherTick(WowClient &client, uint64_t now) {
             moveDiag.event(now, "flight", fly.status);
         }
       }
+    } else if (approach.clear && approach.centered) {
+      fly.forward = false;
+      fly.headingError = 0;
     } else if (!avoided && fly.state == FlightSubState::Land &&
                client.state.flying) {
       fly.headingError = 0;
@@ -2215,6 +2184,13 @@ void gatherTick(WowClient &client, uint64_t now) {
                                             client.state.facing);
       fly.forward = !holdFlight && cmd.moving && fly.state != FlightSubState::Ascend &&
                     std::abs(fly.headingError) <= WasdSteering::kSharp;
+    }
+    // During a turn the steering backend can hold W. Do not descend
+    // vertically into a ledge just because the diagonal is unobstructed.
+    if (approach.clear && !approach.centered && fly.descend) {
+      Position below{here.x, here.y, std::max(fly.aim.z, here.z - 4.f)};
+      if (!world.segmentClear(here, below))
+        fly.descend = false;
     }
     fly.dist3d = gatherDistance3d(here, fly.aim);
     headingError = fly.headingError;
