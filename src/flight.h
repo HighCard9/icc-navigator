@@ -202,6 +202,38 @@ class FlightController {
     return haveLast_ && lastMoveAt_ && now >= lastMoveAt_ &&
            now - lastMoveAt_ >= kFlightStuckMs;
   }
+  bool recoverIfStalled(const FlightObservation &obs, FlightCommand &cmd,
+                        uint64_t now) {
+    noteMotion(obs.position, now);
+    if (obs.flying && stalled(now) && state_ != FlightSubState::StuckRecover) {
+      state_ = FlightSubState::StuckRecover;
+      recoverUntil_ = now + kFlightRecoverMs;
+      lastEvent_ = "stuck";
+      cmd.event = "stuck";
+    }
+    if (state_ != FlightSubState::StuckRecover)
+      return false;
+    cmd.state = FlightSubState::StuckRecover;
+    cmd.forward = false;
+    cmd.descend = false;
+    cmd.ascend = true;
+    cmd.back = true;
+    cmd.headingError = 0.8f;
+    cmd.status = "Flight snag; backing out and climbing to clear sky.";
+    if (now >= recoverUntil_ && !stalled(now)) {
+      state_ = FlightSubState::Ascend;
+      lastEvent_ = "recover";
+      cmd.event = "recover";
+      cmd.status = "Cleared the flight snag; climbing again.";
+      cmd.back = false;
+    } else if (now >= recoverUntil_) {
+      recoverUntil_ = now + kFlightRecoverMs;
+    }
+    cmd.state = state_ == FlightSubState::StuckRecover
+                    ? FlightSubState::StuckRecover
+                    : state_;
+    return state_ == FlightSubState::StuckRecover;
+  }
 
 public:
   void reset() {
@@ -227,31 +259,8 @@ public:
     cmd.headingError = flightHeadingError(obs.position, aim, obs.facing);
     applyVertical(cmd, aim.z - obs.position.z, now);
     cmd.forward = allowForward && std::abs(cmd.headingError) <= WasdSteering::kSharp;
-    noteMotion(obs.position, now);
-    if (obs.flying && stalled(now) && state_ != FlightSubState::StuckRecover) {
-      state_ = FlightSubState::StuckRecover;
-      recoverUntil_ = now + kFlightRecoverMs;
-      lastEvent_ = "stuck";
-      cmd.event = "stuck";
-    }
-    if (state_ == FlightSubState::StuckRecover) {
-      cmd.state = FlightSubState::StuckRecover;
-      cmd.forward = false;
-      cmd.descend = false;
-      cmd.ascend = true;
-      cmd.back = now < recoverUntil_ && now + 700 >= recoverUntil_;
-      cmd.status = "Flight snag; ascending clear of the obstacle.";
-      if (now >= recoverUntil_ && !stalled(now)) {
-        state_ = FlightSubState::Cruise;
-        lastEvent_ = "recover";
-        cmd.event = "recover";
-        cmd.status = "Cleared the flight snag; resuming cruise.";
-      } else if (now >= recoverUntil_) {
-        recoverUntil_ = now + kFlightRecoverMs;
-      }
-      cmd.state = state_;
+    if (recoverIfStalled(obs, cmd, now))
       return cmd;
-    }
     cmd.state = state_;
     return cmd;
   }
@@ -297,12 +306,13 @@ public:
       state_ = FlightSubState::Ascend;
       cmd.state = state_;
       cmd.ascend = true;
-      cmd.forward = std::abs(flightHeadingError(obs.position, cruiseAim,
-                                                obs.facing)) <= 0.7f;
+      cmd.forward = false;
       cmd.headingError = flightHeadingError(obs.position, cruiseAim, obs.facing);
       cmd.status = "Ascending clear of ground and trees.";
       lastEvent_ = "ascend";
       cmd.event = cmd.event.empty() ? "ascend" : cmd.event;
+      if (recoverIfStalled(obs, cmd, now))
+        return cmd;
       return cmd;
     }
     state_ = FlightSubState::Cruise;
@@ -393,6 +403,8 @@ public:
       cmd.status = "Landing to harvest.";
       lastEvent_ = "land";
       cmd.event = "land";
+      if (recoverIfStalled(obs, cmd, now))
+        return cmd;
       return cmd;
     }
     state_ = FlightSubState::Descend;

@@ -29,6 +29,18 @@ static NearbyObject herb(uint64_t guid, uint32_t entry, Position p) {
   return o;
 }
 
+static NearbyObject otherPlayer(uint64_t guid, Position p, uint32_t faction) {
+  NearbyObject o;
+  o.guid = guid;
+  o.type = 4;
+  o.entry = 0;
+  o.position = p;
+  o.positioned = true;
+  o.faction = faction;
+  o.health = 100;
+  return o;
+}
+
 static NearbyObject hostile(uint64_t guid, Position p, uint64_t target = 0) {
   NearbyObject o;
   o.guid = guid;
@@ -1468,7 +1480,7 @@ int main() {
   }
   assert(meleeFight.phase() == GatherPhase::Combat);
   assert(fightClose.moving);
-  assert(!fightClose.attack);
+  assert(fightClose.attack && fightClose.attackGuid == 82);
   assert(std::fabs(fightClose.goal.x - 12.f) < 0.01f);
 
   // Loot left open must not silence the harvest watchdog.
@@ -1932,6 +1944,142 @@ int main() {
   assert(herbForm.phase() == GatherPhase::Takeoff ||
          herbForm.phase() == GatherPhase::Patrol);
 
+  // Another player near a node, friendly or hostile, means skip that node.
+  GatherController contested;
+  contested.setLoop(loop);
+  contested.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot contestedScan;
+  contestedScan.valid = true;
+  contestedScan.objects = {herb(601, 1617, at(8, 0)), herb(602, 1617, at(8, 18)),
+                           otherPlayer(701, at(9, 0), 1),
+                           otherPlayer(1, at(8, 0), 1)};
+  player.guid = 1;
+  player.position = at(0, 0);
+  player.mounted = false;
+  player.canFly = false;
+  player.flying = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  obs = {player, contestedScan};
+  obs.harvestStopped = true;
+  contested.start(0, player.position);
+  contested.step(obs, 10, route, pick);
+  assert(contested.targetGuid() == 602);
+
+  GatherController hostileContest;
+  hostileContest.setLoop(loop);
+  hostileContest.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot hostileScan;
+  hostileScan.valid = true;
+  hostileScan.objects = {herb(603, 1617, at(8, 0)),
+                         otherPlayer(702, at(8.5f, 1.f), 2)};
+  obs = {player, hostileScan};
+  hostileContest.start(0, player.position);
+  hostileContest.step(obs, 10, route, pick);
+  assert(hostileContest.targetGuid() != 603);
+  assert(hostileContest.phase() == GatherPhase::Patrol ||
+         hostileContest.phase() == GatherPhase::Rejoin);
+
+  GatherController descendContest;
+  descendContest.setLoop(flyLoop);
+  descendContest.setFlyingRoute(true);
+  descendContest.setProfession(GatherProfession::Herbalism);
+  descendContest.setMountEnabled(true);
+  NearbySnapshot descendScan;
+  descendScan.valid = true;
+  descendScan.objects = {herb(604, 1618, at(20, 0, 4))};
+  player.position = at(8, 0, 30);
+  player.flying = true;
+  player.canFly = true;
+  player.mounted = false;
+  obs = {player, descendScan};
+  obs.flying = true;
+  descendContest.start(0, player.position);
+  descendContest.step(obs, 10, route, pick);
+  descendContest.step(obs, 40, route, pick);
+  assert(descendContest.targetGuid() == 604);
+  descendScan.objects.push_back(otherPlayer(703, at(21, 0, 4), 1));
+  obs.scan = descendScan;
+  descendContest.step(obs, 80, route, pick);
+  assert(descendContest.targetGuid() != 604);
+
+  // Close node combat exits Flight Form before startattack.
+  GatherController formFight;
+  formFight.setLoop(flyLoop);
+  formFight.setFlyingRoute(true);
+  formFight.setProfession(GatherProfession::Herbalism);
+  formFight.setMountEnabled(true);
+  NearbySnapshot formFightScan;
+  formFightScan.valid = true;
+  formFightScan.objects = {herb(605, 1618, at(4, 0, 4)),
+                           hostile(97, at(4.4f, 0.4f, 4), 1)};
+  player.guid = 1;
+  player.position = at(3, 0, 4);
+  player.facing = 0;
+  player.mounted = false;
+  player.canFly = true;
+  player.flying = false;
+  player.inCombat = true;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.gatherValid = true;
+  obs = {player, formFightScan};
+  obs.harvestStopped = true;
+  obs.flying = false;
+  formFight.start(0, player.position);
+  formFight.step(obs, 10, route, pick);
+  auto formFightTick = formFight.step(obs, 40, route, pick);
+  assert(formFight.phase() == GatherPhase::Combat);
+  assert(formFightTick.mount);
+  assert(!formFightTick.attack);
+  assert(!formFightTick.faceNode);
+  player.canFly = false;
+  obs.player = player;
+  formFightTick = formFight.step(obs, 80, route, pick);
+  assert(formFight.phase() == GatherPhase::Combat);
+  assert(!formFightTick.mount);
+  assert(formFightTick.attack && formFightTick.attackGuid == 97);
+  assert(formFightTick.faceNode);
+
+  // A close attacker between melee and 10 yd still gets startattack.
+  GatherController midFight;
+  midFight.setLoop(loop);
+  midFight.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot midScan;
+  midScan.valid = true;
+  midScan.objects = {herb(606, 1617, at(4, 0)), hostile(98, at(11.2f, 0), 1)};
+  player.position = at(3, 0);
+  player.canFly = false;
+  player.mounted = false;
+  player.inCombat = true;
+  obs = {player, midScan};
+  obs.harvestStopped = true;
+  midFight.start(0, player.position);
+  midFight.step(obs, 10, route, pick);
+  auto midTick = midFight.step(obs, 40, route, pick);
+  assert(midFight.phase() == GatherPhase::Combat);
+  assert(midTick.attack && midTick.attackGuid == 98);
+
+  // Combat with no close attacker does not sit forever.
+  GatherController emptyFight;
+  emptyFight.setLoop(loop);
+  emptyFight.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot emptyScan;
+  emptyScan.valid = true;
+  emptyScan.objects = {herb(607, 1617, at(4, 0)), hostile(99, at(4.3f, 0), 1)};
+  player.position = at(3, 0);
+  player.inCombat = true;
+  obs = {player, emptyScan};
+  emptyFight.start(0, player.position);
+  emptyFight.step(obs, 10, route, pick);
+  emptyFight.step(obs, 40, route, pick);
+  assert(emptyFight.phase() == GatherPhase::Combat);
+  emptyScan.objects = {herb(607, 1617, at(4, 0))};
+  obs.scan = emptyScan;
+  auto resumedHarvest = emptyFight.step(obs, 3000, route, pick);
+  assert(emptyFight.phase() != GatherPhase::Combat);
+  assert(!resumedHarvest.attack);
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
@@ -1944,5 +2092,7 @@ int main() {
                "DLL retry backoff, airborne route hold, tick-gap heartbeat, "
                "flying takeoff/descend/remount transitions, and ignoring "
                "distant aggro during node harvest, Sholazar seam wrap, "
-               "underground node filtering, and Flight Form exit before mining\n";
+               "underground node filtering, Flight Form exit before mining, "
+               "skipping nodes with another player nearby, and exiting Flight "
+               "Form before close node combat\n";
 }

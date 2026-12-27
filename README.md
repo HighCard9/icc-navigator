@@ -1,7 +1,7 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.19.2 experimental** smooths cruise altitude, flies over nodes before descending, probes VMaps and terrain so cruise and node approach climb or steer around trees, lands on a clear drop-in point, exits Flight Form before mining a vein while herbs stay in form, recovers if flight ends far from a node, and harvests through distant aggro instead of chasing it.
+Version **0.19.3 experimental** levels noisy flying-route Z into flat cruise plateaus, skips a node when another player is already there, exits Flight Form before mining or close node combat, and keeps the 0.19.2 tree avoidance and harvest fixes.
 
 ## Flying routes in 0.19.0
 

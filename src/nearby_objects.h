@@ -117,7 +117,7 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
       }
       continue;
     }
-    if (o.type != 3 && o.type != 5 && o.type != 6)
+    if (o.type != 3 && o.type != 4 && o.type != 5 && o.type != 6)
       continue;
     if (!o.guid || !get(address + 8, fields) || !pointerOK(fields)) {
       ++s.skipped;
@@ -129,10 +129,24 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
     uint64_t descriptorGuid = 0;
     bool ok = get(fields, descriptorGuid) && descriptorGuid == o.guid &&
               get(uint64_t(fields) + 0xc, o.entry);
-    const bool identified = ok && o.entry;
+    const bool identified = ok && (o.entry || o.type == 4);
     const char *failed = identified ? "position/facing unavailable or invalid"
                                     : "entry/GUID unavailable";
-    if (o.type == 3) {
+    if (o.type == 4) {
+      uint64_t transport = 0;
+      bool transportRead = get(address + 0x790, transport);
+      bool world = transportRead && !transport;
+      if (!world)
+        failed = transportRead ? "vehicle/transport-relative player position"
+                               : "player transport read unavailable";
+      ok = ok && world && get(address + 0x798, o.position) &&
+           get(address + 0x7a8, o.facing) && validWorldPosition(o.position) &&
+           std::isfinite(o.facing);
+      o.positioned = ok;
+      uint32_t faction = 0;
+      if (ok && get(uint64_t(fields) + 0xdc, faction))
+        o.faction = faction;
+    } else if (o.type == 3) {
       uint64_t transport = 0;
       bool transportRead = get(address + 0x790, transport);
       bool world = transportRead && !transport;
@@ -239,15 +253,16 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
       issue(o, failed);
       continue;
     }
-    const float range = o.type == 5 ? 180.f : 150.f;
-    // GameObjects use horizontal range so a flying gatherer still sees nodes
-    // on the ground under the cruise path. Units keep the 3D cutoff.
+    const float range = (o.type == 5 || o.type == 4) ? 180.f : 150.f;
+    // GameObjects and other players use horizontal range so a flying gatherer
+    // still sees a node, and anyone standing on it, under the cruise path.
     const float distSq =
-        o.type == 5 ? ((o.position.x - player.position.x) *
-                           (o.position.x - player.position.x) +
-                       (o.position.y - player.position.y) *
-                           (o.position.y - player.position.y))
-                    : objectDistanceSquared(o.position, player.position);
+        (o.type == 5 || o.type == 4)
+            ? ((o.position.x - player.position.x) *
+                   (o.position.x - player.position.x) +
+               (o.position.y - player.position.y) *
+                   (o.position.y - player.position.y))
+            : objectDistanceSquared(o.position, player.position);
     if (o.positioned && o.entry != 36612 && distSq > range * range) {
       ++s.outOfRange;
       continue;

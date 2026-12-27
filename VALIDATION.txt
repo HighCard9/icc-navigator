@@ -1,3 +1,21 @@
+ICC Navigator 0.19.3 -- leveled flying Z, player contest skip, form exit before combat
+
+CHANGES
+Flying GathererProfile loads convert noisy recorded Z into constant-Z cruise
+plateaus, with a climb lead-in before a higher plateau and one descent after
+a ridge. Level flight Z defaults on. Save leveled XML exports the converted
+route. When terrain or VMaps are loaded, plateau floors stay above ground and
+canopy clearance. A node with any other player within 14 yards is skipped.
+Close node combat exits Flight Form before facing and startattack.
+Takeoff climbs straight up before pushing forward, and a 3D stall during
+ascend, descend, or land backs out and climbs clear. Flying ticks prepare
+VMap and terrain tiles and record probe hits. Combat startattacks a close
+attacker within 10 yards and leaves combat if no close attacker remains.
+
+VERIFICATION
+Linux `bash check-linux.sh` is the regression gate for this version.
+Windows binaries are cross-compiled with Zig 0.13.0.
+
 ICC Navigator 0.19.2 -- smooth cruise Z, fly-over approach, VMap climb, Land recovery
 
 CHANGES

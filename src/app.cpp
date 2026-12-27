@@ -17,6 +17,7 @@
 #include "gather.h"
 #include "gatherer_profile.h"
 #include "flight.h"
+#include "flight_level.h"
 #include "harvest_bridge.h"
 #include "harvest_attach.h"
 #include "harvest_retry.h"
@@ -61,7 +62,8 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               SHOW_NAVMESH = 148, HARVEST_DLL = 149, ADVANCED = 150,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
               TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
-              MOUNT_KEY = 157, SHOLAZAR = 158;
+              MOUNT_KEY = 157, SHOLAZAR = 158, LEVEL_FLIGHT_Z = 159,
+              SAVE_LEVELED = 160;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -113,6 +115,8 @@ MotionCommand lastMotionCmd;
 GatherController gather;
 PatrolLoop patrol;
 bool flyingRoute = false;
+bool levelFlightZ = true;
+GathererProfile rawFlyingProfile;
 FlightCommand lastFlightCmd;
 RoutedPatrolLoop routedPatrol;
 MovementDiag moveDiag;
@@ -943,6 +947,7 @@ void movementControls() {
        {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH, EXPORT,
         ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305,
         LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, SHOLAZAR,
+        LEVEL_FLIGHT_Z, SAVE_LEVELED,
         PROFESSION,
         INTERACT_KEY, MOUNT_KEY, HARVEST_DLL, TOGGLE_HERBS, TOGGLE_MINING,
         TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS})
@@ -1242,6 +1247,52 @@ void snapPatrolToMesh() {
   patrol.setPoints(std::move(snapped));
   gather.setLoop(patrol);
 }
+float flyingObstacleFloor(Position point) {
+  float floor = point.z;
+  nav.prepare(point, 250.f);
+  Position ground{};
+  if (nav.pick(point.x, point.y, point.z + 60.f, ground) ||
+      nav.pick(point.x, point.y, point.z, ground))
+    floor = std::max(floor, ground.z + kFlightSafeClearYards);
+  if (vmaps.loaded()) {
+    vmaps.prepare(point);
+    auto canopy =
+        vmaps.raycast({point.x, point.y, point.z + 80.f},
+                      {point.x, point.y, point.z - 24.f});
+    if (canopy.hit)
+      floor = std::max(floor, canopy.point.z + kFlightSafeClearYards);
+  }
+  return floor;
+}
+bool applyFlyingProfile(const GathererProfile &profile, std::wstring &status) {
+  rawFlyingProfile = profile;
+  GathererProfile use = profile;
+  std::string summary;
+  if (levelFlightZ && profile.flying) {
+    FlightFloorFn floor;
+    if (nav.mesh() || vmaps.loaded())
+      floor = flyingObstacleFloor;
+    auto leveled = levelFlyingRoute(profile, floor);
+    use = leveled.profile;
+    summary = leveled.summary;
+    log(widen("Leveled flight Z: " + summary));
+    navigatorLog().write("flight", "leveled " + summary);
+  }
+  if (!applyGathererProfile(use, patrol))
+    return false;
+  flyingRoute = profile.flying;
+  gather.setFlyingRoute(flyingRoute);
+  gather.setLoop(patrol);
+  status = flyingRoute
+               ? (levelFlightZ ? L"Flying route loaded and Z leveled. "
+                               : L"Flying GathererProfile loaded. ")
+               : L"Patrol loop loaded.";
+  if (!summary.empty())
+    status += widen(summary);
+  else if (flyingRoute)
+    status += L"Set a flying mount key, then Start gathering.";
+  return true;
+}
 void framePatrol() {
   if (patrol.points().empty())
     return;
@@ -1323,8 +1374,13 @@ void startGather() {
     SetWindowTextW(movementLabel, movementStatus.c_str());
     log(movementStatus);
     moveDiag.reset(movementModeName());
+    nav.prepare(client.state.position, 900.f);
+    if (vmaps.loaded())
+      vmaps.prepare(client.state.position);
     moveDiag.event(GetTickCount64(), "flight",
-                   "flying gather route armed; ground navmesh skipped");
+                   std::string("flying gather route armed; ground route skipped; ") +
+                       (vmaps.loaded() ? "VMaps ready" : "VMaps missing") +
+                       "; nav tiles " + std::to_string(nav.tileCount()));
     return;
   }
   snapPatrolToMesh();
@@ -1552,7 +1608,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     fly.dist3d = gatherDistance3d(client.state.position, cmd.goal);
     fly.headingError =
         flightHeadingError(client.state.position, cmd.goal, client.state.facing);
-    fly.forward = cmd.moving && std::abs(fly.headingError) <= WasdSteering::kSharp;
+    fly.forward = cmd.moving;
     fly.ascend = cmd.ascend;
     fly.descend = cmd.descend;
     fly.back = cmd.back;
@@ -1650,17 +1706,18 @@ void gatherTick(WowClient &client, uint64_t now) {
       }
       auto avoid = chooseFlightClearance(client.state.position, fly.aim,
                                          client.state.facing, probes, probeCount);
-      if (avoid.blocked) {
-        avoided = true;
-        if (nearestHit.hit) {
-          nearestHit.obstacleTop = avoid.obstacleTop;
-          vmaps.rememberHit(nearestHit);
-        }
-        applyFlightAvoidance(fly, client.state.position, avoid);
+      if (nearestHit.hit) {
+        vmaps.rememberHit(nearestHit);
         lastMotionCmd.vmapHit = nearestHit.model.empty() ? "flight obstacle"
                                                          : nearestHit.model;
+      }
+      if (avoid.blocked) {
+        avoided = true;
+        if (nearestHit.hit)
+          nearestHit.obstacleTop = avoid.obstacleTop;
+        applyFlightAvoidance(fly, client.state.position, avoid);
         moveDiag.event(now, "flight", fly.status);
-      } else {
+      } else if (!nearestHit.hit) {
         VmapHit none{};
         vmaps.rememberHit(none);
       }
@@ -1692,8 +1749,11 @@ void gatherTick(WowClient &client, uint64_t now) {
       fly.aim.x = drop.x;
       fly.aim.y = drop.y;
     }
-    if (!avoided && gather.flightState() == FlightSubState::Land &&
-        client.state.flying) {
+    if (fly.back || fly.state == FlightSubState::StuckRecover) {
+      fly.forward = false;
+      fly.headingError = 0.8f;
+    } else if (!avoided && gather.flightState() == FlightSubState::Land &&
+               client.state.flying) {
       fly.headingError = 0;
       fly.forward = false;
       fly.descend = true;
@@ -1701,8 +1761,8 @@ void gatherTick(WowClient &client, uint64_t now) {
     } else {
       fly.headingError = flightHeadingError(client.state.position, fly.aim,
                                             client.state.facing);
-      fly.forward =
-          cmd.moving && std::abs(fly.headingError) <= WasdSteering::kSharp;
+      fly.forward = cmd.moving && fly.state != FlightSubState::Ascend &&
+                    std::abs(fly.headingError) <= WasdSteering::kSharp;
     }
     headingError = fly.headingError;
     forward = fly.forward;
@@ -3265,14 +3325,16 @@ void layout() {
   place(LOOP_CLEAR, 150, 236, 126, 28);
   place(HILLSBRAD, 16, 272, 126, 28);
   place(SHOLAZAR, 150, 272, 126, 28);
-  place(HARVEST_DLL, 16, 310, side - 32, 22);
-  place(AVOID_MOBS, 16, 332, side - 32, 20);
-  place(GATHER, 16, 354, 126, 32);
-  place(STOP, 150, 354, 126, 32);
-  place(EXPORT, 16, 384, side - 32, 30);
-  place(200, 16, 422, side - 32, 36);
-  place(204, 16, 460, side - 32, 56);
-  place(201, 16, 518, side - 32, 48);
+  place(LEVEL_FLIGHT_Z, 16, 304, 126, 20);
+  place(SAVE_LEVELED, 150, 300, 126, 28);
+  place(HARVEST_DLL, 16, 332, side - 32, 22);
+  place(AVOID_MOBS, 16, 354, side - 32, 20);
+  place(GATHER, 16, 376, 126, 32);
+  place(STOP, 150, 376, 126, 32);
+  place(EXPORT, 16, 412, side - 32, 30);
+  place(200, 16, 446, side - 32, 36);
+  place(204, 16, 484, side - 32, 56);
+  place(201, 16, 542, side - 32, 48);
   place(ADVANCED, 16, 640, side - 32, 28);
   place(DETACH, 16, 676, side - 32, 26);
   place(INTERACT_KEY, 16, 708, 80, 24);
@@ -3353,6 +3415,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Load loop", LOOP_LOAD, WS_TABSTOP);
     child(L"BUTTON", L"Hillsbrad loop", HILLSBRAD, WS_TABSTOP);
     child(L"BUTTON", L"Sholazar fly", SHOLAZAR, WS_TABSTOP);
+    child(L"BUTTON", L"Level flight Z", LEVEL_FLIGHT_Z,
+          BS_AUTOCHECKBOX | WS_TABSTOP);
+    SendMessageW(GetDlgItem(h, LEVEL_FLIGHT_Z), BM_SETCHECK, BST_CHECKED, 0);
+    child(L"BUTTON", L"Save leveled XML", SAVE_LEVELED, WS_TABSTOP);
     child(L"BUTTON", L"Start gathering", GATHER, WS_TABSTOP);
     child(L"BUTTON", L"Harvest via DLL", HARVEST_DLL,
           BS_AUTOCHECKBOX | WS_TABSTOP);
@@ -3617,26 +3683,37 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
       int mapId = mapProfiles[selectedMap].id;
       bool loadedFlying = false;
-      if (GetOpenFileNameW(&of) &&
-          loadPatrolOrGathererProfile(narrow(file), mapId, patrol,
-                                      loadedFlying)) {
-        flyingRoute = loadedFlying;
-        gather.setFlyingRoute(flyingRoute);
-        if (flyingRoute)
-          mapId = 571;
-        int idx = mapProfileIndex(mapId);
-        if (idx >= 0 && idx != selectedMap) {
-          selectedMap = idx;
-          SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
-          loadMap();
-        }
-        snapPatrolToMesh();
-        gather.setLoop(patrol);
-        framePatrol();
-        routeStatus = flyingRoute
-                          ? L"Flying GathererProfile loaded. Set a flying mount "
-                            L"key, then Start gathering."
-                          : L"Patrol loop loaded.";
+      if (GetOpenFileNameW(&of)) {
+        const std::string path = narrow(file);
+        std::ifstream preview(path);
+        std::ostringstream previewText;
+        previewText << preview.rdbuf();
+        if (looksLikeGathererProfile(previewText.str())) {
+          auto profile = parseGathererProfileXml(previewText.str());
+          if (profile.flying)
+            mapId = 571;
+          int idx = mapProfileIndex(mapId);
+          if (idx >= 0 && idx != selectedMap) {
+            selectedMap = idx;
+            SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
+            loadMap();
+          }
+          if (applyFlyingProfile(profile, routeStatus)) {
+            loadedFlying = profile.flying;
+            framePatrol();
+          }
+          else
+            routeStatus = L"Could not load a closed patrol loop or flying XML.";
+        } else if (loadPatrolOrGathererProfile(path, mapId, patrol,
+                                               loadedFlying)) {
+          flyingRoute = loadedFlying;
+          gather.setFlyingRoute(flyingRoute);
+          snapPatrolToMesh();
+          gather.setLoop(patrol);
+          framePatrol();
+          routeStatus = L"Patrol loop loaded.";
+        } else
+          routeStatus = L"Could not load a closed patrol loop or flying XML.";
       } else
         routeStatus = L"Could not load a closed patrol loop or flying XML.";
       showRouteStatus();
@@ -3662,6 +3739,45 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       movementControls();
       break;
     }
+    case LEVEL_FLIGHT_Z:
+      levelFlightZ = SendMessageW(GetDlgItem(h, LEVEL_FLIGHT_Z), BM_GETCHECK, 0,
+                                  0) == BST_CHECKED;
+      if (rawFlyingProfile.valid && rawFlyingProfile.flying) {
+        applyFlyingProfile(rawFlyingProfile, routeStatus);
+        framePatrol();
+      }
+      else
+        routeStatus = levelFlightZ ? L"Level flight Z is on."
+                                   : L"Level flight Z is off; raw XML Z is kept.";
+      showRouteStatus();
+      break;
+    case SAVE_LEVELED: {
+      if (!rawFlyingProfile.valid || !rawFlyingProfile.flying) {
+        routeStatus = L"Load a flying GathererProfile before saving leveled XML.";
+        showRouteStatus();
+        break;
+      }
+      FlightFloorFn floor;
+      if (nav.mesh() || vmaps.loaded())
+        floor = flyingObstacleFloor;
+      auto leveled = levelFlyingRoute(rawFlyingProfile, floor);
+      wchar_t file[MAX_PATH] = L"leveled-flying.xml";
+      OPENFILENAMEW of{};
+      of.lStructSize = sizeof(of);
+      of.hwndOwner = mainWindow;
+      of.lpstrFilter = L"GathererProfile XML\0*.xml\0\0";
+      of.lpstrFile = file;
+      of.nMaxFile = MAX_PATH;
+      of.lpstrDefExt = L"xml";
+      of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+      if (GetSaveFileNameW(&of) &&
+          saveGathererProfileFile(narrow(file), leveled.profile))
+        routeStatus = L"Leveled GathererProfile saved. " + widen(leveled.summary);
+      else
+        routeStatus = L"Could not save the leveled GathererProfile.";
+      showRouteStatus();
+      break;
+    }
     case SHOLAZAR: {
       int idx = mapProfileIndex(571);
       if (idx >= 0 && idx != selectedMap) {
@@ -3673,16 +3789,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (!fs::exists(routePath))
         routePath = fs::path(L"data") / L"routes" / L"sholazar_flying.xml";
       auto profile = loadGathererProfileFile(narrow(routePath.wstring()));
-      if (!applyGathererProfile(profile, patrol)) {
+      if (!applyFlyingProfile(profile, routeStatus)) {
         routeStatus = L"Could not load data/routes/sholazar_flying.xml.";
       } else {
-        flyingRoute = true;
-        gather.setFlyingRoute(true);
-        gather.setLoop(patrol);
         framePatrol();
-        routeStatus =
-            L"Sholazar Basin flying gather route loaded. Set a flying mount "
-            L"key, then Start gathering.";
       }
       showRouteStatus();
       movementControls();

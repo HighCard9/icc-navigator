@@ -190,6 +190,21 @@ inline constexpr float kGatherApproachArriveYards = 1.35f;
 inline constexpr float kGatherScanHoldYards = 170.f;
 inline constexpr float kGatherMeleeYards = 5.0f;
 inline constexpr float kGatherCloseAggroYards = 10.0f;
+inline constexpr float kGatherPlayerContestYards = 14.0f;
+
+inline bool nodeContestedByPlayer(const NearbySnapshot &scan, Position node,
+                                  uint64_t selfGuid,
+                                  float yards = kGatherPlayerContestYards) {
+  if (!scan.valid)
+    return false;
+  for (const auto &o : scan.objects) {
+    if (o.type != 4 || !o.positioned || !o.guid || o.guid == selfGuid)
+      continue;
+    if (gatherHorizontal(o.position, node) <= yards)
+      return true;
+  }
+  return false;
+}
 inline constexpr float kGatherApproachMinYards = 1.8f;
 inline constexpr float kGatherApproachMaxYards = 3.2f;
 inline constexpr float kGatherApproachFallbackMinYards = 3.4f;
@@ -270,6 +285,8 @@ class GatherController {
   };
   std::vector<PassMark> passedMarks_;
   uint64_t targetGuid_ = 0;
+  const NearbySnapshot *scan_ = nullptr;
+  uint64_t selfGuid_ = 0;
   GatherNode target_{};
   Position approach_{};
   Position rejoinGoal_{};
@@ -517,6 +534,8 @@ class GatherController {
         continue;
       if (flyingRoute_ && underground_ && underground_(n.position))
         continue;
+      if (scan_ && nodeContestedByPlayer(*scan_, n.position, selfGuid_))
+        continue;
       float score = scoreNode(n, player, route);
       if (score >= 1e7f)
         continue;
@@ -708,6 +727,8 @@ public:
       phase_ = GatherPhase::Idle;
       return cmd;
     };
+    scan_ = &obs.scan;
+    selfGuid_ = obs.player.guid;
     if (phase_ == GatherPhase::Idle)
       return fail("Gathering is not active.");
     if (obs.player.valid && !obs.player.health)
@@ -796,7 +817,10 @@ public:
       cmd.mount = false;
       cmd.attack = false;
       cmd.attackGuid = 0;
-      if (mountEnabled_ && obs.player.gatherValid && obs.player.mounted) {
+      const bool stillFlightForm =
+          obs.player.canFly || obs.player.flying || obs.flying;
+      if (mountEnabled_ && obs.player.gatherValid &&
+          (obs.player.mounted || stillFlightForm)) {
         if (!obs.harvestStopped) {
           cmd.status = "Waiting for the character to stop before dismount.";
         } else if (obs.player.castingSpellId || obs.player.channelSpellId) {
@@ -805,9 +829,13 @@ public:
           cmd.mount = true;
           mountAt_ = now;
           ++mountTries_;
-          cmd.status = "Combat at the harvest node; dismounting.";
+          cmd.status = obs.player.mounted
+                           ? "Combat at the harvest node; dismounting."
+                           : "Combat at the harvest node; exiting Flight Form.";
         } else {
-          cmd.status = "Waiting for dismount before attacking.";
+          cmd.status = obs.player.mounted
+                           ? "Waiting for dismount before attacking."
+                           : "Waiting for Flight Form to drop before attacking.";
         }
         cmd.phase = phase_;
         return cmd;
@@ -828,17 +856,28 @@ public:
               "Combat at the harvest node; stepping closer to the attacker.";
         }
         const bool retarget = attackGuid_ != attacker->guid;
-        if (melee <= kGatherMeleeYards &&
+        if (melee <= kGatherCloseAggroYards &&
             (retarget || !attackAt_ || now - attackAt_ >= kAttackRetryMs)) {
           cmd.attack = true;
           attackAt_ = now;
           attackGuid_ = attacker->guid;
           cmd.status =
               "Combat at the harvest node; startattack and facing the attacker.";
-        } else if (melee <= kGatherMeleeYards) {
+        } else if (melee <= kGatherCloseAggroYards) {
           cmd.status =
               "Combat at the harvest node; startattack and facing the attacker.";
         }
+      } else if (now - phaseAt_ > 2500) {
+        resetHarvestFlags();
+        if (targetGuid_ && findNode(nodes, targetGuid_))
+          enter(GatherPhase::Harvest, now,
+                "No close attacker; resuming the harvest.");
+        else
+          enter(GatherPhase::Rejoin, now,
+                "No close attacker; rejoining the loop.");
+        cmd.phase = phase_;
+        cmd.status = status_;
+        return cmd;
       } else {
         cmd.status = "Combat at the harvest node; waiting for combat to end.";
       }
@@ -860,6 +899,13 @@ public:
           skipNode(targetGuid_, now);
           targetGuid_ = 0;
           enter(GatherPhase::Rejoin, now, "Node lost; rejoining the loop.");
+        }
+        if (targetGuid_ &&
+            nodeContestedByPlayer(obs.scan, target_.position, obs.player.guid)) {
+          skipNode(targetGuid_, now);
+          targetGuid_ = 0;
+          enter(GatherPhase::Rejoin, now,
+                "Another player is at the node; rejoining the loop.");
         }
       } else {
         bool nearby = false;
@@ -939,7 +985,7 @@ public:
       cmd.ascend = fly.ascend;
       cmd.descend = fly.descend;
       cmd.back = fly.back;
-      cmd.moving = fly.forward || fly.ascend;
+      cmd.moving = fly.forward;
       cmd.goal = fly.aim;
       cmd.status = fly.status;
       if (flightReady(obs) && (obs.flying || obs.player.flying) &&
@@ -950,7 +996,13 @@ public:
         cmd.phase = phase_;
       }
     } else if (phase_ == GatherPhase::Descend) {
-      if (targetGuid_ && !findNode(nodes, targetGuid_) && obs.scan.valid &&
+      if (targetGuid_ &&
+          nodeContestedByPlayer(obs.scan, target_.position, obs.player.guid)) {
+        skipNode(targetGuid_, now);
+        targetGuid_ = 0;
+        enter(GatherPhase::Takeoff, now,
+              "Another player is at the node; taking off to rejoin.");
+      } else if (targetGuid_ && !findNode(nodes, targetGuid_) && obs.scan.valid &&
           gatherHorizontal(obs.player.position, target_.position) <=
               kGatherScanHoldYards) {
         skipNode(targetGuid_, now);

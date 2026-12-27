@@ -1,3 +1,10 @@
+ICC NAVIGATOR 0.19.3 EXPERIMENTAL -- LEVELED FLIGHT Z AND NODE CONTEST SKIP
+Flying GathererProfile loads level camera-recorded Z into flat cruise
+plateaus. Level flight Z defaults on, and Save leveled XML writes the
+converted route. A node with another player within 14 yards is skipped.
+Close node combat exits Flight Form before startattack. Takeoff climbs
+vertically before moving forward, and a flight stall backs out and climbs.
+
 ICC NAVIGATOR 0.19.2 EXPERIMENTAL -- SMOOTH CRUISE AND SAFE NODE APPROACH
 Cruise uses vertical hysteresis instead of single-tick Space/X taps. Node
 approach stays at cruise altitude until close, climbs VMap obstacles, and

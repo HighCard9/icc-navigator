@@ -1,7 +1,9 @@
 # Local map setup
 
 `data/routes/sholazar_flying.xml` is the bundled Sholazar Basin flying gather
-route. Load it with **Sholazar fly** or **Load loop**.
+route. Load it with **Sholazar fly** or **Load loop**. **Level flight Z**
+defaults on and flattens the recorded cruise altitude. **Save leveled XML**
+writes the converted GathererProfile.
 
 Copy the complete `data/mmaps` folder from the working Navigator package here.
 Expected bundled content: `000.mmap`, `631.mmap`, 30 Stormwind regional `.mmtile` files

@@ -51,6 +51,10 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/gather_test.cpp -o .checks/gathe
 .checks/gather_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/gatherer_profile_test.cpp -o .checks/gatherer_profile_test
 .checks/gatherer_profile_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/flight_level_test.cpp -o .checks/flight_level_test
+.checks/flight_level_test
+g++ -std=c++17 -O2 -I src -I vendor/Detour/Include tools/level_flying_route.cpp -o .checks/level_flying_route
+.checks/level_flying_route data/routes/sholazar_flying.xml .checks/sholazar_leveled.xml
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collision.cpp src/outdoor_fix_test.cpp vendor/Detour/Source/*.cpp -o .checks/outdoor_fix_test
 .checks/outdoor_fix_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/wasd_steering_test.cpp -o .checks/wasd_steering_test

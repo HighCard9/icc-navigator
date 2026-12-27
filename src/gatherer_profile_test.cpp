@@ -185,6 +185,22 @@ int main() {
   assert(recover.state == FlightSubState::Takeoff);
   assert(recover.ascend && !recover.descend);
 
+  FlightController lift;
+  FlightObservation climbObs;
+  climbObs.valid = true;
+  climbObs.flying = true;
+  climbObs.canFly = true;
+  climbObs.position = {0, 0, 0};
+  climbObs.facing = 0;
+  auto rising = lift.takeoff(climbObs, {80, 0, 30}, 1000, true);
+  assert(rising.state == FlightSubState::Ascend);
+  assert(rising.ascend && !rising.forward);
+  FlightCommand pinned{};
+  for (int i = 0; i < 40; ++i)
+    pinned = lift.takeoff(climbObs, {80, 0, 30}, 1100 + i * 50, true);
+  assert(pinned.state == FlightSubState::StuckRecover);
+  assert(pinned.back && pinned.ascend && !pinned.forward);
+
   FlightProbeHit probes[3]{};
   probes[0].hit = true;
   probes[0].distance = 11.f;
