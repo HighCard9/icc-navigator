@@ -87,6 +87,14 @@ struct FlightCommand {
   std::string event;
 };
 
+inline bool flightCapable(const ClientState &s) {
+  return s.mounted || s.canFly || s.flying;
+}
+
+inline bool flightCapable(const FlightObservation &o) {
+  return o.mounted || o.canFly || o.flying;
+}
+
 inline FlightObservation flightObservationFrom(const ClientState &s) {
   FlightObservation o;
   o.position = s.position;
@@ -212,7 +220,9 @@ public:
       cmd.state = state_;
       return cmd;
     }
-    if (!obs.mounted) {
+    // Druid Flight Form sets canFly without UNIT_FIELD_MOUNTDISPLAYID.
+    // Pressing the mount/form key again cancels Flight Form.
+    if (!flightCapable(obs)) {
       state_ = FlightSubState::Mount;
       cmd.state = state_;
       cmd.mount = mountEnabled;
@@ -258,7 +268,7 @@ public:
 
   FlightCommand cruise(const FlightObservation &obs, const PatrolLoop &loop,
                        float sProg, uint64_t now) {
-    if (!obs.flying || !obs.mounted)
+    if (!obs.flying || !flightCapable(obs))
       return takeoff(obs, flightLookahead(loop, sProg), now, true);
     state_ = FlightSubState::Cruise;
     Position aim = flightLookahead(loop, sProg);
@@ -272,10 +282,12 @@ public:
 
   FlightCommand descendTo(const FlightObservation &obs, Position node,
                           uint64_t now) {
-    Position hover{node.x, node.y, node.z + kFlightLandClearYards};
     const float horiz = gatherHorizontal(obs.position, node);
     const float dz = obs.position.z - node.z;
-    if (!obs.flying && !obs.mounted) {
+    const float hoverClear =
+        horiz < 18.f ? 2.4f : (horiz < 40.f ? 4.0f : kFlightLandClearYards);
+    Position hover{node.x, node.y, node.z + hoverClear};
+    if (!obs.flying) {
       state_ = FlightSubState::Land;
       FlightCommand cmd;
       cmd.state = state_;
@@ -285,14 +297,15 @@ public:
       cmd.status = "Landed; approaching the node on the ground.";
       return cmd;
     }
-    if (obs.flying && horiz <= 8.f && dz <= kFlightLandClearYards + 1.5f) {
+    if (horiz <= 8.f && dz <= 8.f) {
       state_ = FlightSubState::Land;
       FlightCommand cmd;
       cmd.state = state_;
       cmd.aim = node;
+      cmd.headingError = 0;
       cmd.dist3d = gatherDistance3d(obs.position, node);
-      cmd.mount = obs.mounted;
-      cmd.descend = dz > 2.2f;
+      cmd.forward = false;
+      cmd.descend = dz > 0.9f;
       cmd.status = "Landing to harvest.";
       lastEvent_ = "land";
       cmd.event = "land";
@@ -301,8 +314,8 @@ public:
     state_ = FlightSubState::Descend;
     auto cmd = steerToward(obs, hover, now, horiz > 3.5f);
     cmd.state = state_;
-    cmd.descend = obs.position.z > hover.z + 0.8f;
-    cmd.ascend = obs.position.z + 1.2f < hover.z;
+    cmd.descend = obs.position.z > hover.z + 0.35f;
+    cmd.ascend = obs.position.z + 1.6f < hover.z;
     cmd.status = "Descending to the harvest node.";
     lastEvent_ = "descent";
     cmd.event = "descent";

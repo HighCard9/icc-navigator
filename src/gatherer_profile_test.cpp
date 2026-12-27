@@ -103,6 +103,17 @@ int main() {
   auto takeoffCmd = flight.takeoff(obs, {40, 0, 30}, 1100, true);
   assert(takeoffCmd.ascend && takeoffCmd.state == FlightSubState::Takeoff);
 
+  FlightController formFlight;
+  FlightObservation form;
+  form.valid = true;
+  form.mounted = false;
+  form.canFly = true;
+  form.flying = false;
+  form.position = {0, 0, 10};
+  auto formTakeoff = formFlight.takeoff(form, {40, 0, 30}, 1000, true);
+  assert(!formTakeoff.mount);
+  assert(formTakeoff.ascend && formTakeoff.state == FlightSubState::Takeoff);
+
   obs.flying = true;
   obs.position = {0, 0, 12};
   auto ascendCmd = flight.takeoff(obs, {40, 0, 30}, 1200, true);
@@ -133,7 +144,7 @@ int main() {
 
   obs.position = {22, 0, 16};
   auto land = flight.descendTo(obs, {22, 0, 12}, 5200);
-  assert(land.state == FlightSubState::Land && land.mount);
+  assert(land.state == FlightSubState::Land && land.descend && !land.forward);
 
   std::cout << "PASS: GathererProfile XML, Sholazar flying route, 12340 flight "
                "flags, takeoff/cruise/arrival/stuck/descend\n";

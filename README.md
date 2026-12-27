@@ -1,7 +1,7 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.19.0 experimental** adds flying GathererProfile routes, 3D flight steering, and flying gather descent/remount on top of the 0.18.0 harvest fixes.
+Version **0.19.1 experimental** treats Druid Flight Form as flight-ready, stops remount toggles, rejoins the nearest forward flying waypoint, and holds descend through landing.
 
 ## Flying routes in 0.19.0
 

@@ -1,3 +1,8 @@
+ICC NAVIGATOR 0.19.1 EXPERIMENTAL -- FLIGHT FORM AND FLYING REJOIN
+Flight Form counts as flight-ready even when mounted is false. Remount does
+not press the form key again. After harvest the navigator takes off toward
+the nearest forward waypoint and holds descend through landing.
+
 ICC NAVIGATOR 0.19.0 EXPERIMENTAL -- FLYING GATHER ROUTES
 Load a GathererProfile XML flying route or click Sholazar fly. Bind a flying
 mount to the mount key. Space ascends and X descends. Flying gather takes

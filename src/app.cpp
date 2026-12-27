@@ -1530,8 +1530,15 @@ void gatherTick(WowClient &client, uint64_t now) {
     fly.headingError =
         flightHeadingError(client.state.position, cmd.goal, client.state.facing);
     fly.forward = cmd.moving && std::abs(fly.headingError) <= WasdSteering::kSharp;
+    if (gather.flightState() == FlightSubState::Land) {
+      fly.headingError = 0;
+      fly.forward = false;
+      fly.descend = client.state.flying || cmd.descend;
+    }
     fly.ascend = cmd.ascend;
-    fly.descend = cmd.descend;
+    fly.descend = gather.flightState() == FlightSubState::Land
+                      ? (client.state.flying || cmd.descend)
+                      : cmd.descend;
     fly.back = cmd.back;
     fly.mount = cmd.mount;
     fly.state = gather.flightState();

@@ -385,9 +385,16 @@ class GatherController {
     clearStepCloser();
   }
   void noteHarvestProgress(uint64_t now) { harvestProgressAt_ = now; }
+  bool flightReady(const GatherObservation &obs) const {
+    return obs.player.mounted || obs.player.canFly || obs.player.flying ||
+           obs.flying;
+  }
   bool wantsRemount(const GatherObservation &obs) const {
-    return mountEnabled_ && obs.player.gatherValid && !obs.player.mounted &&
-           !obs.player.inCombat;
+    if (!mountEnabled_ || !obs.player.gatherValid || obs.player.inCombat)
+      return false;
+    if (flyingRoute_)
+      return !flightReady(obs);
+    return !obs.player.mounted;
   }
   void leaveNodeForTravel(uint64_t now, const GatherObservation &obs,
                           const char *status) {
@@ -397,8 +404,12 @@ class GatherController {
     travelStatus_ = status;
     resumeAfterMount_ = GatherPhase::Rejoin;
     travelRemount_ = false;
+    if (flyingRoute_)
+      reanchorFlyingProgress(obs.player.position);
     if (wantsRemount(obs))
       enter(GatherPhase::Remount, now, "Remounting before travel.");
+    else if (flyingRoute_)
+      enter(GatherPhase::Takeoff, now, "Taking off to resume the flying loop.");
     else
       enter(GatherPhase::Rejoin, now, status);
   }
@@ -410,7 +421,9 @@ class GatherController {
   bool shouldTravelRemount(const GatherObservation &obs, uint64_t now) const {
     if (!mountEnabled_ || !obs.player.gatherValid)
       return false;
-    if (obs.player.mounted || obs.player.inCombat)
+    if (obs.player.inCombat)
+      return false;
+    if (flyingRoute_ ? flightReady(obs) : obs.player.mounted)
       return false;
     if (travelCastingOrLooting(obs) || obs.swimming)
       return false;
@@ -435,7 +448,7 @@ class GatherController {
   }
   void resumeTravelAfterMount(uint64_t now, const char *status) {
     if (flyingRoute_) {
-      enter(GatherPhase::Takeoff, now, "Remounted; taking off to resume flight.");
+      enter(GatherPhase::Takeoff, now, "Taking off to resume the flying loop.");
       return;
     }
     if (resumeAfterMount_ == GatherPhase::GoToNode && targetGuid_)
@@ -549,9 +562,16 @@ public:
     return false;
   }
   Position patrolGoal() const {
+    if (flyingRoute_)
+      return loop_.pointAt(sProg_ + kFlightLookaheadYards);
     const float look = std::min(std::max(80.f, loop_.length() * 0.25f),
                                 std::max(24.f, loop_.length() * 0.5f));
     return loop_.pointAt(sProg_ + look);
+  }
+  void reanchorFlyingProgress(Position player) {
+    auto proj = loop_.project(player);
+    if (proj.valid)
+      sProg_ = proj.s;
   }
 
 public:
@@ -863,7 +883,7 @@ public:
         (phase_ == GatherPhase::Patrol || phase_ == GatherPhase::Rejoin ||
          phase_ == GatherPhase::Takeoff) &&
         obs.player.gatherValid &&
-        (!obs.player.mounted || !obs.flying && !obs.player.flying)) {
+        (!flightReady(obs) || !(obs.flying || obs.player.flying))) {
       if (phase_ != GatherPhase::Takeoff)
         enter(GatherPhase::Takeoff, now,
               "Not flying; taking off before the flying patrol.");
@@ -882,7 +902,7 @@ public:
       cmd.moving = fly.forward || fly.ascend;
       cmd.goal = fly.aim;
       cmd.status = fly.status;
-      if (obs.player.mounted && (obs.flying || obs.player.flying) &&
+      if (flightReady(obs) && (obs.flying || obs.player.flying) &&
           fly.state == FlightSubState::Cruise) {
         enter(targetGuid_ ? GatherPhase::Descend : GatherPhase::Patrol, now,
               targetGuid_ ? "Airborne; descending to the harvest node."
@@ -898,10 +918,10 @@ public:
         enter(GatherPhase::Takeoff, now, "Node lost; taking off to rejoin.");
       } else if (gatherAtNodeArrival(obs.player.position, target_.position,
                                      approach_) &&
-                 !obs.flying && !obs.player.flying &&
-                 !(obs.player.gatherValid && obs.player.mounted)) {
+                 !obs.flying && !obs.player.flying) {
         arriveAtNode(now, obs);
       } else {
+        updateProgress(obs.player.position);
         auto flightObs = flightObservationFrom(obs.player);
         flightObs.flying = obs.flying || obs.player.flying;
         auto fly = flight_.descendTo(flightObs, target_.position, now);
@@ -915,12 +935,10 @@ public:
         cmd.goal = fly.aim;
         cmd.status = fly.status;
         if (!obs.flying && !obs.player.flying && obs.player.gatherValid &&
-            !obs.player.mounted &&
             gatherDistance3d(obs.player.position, target_.position) <=
                 kGatherArriveYards)
           arriveAtNode(now, obs);
-        else if (!obs.flying && !obs.player.flying &&
-                 !(obs.player.gatherValid && obs.player.mounted)) {
+        else if (!obs.flying && !obs.player.flying) {
           cmd.goal = approach_.x || approach_.y ? approach_ : target_.position;
           cmd.flying = false;
         }
@@ -1203,8 +1221,10 @@ public:
       cmd.interact = false;
       cmd.faceNode = false;
       cmd.mount = false;
-      if (!mountEnabled_ || (obs.player.gatherValid && obs.player.mounted)) {
-        if (obs.player.mounted)
+      if (!mountEnabled_ ||
+          (obs.player.gatherValid &&
+           (flyingRoute_ ? flightReady(obs) : obs.player.mounted))) {
+        if (obs.player.mounted || (flyingRoute_ && flightReady(obs)))
           travelMountFails_ = 0;
         travelRemount_ = false;
         resumeTravelAfterMount(

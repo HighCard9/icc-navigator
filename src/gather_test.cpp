@@ -1620,6 +1620,106 @@ int main() {
            flyGather.phase() == GatherPhase::Patrol || flyTick.ascend);
   }
 
+  // Druid Flight Form: mounted stays false while can_fly is true. Remount
+  // must not press the form key, and takeoff must ascend instead of toggling.
+  GatherController formGather;
+  formGather.setLoop(flyLoop);
+  formGather.setProfession(GatherProfession::Herbalism);
+  formGather.setMountEnabled(true);
+  formGather.setFlyingRoute(true);
+  player.mounted = false;
+  player.canFly = true;
+  player.flying = false;
+  player.position = at(20, 0, 4);
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, flyScan};
+  obs.harvestStopped = true;
+  obs.flying = false;
+  flyScan.objects.clear();
+  obs.scan = flyScan;
+  assert(formGather.start(0, player.position));
+  auto formTick = formGather.step(obs, 10, route, pick);
+  assert(formGather.phase() == GatherPhase::Takeoff);
+  assert(!formTick.mount);
+  assert(formTick.ascend);
+  player.flying = true;
+  player.position = at(20, 0, 20);
+  obs.player = player;
+  obs.flying = true;
+  formTick = formGather.step(obs, 80, route, pick);
+  assert(!formTick.mount);
+
+  formGather.stop();
+  formGather.setLoop(flyLoop);
+  formGather.setFlyingRoute(true);
+  formGather.setMountEnabled(true);
+  flyScan.objects = {herb(88, 1618, at(20, 0, 4))};
+  player.flying = false;
+  player.canFly = true;
+  player.mounted = false;
+  player.position = at(20, 0, 4);
+  obs = {player, flyScan};
+  obs.harvestStopped = true;
+  obs.flying = false;
+  formGather.start(0, player.position);
+  formTick = formGather.step(obs, 20, route, pick);
+  if (formGather.phase() == GatherPhase::Takeoff) {
+    player.flying = true;
+    obs.player = player;
+    obs.flying = true;
+    formGather.step(obs, 40, route, pick);
+  }
+  player.flying = false;
+  player.canFly = true;
+  player.mounted = false;
+  player.position = at(20, 0, 4);
+  obs.player = player;
+  obs.flying = false;
+  formGather.step(obs, 80, route, pick);
+  if (formGather.phase() == GatherPhase::Harvest) {
+    player.castingSpellId = 2366;
+    obs.player = player;
+    formGather.step(obs, 120, route, pick);
+    player.castingSpellId = 0;
+    player.lootOpen = true;
+    obs.player = player;
+    formGather.step(obs, 160, route, pick);
+    player.lootOpen = false;
+    flyScan.objects.clear();
+    obs.scan = flyScan;
+    obs.player = player;
+    formTick = formGather.step(obs, 1200, route, pick);
+    assert(formGather.phase() != GatherPhase::Remount);
+    assert(!formTick.mount);
+    assert(formGather.phase() == GatherPhase::Takeoff ||
+           formGather.phase() == GatherPhase::Patrol);
+    formTick = formGather.step(obs, 1260, route, pick);
+    assert(!formTick.mount);
+    assert(formTick.ascend || formGather.phase() == GatherPhase::Takeoff);
+  }
+
+  // After harvest at (20,0), flying rejoin/takeoff must aim near the loop,
+  // not a 25% lookahead thousands of yards ahead.
+  GatherController rejoinGather;
+  PatrolLoop longLoop;
+  longLoop.setPoints({at(0, 0, 20), at(400, 0, 20), at(400, 400, 20),
+                      at(0, 400, 20)});
+  rejoinGather.setLoop(longLoop);
+  rejoinGather.setFlyingRoute(true);
+  rejoinGather.setMountEnabled(true);
+  player.canFly = true;
+  player.flying = true;
+  player.mounted = false;
+  player.position = at(20, 0, 20);
+  obs = {player, flyScan};
+  obs.flying = true;
+  obs.harvestStopped = true;
+  rejoinGather.start(0, player.position);
+  rejoinGather.step(obs, 10, route, pick);
+  auto goal = rejoinGather.patrolGoal();
+  assert(gatherDistance3d(player.position, goal) < 80.f);
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "

@@ -1,3 +1,15 @@
+ICC Navigator 0.19.1 -- Flight Form remount, nearest flying rejoin, held descend
+
+CHANGES
+Druid Flight Form is flight-ready when can_fly is true and mounted is false.
+Remount and takeoff do not press the form key again. After harvest the
+navigator reanchors to the nearest loop point and looks 48 yards ahead.
+Descend holds X while above the hover, and landing does not turn over the node.
+
+VERIFICATION
+Linux `bash check-linux.sh` is the regression gate for this version.
+Windows binaries are cross-compiled with Zig 0.13.0.
+
 ICC Navigator 0.19.0 -- flying GathererProfile routes and 3D gather flight
 
 CHANGES
