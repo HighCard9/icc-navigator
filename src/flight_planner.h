@@ -64,6 +64,77 @@ inline bool flightWorldClear(World &world, Position a, Position b) {
   return clear(0, 0) && clear(1.6f, 0) && clear(-1.6f, 0) && clear(0, 2.f);
 }
 
+// The inflated cruise grid can end several yards away from a low herb.
+// Use actual model/terrain rays to finish the last leg at full resolution.
+struct NodeApproach {
+  Position aim{};
+  bool clear = false;
+  bool centered = false;
+};
+
+template <typename Clear>
+inline NodeApproach nodeApproach(Position here, Position node, Clear clear) {
+  NodeApproach best;
+  float cost = 1e9f;
+  for (int i = 0; i < 9; ++i) {
+    const float angle = (i - 1) * .785398163f;
+    Position hover = node;
+    hover.z += 2.4f;
+    if (i) {
+      hover.x += 2.75f * std::cos(angle);
+      hover.y += 2.75f * std::sin(angle);
+    }
+    const float distance = flightPlanHoriz(here, hover);
+    const bool centered = distance <= (i ? 1.1f : 2.5f) &&
+                          flightPlanHoriz(here, node) <= 3.85f;
+    // Before descending in place, check the actual offset from the node.
+    if (centered) {
+      hover.x = here.x;
+      hover.y = here.y;
+    }
+    if (!clear(here, hover))
+      continue;
+    const float score = centered ? 0.f : flightPlanDist(here, hover);
+    if (score < cost) {
+      best = {hover, true, centered};
+      cost = score;
+    }
+    if (!i || centered)
+      break;
+  }
+  return best;
+}
+
+inline NodeApproach nodeApproach(World &world, Position here, Position node) {
+  return nodeApproach(here, node, [&](Position start, Position &hover) {
+    const auto ground = world.groundAt(hover.x, hover.y);
+    if (world.terrainReady()) {
+      const auto &g = ground.terrain;
+      if (!g.known || g.hole || (g.liquid && g.water >= node.z - 1.f))
+        return false;
+      hover.z = std::max(node.z, g.z) + 2.4f;
+    }
+    // Check only the space traversed. A canopy above the player is harmless.
+    Position low{hover.x, hover.y, hover.z - 1.9f};
+    return world.segmentClear(hover, low) &&
+           world.segmentClear(start, hover) &&
+           flightWorldClear(world, start, hover);
+  });
+}
+
+struct ApproachProgress {
+  uint64_t guid = 0, improved = 0;
+  float best = 0;
+  bool expired(uint64_t target, float distance, uint64_t now) {
+    if (!target || target != guid || distance + .75f < best || now < improved) {
+      guid = target;
+      best = distance;
+      improved = now;
+    }
+    return target && now - improved >= 6500;
+  }
+};
+
 class FlightPlanner {
   World *world_ = nullptr;
   FlightGrid *grid_ = nullptr;
