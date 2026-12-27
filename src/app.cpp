@@ -111,7 +111,7 @@ spatial::WorldHit lastSpatialHit;
 spatial::CorridorResult lastCorridor;
 Position lastFlightPlanGoal{};
 Position lastFlightPlanPos{};
-uint64_t lastFlightPlanAt = 0;
+uint64_t lastFlightPlanAt = 0, previousCruiseAt = 0;
 bool flightPlanRequested = false;
 RouteResult route;
 int selectedMap = 0;
@@ -1017,6 +1017,7 @@ void loadWorldMaps() {
                  0);
 }
 void invalidateFlightPlan() {
+  previousCruiseAt = 0;
   flightPlanner.cancel();
   activeFlightPlan = {};
   flightPlanRequested = false;
@@ -1870,11 +1871,16 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (gatherHorizontal(client.state.position, fly.aim) <= 250.f)
       world.prewarm(fly.aim);
     refreshHarvestHeartbeat();
-    const float takeoffFloor =
-        world.flightFloor(client.state.position.x, client.state.position.y,
-                          client.state.position.z);
-    if (takeoffFloor > -1e8f)
-      gather.setTakeoffClearZ(takeoffFloor);
+    // A harvest can change phase one tick before the flight controller
+    // leaves Land. Keep departure independent of all transit overrides.
+    const bool launching = cmd.phase == GatherPhase::Takeoff ||
+                           flightVerticalDeparture(fly.state);
+    if (launching) {
+      const auto ground = world.groundAt(client.state.position.x, client.state.position.y);
+      gather.setTakeoffClearZ(ground.terrain.known && !ground.terrain.hole
+                                  ? ground.terrain.z + kFlightTakeoffClearYards
+                                  : -1e9f);
+    }
     float corridorTop = -1e9f;
     bool haveCorridor = false;
     const float nodeHoriz =
@@ -1899,7 +1905,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       sampleAim.y = client.state.position.y +
                     (sampleAim.y - client.state.position.y) * scale;
     }
-    for (int s = 1; s <= 8; ++s) {
+    for (int s = 1; !launching && s <= 8; ++s) {
       refreshHarvestHeartbeat();
       const float t = float(s) / 8.f;
       const float cx =
@@ -1947,7 +1953,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     FlightProbeHit probes[18]{};
     int probeCount = 0;
     bool avoided = false;
-    if (vmaps.loaded()) {
+    if (!launching && vmaps.loaded()) {
       const float aimYaw =
           std::atan2(fly.aim.y - client.state.position.y,
                      fly.aim.x - client.state.position.x);
@@ -2012,7 +2018,7 @@ void gatherTick(WowClient &client, uint64_t now) {
         vmaps.rememberHit(none);
       }
     }
-    if (!fly.back && client.state.flying &&
+    if (!launching && !fly.back && client.state.flying &&
         cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
         nodeHoriz <= kFlightApproachHorizYards) {
       Position node = gather.targetPosition();
@@ -2085,7 +2091,7 @@ void gatherTick(WowClient &client, uint64_t now) {
         nodeHoriz <= 6.f && fly.state != FlightSubState::StuckRecover;
     bool holdFlight = false;
     const Position here = client.state.position;
-    const bool follow = client.state.flying && !finalDrop && !fly.back &&
+    const bool follow = !launching && client.state.flying && !finalDrop && !fly.back &&
                         (fly.state == FlightSubState::Cruise ||
                          fly.state == FlightSubState::Descend);
     if (follow) {
@@ -2156,18 +2162,48 @@ void gatherTick(WowClient &client, uint64_t now) {
           fly.status = "Holding for a clear flight path.";
         }
       }
+      if (cmd.phase == GatherPhase::Patrol && !holdFlight && !avoided) {
+        if (previousCruiseAt && now > previousCruiseAt) {
+          const Position blended = flightBlendAim(here, lastFlightCmd.aim, fly.aim,
+                                                  (now - previousCruiseAt) * .001f);
+          if (spatial::flightPlanDist(blended, fly.aim) > .05f &&
+              spatial::flightWorldClear(world, here, blended))
+            fly.aim = blended;
+        }
+        previousCruiseAt = now;
+      } else {
+        previousCruiseAt = 0;
+      }
       lastCorridor.valid = activeFlightPlan.valid;
       lastCorridor.cached = activeFlightPlan.valid && !received;
       lastCorridor.aim = fly.aim;
     } else if (flightPlanRequested || activeFlightPlan.valid) {
       invalidateFlightPlan();
     }
+    if (!follow)
+      previousCruiseAt = 0;
     if (fly.back || fly.state == FlightSubState::StuckRecover) {
       // Preserve the controller's timed back-out, including its turn request.
       fly.forward = false;
       Position above{here.x, here.y, here.z + 4.f};
       if (fly.ascend && !spatial::flightWorldClear(world, here, above))
         fly.ascend = false;
+    } else if (launching) {
+      fly.forward = fly.descend = false;
+      if (fly.state != FlightSubState::Ascend)
+        fly.headingError = 0;
+      if (fly.ascend) {
+        const Position head{here.x, here.y, here.z + 1.f};
+        const Position above{here.x, here.y, here.z + 5.f};
+        const auto ceiling = world.raycast(head, above);
+        if (ceiling.state == spatial::QueryState::Hit) {
+          lastSpatialHit = ceiling;
+          fly.ascend = false;
+          fly.status = "Takeoff blocked overhead. Waiting for back-out.";
+          if (lastFlightCmd.status != fly.status)
+            moveDiag.event(now, "flight", fly.status);
+        }
+      }
     } else if (!avoided && fly.state == FlightSubState::Land &&
                client.state.flying) {
       fly.headingError = 0;
@@ -2180,6 +2216,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       fly.forward = !holdFlight && cmd.moving && fly.state != FlightSubState::Ascend &&
                     std::abs(fly.headingError) <= WasdSteering::kSharp;
     }
+    fly.dist3d = gatherDistance3d(here, fly.aim);
     headingError = fly.headingError;
     forward = fly.forward;
     lastFlightCmd = fly;
