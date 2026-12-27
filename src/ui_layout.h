@@ -21,7 +21,7 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
               TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
               MOUNT_KEY = 157, SHOLAZAR = 158, LEVEL_FLIGHT_Z = 159,
-              SAVE_LEVELED = 160, DLL_HARVEST = 161;
+              SAVE_LEVELED = 160, DLL_HARVEST = 161, REVIVE = 162;
 constexpr int STATUS = 200, ROUTE = 201, MESH = 202, CANVAS = 203,
               MOVEMENT = 204, OVERLAY_STATUS = 205;
 constexpr int SEC_CLIENT = 210, SEC_ROUTE = 211, SEC_GATHER = 212,
@@ -166,9 +166,10 @@ inline Layout computeLayout(int windowW, int windowH, int tab,
   b.full(PROCESSES, kComboH, "processes", "", 24, true, kComboDropH);
   b.pair(REFRESH, ATTACH, kBtnH, "refresh", "Refresh", "attach", "Attach", 26,
          true);
-  b.full(STATUS, 30, "attach-status", "", 24, true);
+  b.full(STATUS, 26, "attach-status", "", 24, true);
   b.pair(GATHER, STOP, 32, "gather", "Start gathering", "stop", "Stop / F8", 28,
          true);
+  b.full(MOVEMENT, 40, "movement-status", "", 40, true);
   b.full(DLL_HARVEST, kCheckH, "dll-harvest", "DLL harvesting", 20, true);
 
   const int tabW = (b.innerW - kGap * 3) / 4;
@@ -189,7 +190,8 @@ inline Layout computeLayout(int windowW, int windowH, int tab,
          "Skinning", 20, gather);
   b.full(SMOOTH_FLIGHT, kCheckH, "smooth-flight", "Smooth flight (WoW / DLL)",
          20, gather);
-  b.full(AVOID_MOBS, kCheckH, "avoid-mobs", "Avoid mobs", 20, gather);
+  b.pair(AVOID_MOBS, REVIVE, kCheckH, "avoid-mobs", "Avoid mobs",
+         "revive", "Corpse run", 20, gather);
   b.add(LABEL_INTERACT, kPad, gather ? b.y : 0, 72, gather ? kEditH : 1, gather,
         "interact-label", "Interact", gather ? 18 : 1);
   b.add(INTERACT_KEY, kPad + 76, gather ? b.y : 0, 72, gather ? kEditH : 1,
@@ -200,7 +202,7 @@ inline Layout computeLayout(int windowW, int windowH, int tab,
         "mount-key", "", gather ? 22 : 1);
   if (gather)
     b.y += kEditH + kGap;
-  b.full(MOVEMENT, 64, "movement-status", "", 40, gather);
+
 
   const bool route = tab == TabRoute;
   b.header(SEC_ROUTE, "Route & Flight", route);

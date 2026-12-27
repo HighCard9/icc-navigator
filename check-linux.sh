@@ -32,6 +32,10 @@ g++ -std=c++17 -O2 src/bridge_safety_test.cpp -o .checks/bridge_safety_test
 .checks/bridge_safety_test
 g++ -std=c++17 -O2 src/harvest_bridge_test.cpp -o .checks/harvest_bridge_test
 .checks/harvest_bridge_test
+g++ -std=c++17 -O2 -I src src/recover_bridge_test.cpp -o .checks/recover_bridge_test
+.checks/recover_bridge_test
+g++ -std=c++17 -O2 -I src -I vendor/Detour/Include tests/recovery_water.cpp -o .checks/recovery_water
+.checks/recovery_water
 g++ -std=c++17 -O2 src/path_route_test.cpp -o .checks/path_route_test
 .checks/path_route_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collision.cpp src/clearance_test.cpp vendor/Detour/Source/*.cpp -o .checks/clearance_test

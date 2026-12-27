@@ -17,6 +17,8 @@ jobs:
       - run: g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include src/vmap_collision.cpp src/flight_spatial_test.cpp -o build/flight_spatial_test && build/flight_spatial_test
       - run: g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include src/navigation.cpp src/vmap_collision.cpp src/flight_planner_test.cpp vendor/Detour/Source/*.cpp -o build/flight_planner_test && build/flight_planner_test
       - run: g++ -std=c++17 -O2 -I src src/ui_layout_test.cpp -o build/ui_layout_test && build/ui_layout_test
+      - run: g++ -std=c++17 -O2 -I src src/recover_bridge_test.cpp -o build/recover_bridge_test && build/recover_bridge_test
+      - run: g++ -std=c++17 -O2 -I src -I vendor/Detour/Include tests/recovery_water.cpp -o build/recovery_water && build/recovery_water
   windows:
     runs-on: windows-2022
     steps:

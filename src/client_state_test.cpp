@@ -43,6 +43,12 @@ int main() {
   assert(s.valid && s.position.x == -400 && s.health == 17000 &&
          cached == 0x400000);
   assert(s.movementValid && s.flying && s.canFly && s.pitch > 0.09f);
+  assert(!s.ghostReadable);
+  put(0x500258, uint32_t(0x10));
+  s = readClientState(read, 0x400000, cached);
+  assert(s.ghostReadable && s.ghost);
+  put(0x500258, uint32_t(0));
+  assert(!readClientState(read, 0x400000, cached).ghost);
   // Regression: a spiked/passenger character's local (0,0,4) is not world XYZ.
   put(0x400790, uint64_t(0xf130000000000123ull));
   put(0x400798, Position{0, 0, 4});

@@ -7,9 +7,10 @@
 #include <cwchar>
 
 // All IPC fields are 32-bit on both sides. One writer per command/status field.
-// v10. forward is a single movement snapshot. mouseTotal is a mailbox
+// v11. forward is a single movement snapshot. mouseTotal is a mailbox
 // with a 16-bit sequence and signed relative X/Y bytes, acknowledged
 // verbatim in appliedMouse after the game thread queues the pair.
+// recoverSeq/recoverCmd dispatch Release Spirit and Accept Revive.
 enum BridgeMove : LONG { MoveW = 1, MoveUp = 2, MoveDown = 4, MoveBack = 8 };
 struct BridgeShared {
   uint32_t magic, version, bytes, owner, target, window, nonce;
@@ -32,13 +33,16 @@ struct BridgeShared {
   volatile LONG pathInstallAttempts, pathInstallFailures, pathDiscoveryMs;
   volatile LONG pathHookAvgUs, pathHookMaxUs, pathEndScenePerSec;
   volatile LONG pathFramesPerSec;
+  volatile LONG recoverSeq, recoverCmd, recoverResult, recoverApplied;
+  volatile LONG recoverStep, recoverHealth, recoverPlayerFlags, recoverThreadOk;
+  unsigned char recoverExecuteLive[16];
   PathRoutePoint pathPoints[kPathRouteMaxPoints];
 };
 static_assert(sizeof(BridgeShared) ==
-                  288 + 28 + 28 + sizeof(PathRoutePoint) * 512,
+                  288 + 28 + 28 + 48 + sizeof(PathRoutePoint) * 512,
               "IPC layout");
 constexpr uint32_t BridgeMagic = 0x49434342;
-constexpr uint32_t BridgeVersion = 10;
+constexpr uint32_t BridgeVersion = 11;
 constexpr const wchar_t *BridgeMessage = L"ICCNavigator.InputBridge.2";
 inline LONG bridgeRead(volatile LONG &v) {
   return InterlockedCompareExchange(&v, 0, 0);

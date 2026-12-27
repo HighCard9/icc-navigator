@@ -1,3 +1,9 @@
+ICC NAVIGATOR 0.22.1 EXPERIMENTAL -- DLL CORPSE RUN AND WATER FLIGHT FLOOR
+Outdoor gathering can release, walk the ghost back, retrieve the corpse, and
+rejoin through ICCInput32.dll. No recovery addon, macro, or keybind is used.
+MAPS v10 liquid tiles raise the cruise floor to the water surface plus eight
+yards. Enable Corpse run on the Gather tab before starting a DLL route.
+
 ICC NAVIGATOR 0.19.3 EXPERIMENTAL -- LEVELED FLIGHT Z AND NODE CONTEST SKIP
 Flying GathererProfile loads level camera-recorded Z into flat cruise
 plateaus. Level flight Z defaults on, and Save leveled XML writes the

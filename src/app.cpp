@@ -1,6 +1,7 @@
 #define UNICODE
 #define _UNICODE
 #include "windows_client.h"
+#include "corpse_run.h"
 #include "map_profiles.h"
 #include "map_view.h"
 #include "movement.h"
@@ -20,6 +21,7 @@
 #include "smooth_flight.h"
 #include "flight_level.h"
 #include "harvest_bridge.h"
+#include "recover_bridge.h"
 #include "harvest_attach.h"
 #include "harvest_retry.h"
 #include "harvest_stop.h"
@@ -71,7 +73,7 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
               TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
               MOUNT_KEY = 157, SHOLAZAR = 158, LEVEL_FLIGHT_Z = 159,
-              SAVE_LEVELED = 160, DLL_HARVEST = 161;
+              SAVE_LEVELED = 160, DLL_HARVEST = 161, REVIVE = 162;
 constexpr int SEC_CLIENT = 210, SEC_ROUTE = 211, SEC_GATHER = 212,
               SEC_OVERLAY = 213, SEC_DIAG = 214, SEC_ADVANCED = 215;
 constexpr int LABEL_INTERACT = 216, LABEL_MOUNT = 217;
@@ -902,7 +904,20 @@ void showRouteStatus() {
   InvalidateRect(canvas, nullptr, FALSE);
 }
 void movementControls();
+CorpseRun recovery;
+Position corpse{};
+int deathMap = -1;
+std::vector<Position> spiritPath;
+size_t spiritIndex = 0;
+uint64_t nextPlan = 0, lastProgress = 0;
+Position progressMark{};
+int lastRecoverResult = RecoverIdle;
+int lastRecoverCmd = RecoverNone;
 void stopMovement(const std::wstring &reason) {
+  recovery = {};
+  spiritPath.clear();
+  lastRecoverResult = RecoverIdle;
+  lastRecoverCmd = RecoverNone;
   keyboard.stop();
   bool backgroundStopped = backgroundInput.stop();
   bool wasdStopped = wasdInput.stop();
@@ -1159,7 +1174,7 @@ void movementControls() {
         LEVEL_FLIGHT_Z, SAVE_LEVELED,
         PROFESSION,
         INTERACT_KEY, MOUNT_KEY, SMOOTH_FLIGHT, TOGGLE_HERBS, TOGGLE_MINING,
-        TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS, DLL_HARVEST})
+        TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS, DLL_HARVEST, REVIVE})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
@@ -1463,6 +1478,9 @@ float flyingObstacleFloor(Position point) {
   const float cruise = world.cruiseAltitude(point.x, point.y, point.z);
   if (cruise > -1e8f)
     return cruise;
+  // Without an ADT surface a mesh pick could be the lakebed.
+  if (!world.groundAt(point.x, point.y).terrain.known)
+    return point.z;
   float floor = point.z;
   nav.prepare(point, 250.f);
   Position ground{};
@@ -1887,7 +1905,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (launching) {
       const auto ground = world.groundAt(client.state.position.x, client.state.position.y);
       gather.setTakeoffClearZ(ground.terrain.known && !ground.terrain.hole
-                                  ? ground.terrain.z + kFlightTakeoffClearYards
+                                  ? ground.terrain.flightSurface() + kFlightTakeoffClearYards
                                   : -1e9f);
     }
     float corridorTop = -1e9f;
@@ -2249,6 +2267,31 @@ void gatherTick(WowClient &client, uint64_t now) {
       Position below{here.x, here.y, std::max(fly.aim.z, here.z - 4.f)};
       if (!world.segmentClear(here, below))
         fly.descend = false;
+    }
+    // Final guard after smoothing, cached paths and escape selection.
+    if (client.state.flying && world.terrainReady()) {
+      const float span = gatherHorizontal(here, fly.aim);
+      const int count = std::max(1, int(std::ceil(span / 3.f)));
+      float minimum = -1e9f;
+      for (int i = 0; i <= count; ++i) {
+        const float t = float(i) / count;
+        auto g = world.groundAt(here.x + t*(fly.aim.x - here.x),
+                                here.y + t*(fly.aim.y - here.y)).terrain;
+        if (g.known && g.liquid)
+          minimum = std::max(minimum, g.water + (patrolAir ? kFlightCruiseClearYards : 2.f));
+      }
+      if (minimum > -1e8f && (fly.aim.z < minimum || here.z < minimum ||
+                             (fly.descend && here.z < minimum + 2.f))) {
+        fly.descend = fly.back = false;
+        fly.aim.z = std::max(minimum, fly.aim.z);
+        if (here.z < minimum || client.state.pitch < -.08f ||
+            !spatial::flightWorldClear(world, here, fly.aim)) {
+          fly.forward = false;
+          Position above{here.x, here.y, here.z + 4.f};
+          fly.ascend = here.z < minimum && world.segmentClear(here, above);
+        }
+        fly.status = "Keeping clear of water";
+      }
     }
     lastMotionCmd.forwardGate = escaping ? "patrol escape" :
         holdFlight ? "blocked flight corridor" : "";
@@ -2738,6 +2781,170 @@ void dpsTick(WowClient &client, uint64_t now) {
     lastMotionLog = now;
   }
 }
+// Exclusive ownership of steering while dead. Never feed dead observations
+// to normal combat, harvest or movement controllers.
+void recoverGather(WowClient &client, uint64_t now) {
+  const auto &s = client.state;
+  auto show = [&](std::wstring message) {
+    movementStatus = L"RECOVERY   |   F8 stops\r\n" + message;
+    SetWindowTextW(movementLabel, movementStatus.c_str());
+  };
+  const int fault = currentFault();
+  if (!moving || !followerStarted || !backgroundMouse ||
+      IsDlgButtonChecked(mainWindow, REVIVE) != BST_CHECKED) {
+    stopMovement(L"Stopped on death. Corpse run needs an active DLL route and Corpse run enabled.");
+    return;
+  }
+  if (fault == 3) {
+    stopMovement(L"Stopped with F8.");
+    return;
+  }
+  if (fault == 1) {
+    stopMovement(L"WoW window closed. Movement inputs released.");
+    return;
+  }
+  if (!backgroundInput.attachedTo(movementPid) || (fault && fault != 5)) {
+    std::wstring error;
+    commandIdle();
+    backgroundInput.heartbeat();
+    if (!backgroundInput.begin(client, error) ||
+        !backgroundInput.attachedTo(movementPid)) {
+      if (!recovery.active || now - recovery.started > 20000)
+        stopMovement(L"Recovery stopped. DLL bridge unavailable. " + error);
+      else
+        show(L"Reattaching DLL bridge");
+      return;
+    }
+    harvestBridgeStarted = true;
+    moveDiag.event(now, "recovery", "DLL bridge reattached");
+    navigatorLog().write("recovery", "dll bridge reattached");
+  }
+  backgroundInput.heartbeat();
+  int polled = RecoverIdle;
+  if (lastRecoverCmd != RecoverNone && backgroundInput.recoverPoll(polled)) {
+    lastRecoverResult = polled;
+    const std::string line =
+        std::string("dll ") + recoverDllCmdName(lastRecoverCmd) + " result " +
+        recoverDllResultName(lastRecoverResult) + " " +
+        narrow(backgroundInput.recoverDetail());
+    moveDiag.event(now, "recovery", line);
+    navigatorLog().write("recovery", line);
+    log(widen(line));
+    lastRecoverCmd = RecoverNone;
+  }
+  if (!s.valid || !s.ghostReadable || !s.mapIdValid) {
+    commandIdle();
+    if (!recovery.active || now - recovery.started > 600000)
+      stopMovement(L"Recovery stopped. Character or map unavailable.");
+    else
+      show(L"Waiting for character data");
+    return;
+  }
+  if (s.guid != movementGuid || s.mapId != mapProfiles[selectedMap].id ||
+      (recovery.active && deathMap != s.mapId) || s.transportGuid) {
+    stopMovement(L"Recovery stopped. Character, map or transport changed.");
+    return;
+  }
+  if (!recovery.active) {
+    if (s.ghost || s.health) {
+      stopMovement(L"Already a ghost. Death location unavailable.");
+      return;
+    }
+    corpse = s.position;
+    deathMap = s.mapId;
+    commandIdle();
+    motion.stop();
+    gather.stop();
+    gatherHasGoal = false;
+    clearDllHarvestState();
+    harvestStop.reset();
+    invalidateFlightPlan();
+    patrolEscape = {};
+    spiritPath.clear();
+    nextPlan = lastProgress = 0;
+    moveDiag.event(now, "recovery", "Saved death position");
+  }
+  const float distance = gatherDistance3d(s.position, corpse);
+  auto action = recovery.tick(now, s.ghost, s.health > 0, distance);
+  if (action != CorpseRun::Walk) commandIdle();
+  if (action == CorpseRun::Timeout) {
+    stopMovement(L"Corpse run timed out. Check the DLL bridge and death position.");
+    return;
+  }
+  if (action == CorpseRun::Resume) {
+    recovery = {};
+    spiritPath.clear();
+    mouseSteering.reset(s.facing, backgroundProbe.gain(), true);
+    smoothFlight.reset(backgroundProbe.gain());
+    outdoorGround.reset();
+    outdoorUnstick.reset();
+    liveReroute.reset(now, s.position);
+    if (!gather.start(now, s.position)) {
+      stopMovement(L"Revived. No closed route to rejoin.");
+      return;
+    }
+    moveDiag.event(now, "recovery", "Alive, rejoining loop");
+    show(L"Alive. Rejoining route");
+    return;
+  }
+  if (action == CorpseRun::Release || action == CorpseRun::Retrieve) {
+    const int cmd = action == CorpseRun::Release ? RecoverRelease : RecoverRetrieve;
+    if (!backgroundInput.recoverPending() && lastRecoverCmd == RecoverNone) {
+      int issued = RecoverIdle;
+      lastRecoverCmd = cmd;
+      backgroundInput.recoverCommand(cmd, issued);
+      const std::string line =
+          std::string("dll ") + recoverDllCmdName(cmd) + " requested";
+      moveDiag.event(now, "recovery", line);
+      navigatorLog().write("recovery", line);
+      log(widen(line));
+    }
+  }
+  if (action != CorpseRun::Walk) {
+    std::wstring status = recovery.living ? L"Confirming revival"
+                          : recovery.released ? L"Waiting for resurrection"
+                                              : L"Waiting for release";
+    if (lastRecoverResult != RecoverIdle)
+      status += L"   |   DLL " + widen(recoverDllResultName(lastRecoverResult));
+    show(status);
+    return;
+  }
+  if (!lastProgress || gatherDistance3d(progressMark, s.position) > 2.f) {
+    lastProgress = now;
+    progressMark = s.position;
+  }
+  if (now - lastProgress > 30000) {
+    stopMovement(L"Corpse run blocked for 30 seconds.");
+    return;
+  }
+  if (now >= nextPlan) {
+    commandIdle();
+    nav.prepareCorridor(s.position, corpse);
+    Position target = corpse;
+    if (!nav.snapDestination(corpse.x, corpse.y, corpse.z, target)) target = corpse;
+    auto path = nav.route(s.position, target);
+    refreshHarvestHeartbeat();
+    spiritPath.clear();
+    if (routeUsable(path)) spiritPath = std::move(path.points);
+    spiritIndex = 0;
+    nextPlan = now + (spiritPath.empty() ? 2000 : 5000);
+    show(L"Planning walk to corpse");
+    return;
+  }
+  while (spiritIndex < spiritPath.size() &&
+         gatherHorizontal(s.position, spiritPath[spiritIndex]) < 1.8f)
+    ++spiritIndex;
+  if (spiritIndex == spiritPath.size()) {
+    commandIdle();
+    show(L"Waiting for a walkable path");
+    return;
+  }
+  const float angle = flightHeadingError(s.position, spiritPath[spiritIndex], s.facing);
+  const int dx = mouseSteering.step(s.facing, angle, std::abs(angle) > .04f, now);
+  commandSteer(std::abs(angle) < .55f && !mouseSteering.blocksForward(),
+               dx, s.facing, angle, now);
+  show(L"Walking to corpse   |   " + std::to_wstring(int(distance)) + L" yd");
+}
 void movementTick() {
   if (!armed && !moving) {
     movementActive = false;
@@ -2771,8 +2978,8 @@ void movementTick() {
   if (gatherMode || backgroundMouse)
     refreshHarvestHeartbeat();
   if (gatherMode) {
-    if (client->state.valid && !client->state.health) {
-      stopMovement(L"Stopped: character health is zero.");
+    if (recovery.active || (client->state.valid && (!client->state.health || client->state.ghost))) {
+      recoverGather(*client, now);
       return;
     }
     if (smoothMode() && (!client->state.valid || !client->state.movementValid)) {
@@ -3711,6 +3918,7 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   }
   dot(start, CYAN, 5);
   dot(goal, ORANGE, 6);
+  if (recovery.active) dot(corpse, RGB(248,190,98), 9);
   for (auto p : patrol.points())
     dot(p, RGB(120, 220, 120), 4);
   for (const auto &adj : routedPatrol.adjustments)
@@ -3892,6 +4100,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Skinning", TOGGLE_SKIN, BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, TOGGLE_HERBS), BM_SETCHECK, BST_CHECKED, 0);
     SendMessageW(GetDlgItem(h, TOGGLE_MINING), BM_SETCHECK, BST_CHECKED, 0);
+    child(L"BUTTON", L"Corpse run", REVIVE, BS_AUTOCHECKBOX | WS_TABSTOP);
+    SendMessageW(GetDlgItem(h, REVIVE), BM_SETCHECK, BST_CHECKED, 0);
     child(L"BUTTON", L"Avoid mobs", AVOID_MOBS, BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, AVOID_MOBS), BM_SETCHECK, BST_CHECKED, 0);
     child(L"EDIT", L"G", INTERACT_KEY, ES_AUTOHSCROLL | WS_TABSTOP);
@@ -4407,7 +4617,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_CTLCOLORLISTBOX:
   case WM_CTLCOLORBTN: {
     HDC dc = reinterpret_cast<HDC>(wp);
-    SetTextColor(dc, TEXT);
+    SetTextColor(dc, reinterpret_cast<HWND>(lp) == movementLabel && moving
+        ? (recovery.active ? RGB(248,190,98) : RGB(89,215,182)) : TEXT);
     SetBkColor(dc, PANEL);
     return reinterpret_cast<LRESULT>(panelBrush);
   }

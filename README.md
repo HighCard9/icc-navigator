@@ -1,6 +1,16 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
+Version **0.22.1** adds outdoor corpse-run recovery and a water-surface flight floor. Release Spirit and Accept Revive run only through `ICCInput32.dll`. No in-game addon, macro, or recovery keybind is used.
+
+## Outdoor corpse run in 0.22.1
+
+Enable **Corpse run** on the Gather tab, then start a DLL-steered outdoor route. On death Navigator records the corpse position, asks the injected 32-bit DLL to call `RepopMe()`, walks the ghost back on the navmesh, and asks the DLL to call `RetrieveCorpse()` within 15 yards. After 700 ms of living health it rejoins the nearest route point. F8 or Stop gathering ends recovery and detaches the bridge. The DLL stays attached through death, release, ghost walk, and revive, and reattaches if the mapping drops.
+
+Release waits 800 ms so the death position can be recorded, then retries up to four times. Retrieval retries every 2 seconds while the ghost is near the corpse. Navigator stops after 20 seconds awaiting release, 30 seconds without walking progress, 150 seconds near the corpse, or 10 minutes overall.
+
+Install matching MAPS v10 terrain tiles with liquid data. With those tiles the cruise floor is eight yards above the higher of the ground and the liquid surface. A separate two-yard minimum protects node approaches.
+
 Version **0.20.1** keeps the flying gather loop and adds a spatial world over TrinityCore `maps/*.map` terrain plus VMaps. Flight uses a bounded local corridor, takeoff stall escape starts before the flying flag, landing columns reject holes and liquid, and ground pursuit refuses cliff and hole chords. Diagnostics record `spatial_probe`, `spatial_source`, `terrain_status`, and `terrain_z`.
 
 ## Flying routes in 0.19.0

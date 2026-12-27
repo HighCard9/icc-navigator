@@ -212,8 +212,8 @@ public:
     ColumnBand band;
     const auto ground = groundAt(x, y);
     if (ground.state != QueryState::Unknown && ground.terrain.known &&
-        !ground.terrain.hole) {
-      band.terrain = ground.terrain.z;
+        (!ground.terrain.hole || ground.terrain.liquid)) {
+      band.terrain = ground.terrain.flightSurface();
       band.liquid = ground.terrain.liquid;
       band.known = true;
     } else if (!terrainEnabled()) {
@@ -255,8 +255,6 @@ public:
     if (!band.known)
       return -1e9f;
     float cruise = band.terrain + kFlightCruiseClearYards;
-    if (band.liquid)
-      cruise = std::max(cruise, band.terrain + kFlightCruiseClearYards);
     if (band.underCanopy &&
         band.canopyBottom < cruise + kFlightCanopyGapYards) {
       // Trunk or low crown blocks the under-canopy lane. Prefer a lateral

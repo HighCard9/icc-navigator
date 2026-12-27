@@ -122,6 +122,10 @@ int main() {
   const Position wet = worldAt(32, 33, 10.5f, 20.5f);
   world.ensure(wet, 2000);
   assert(world.groundAt(wet.x, wet.y).terrain.liquid);
+  assert(std::abs(world.groundAt(wet.x, wet.y).terrain.flightSurface() - 12.f) <
+         0.05f);
+  assert(std::abs(world.cruiseAltitude(wet.x, wet.y, 20.f) -
+                  (12.f + kFlightCruiseClearYards)) < 0.05f);
   assert(!world.landingColumnClear({wet.x, wet.y, 8.f}));
 
   fs::remove_all(dir);

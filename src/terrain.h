@@ -23,6 +23,7 @@ namespace spatial {
 struct TerrainSample {
   bool known = false, hole = false, liquid = false;
   float z = 0, water = 0;
+  float flightSurface() const { return liquid ? std::max(z, water) : z; }
 };
 enum class TileStatus { Disabled, Missing, Invalid, Loading, Ready, Unknown };
 

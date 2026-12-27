@@ -26,6 +26,7 @@ struct ClientState {
   int herbalism = 0, mining = 0, skinning = 0;
   uint64_t targetGuid = 0;
   bool targetReadable = false;
+  bool ghostReadable = false, ghost = false;
   std::string message = "Waiting for an in-world character.";
 };
 inline bool supportedClientMapId(int id) {
@@ -144,6 +145,10 @@ inline ClientState readClientState(const MemoryRead &read, uint32_t imageBase,
     return s;
   }
   // Optional gather telemetry. Missing reads never invalidate movement.
+  // Build 12340 PLAYER_FLAGS = OBJECT_END + 0x8e + 2 (32-bit fields).
+  uint32_t playerFlags = 0;
+  s.ghostReadable = get(fields + 0x258, playerFlags);
+  s.ghost = s.ghostReadable && (playerFlags & 0x10u);
   uint32_t casting = 0, channel = 0, flags = 0, mount = 0, mapId = 0;
   if (get(object + 0xa6c, casting) && get(object + 0xa80, channel) &&
       get(fields + 0xec, flags) && get(fields + 0x114, mount) &&

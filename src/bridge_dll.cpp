@@ -4,6 +4,7 @@
 #include "bridge_safety.h"
 #include "camera_steps.h"
 #include "harvest_bridge.h"
+#include "recover_bridge.h"
 #include "client_hash.h"
 #include "path_draw_d3d.h"
 #include <cstring>
@@ -19,7 +20,8 @@ DWORD inputThread, stopAt;
 std::atomic<bool> downW, downRight, downInteract;
 std::atomic<bool> downUp, downDescend, downBack;
 int interactVk = 'G';
-LONG lastInteractPulse = 0, lastHarvestSeq = 0, lastAttackSeq = 0;
+LONG lastInteractPulse = 0, lastHarvestSeq = 0, lastAttackSeq = 0,
+     lastRecoverSeq = 0;
 bool harvestOnly = false;
 bool releasing;
 LONG lastMouse;
@@ -444,6 +446,91 @@ void serviceAttack() {
   InterlockedExchange(&ipc->attackApplied, seq);
   lastAttackSeq = seq;
 }
+void noteRecover(int step, uint32_t health, uint32_t flags, int threadOk) {
+  if (!ipc)
+    return;
+  InterlockedExchange(&ipc->recoverStep, step);
+  InterlockedExchange(&ipc->recoverHealth, LONG(health));
+  InterlockedExchange(&ipc->recoverPlayerFlags, LONG(flags));
+  InterlockedExchange(&ipc->recoverThreadOk, threadOk);
+}
+bool recoverPlayer(RecoverPlayerView &player, uint32_t &flags) {
+  player = {};
+  flags = 0;
+  uint32_t connection = 0, manager = 0, current = 0;
+  if (!readable(0xc79ce0, &connection, 4) || !pointerOk(connection) ||
+      !readable(connection + 0x2ed0, &manager, 4) || !pointerOk(manager) ||
+      !readable(manager + 0xac, &current, 4))
+    return false;
+  uint64_t playerGuid = 0;
+  if (!readable(manager + 0xc0, &playerGuid, 8) || !playerGuid)
+    return false;
+  for (int n = 0; pointerOk(current) && !(current & 1) && n < 5000; ++n) {
+    uint32_t next = 0, type = 0, fields = 0, health = 0;
+    uint64_t objectGuid = 0;
+    if (!readable(current + 0x3c, &next, 4) || !readable(current + 0x14, &type, 4) ||
+        !readable(current + 0x30, &objectGuid, 8))
+      return false;
+    if (type == 4 && objectGuid == playerGuid &&
+        readable(current + 8, &fields, 4) && pointerOk(fields) &&
+        readable(fields + 0x60, &health, 4)) {
+      player.found = true;
+      player.health = health;
+      player.ghostReadable = readable(fields + 0x258, &flags, 4);
+      player.ghost = player.ghostReadable && (flags & kPlayerFlagGhost);
+      return true;
+    }
+    current = next;
+  }
+  return false;
+}
+int recoverAction(int cmd) {
+  const int threadOk = GetCurrentThreadId() == inputThread ? 1 : 0;
+  noteRecover(RecoverStepNone, 0, 0, threadOk);
+  if (ipc)
+    ReadProcessMemory(GetCurrentProcess(),
+                      reinterpret_cast<void *>(kFrameScriptExecute),
+                      ipc->recoverExecuteLive, sizeof(ipc->recoverExecuteLive),
+                      nullptr);
+  if (!threadOk) {
+    noteRecover(RecoverStepThread, 0, 0, 0);
+    return RecoverWrongThread;
+  }
+  RecoverPlayerView player;
+  uint32_t flags = 0;
+  if (!recoverPlayer(player, flags)) {
+    noteRecover(RecoverStepPlayer, 0, 0, threadOk);
+    return RecoverNoPlayer;
+  }
+  const int checked = validateRecoverCommand(cmd, player);
+  if (checked != RecoverOk) {
+    noteRecover(RecoverStepState, player.health, flags, threadOk);
+    return checked;
+  }
+  if (!ipc || !recoverExecuteVerified(ipc->recoverExecuteLive)) {
+    noteRecover(RecoverStepPrologue, player.health, flags, threadOk);
+    return RecoverUnverified;
+  }
+  const char *script = recoverDllScript(cmd);
+  if (!script) {
+    noteRecover(RecoverStepState, player.health, flags, threadOk);
+    return RecoverFailed;
+  }
+  using Execute = void(__cdecl *)(const char *, const char *, int);
+  reinterpret_cast<Execute>(kFrameScriptExecute)(script, "ICCInput32", 0);
+  noteRecover(RecoverStepCalled, player.health, flags, threadOk);
+  return RecoverOk;
+}
+void serviceRecover() {
+  const LONG seq = bridgeRead(ipc->recoverSeq);
+  if (seq == lastRecoverSeq)
+    return;
+  const int cmd = int(bridgeRead(ipc->recoverCmd));
+  const int result = recoverAction(cmd);
+  InterlockedExchange(&ipc->recoverResult, result);
+  InterlockedExchange(&ipc->recoverApplied, seq);
+  lastRecoverSeq = seq;
+}
 void requestStop(int fault) {
   if (fault)
     InterlockedCompareExchange(&ipc->fault, fault, 0);
@@ -501,6 +588,7 @@ void pulse() {
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   serviceHarvest();
   serviceAttack();
+  serviceRecover();
   if (bridgeRead(ipc->pathDrawWanted) && !pathdraw::hooked)
     pathdraw::requestDiscover(ipc, targetWindow);
   if (!bridgeRead(ipc->pathDrawWanted) && pathdraw::hooked)
@@ -621,6 +709,10 @@ void recordSignatures(BridgeShared *s) {
   ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(0x4d4db0),
                     s->harvestObjectPtrLive, sizeof(s->harvestObjectPtrLive),
                     nullptr);
+  ReadProcessMemory(GetCurrentProcess(),
+                    reinterpret_cast<void *>(kFrameScriptExecute),
+                    s->recoverExecuteLive, sizeof(s->recoverExecuteLive),
+                    nullptr);
   InterlockedExchange(&s->attachSig, verified() ? 1 : 0);
   InterlockedExchange(&s->attachPrologue,
                       prologuesMatch(s->harvestRightClickLive,
@@ -706,7 +798,8 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   downUp = downDescend = downBack = false;
   downW = downRight = downInteract = releasing = false;
   camera = {};
-  lastMouse = lastInteractPulse = lastHarvestSeq = lastAttackSeq = 0;
+  lastMouse = lastInteractPulse = lastHarvestSeq = lastAttackSeq =
+      lastRecoverSeq = 0;
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   interactVk = 'G';
   // Harvest-only attachment leaves cursor and key pointers untouched so

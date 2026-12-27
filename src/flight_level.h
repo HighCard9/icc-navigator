@@ -149,8 +149,10 @@ inline FlightLevelResult levelFlyingRoute(const GathererProfile &input,
     const int segs = loop ? n : n - 1;
     for (int i = 0; i < segs; ++i) {
       const int j = (i + 1) % n;
-      for (int s = 1; s <= 3; ++s) {
-        const float t = float(s) / 4.f;
+      const float span = std::hypot(raw[j].x - raw[i].x, raw[j].y - raw[i].y);
+      const int steps = int(std::clamp(std::ceil(span / 3.f), 4.f, 4096.f));
+      for (int s = 1; s < steps; ++s) {
+        const float t = float(s) / steps;
         Position sample{raw[i].x + (raw[j].x - raw[i].x) * t,
                         raw[i].y + (raw[j].y - raw[i].y) * t,
                         raw[i].z + (raw[j].z - raw[i].z) * t};

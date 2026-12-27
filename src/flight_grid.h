@@ -92,8 +92,8 @@ class FlightGrid {
       const auto ground = world_->groundAt(center.x, center.y);
       if (ground.state == QueryState::Unknown)
         unknown = true;
-      else if (ground.terrain.known && !ground.terrain.hole &&
-               center.z < ground.terrain.z + kFlightInflateYards)
+      else if (ground.terrain.known && (!ground.terrain.hole || ground.terrain.liquid) &&
+               center.z < ground.terrain.flightSurface() + kFlightInflateYards)
         return FlightOccupied;
     }
     if (world_->vmapsReady()) {

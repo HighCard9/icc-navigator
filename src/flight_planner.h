@@ -54,6 +54,15 @@ inline float flightPlanHoriz(Position a, Position b) {
 inline bool flightWorldClear(World &world, Position a, Position b) {
   const float dx = b.x - a.x, dy = b.y - a.y;
   const float h = std::hypot(dx, dy);
+  if (world.terrainReady() && h > .1f) {
+    const int n = std::max(1, int(std::ceil(h / 3.f)));
+    for (int i = 0; i <= n; ++i) {
+      const float t = float(i) / n;
+      const auto g = world.groundAt(a.x + dx*t, a.y + dy*t).terrain;
+      if (g.known && g.liquid && a.z + (b.z - a.z)*t < g.water + 2.f)
+        return false;
+    }
+  }
   const float nx = h > 0.1f ? -dy / h : 1.f;
   const float ny = h > 0.1f ? dx / h : 0.f;
   auto clear = [&](float side, float up) {
@@ -241,7 +250,7 @@ class FlightPlanner {
       return p.z - kFlightCruiseClearYards;
     const auto ground = world_->groundAt(p.x, p.y);
     if (ground.terrain.known && !ground.terrain.hole)
-      return ground.terrain.z;
+      return ground.terrain.flightSurface();
     return p.z - kFlightCruiseClearYards;
   }
 

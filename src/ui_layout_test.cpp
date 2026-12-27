@@ -66,7 +66,7 @@ void checkRequiredIds() {
                      ui::LOOP_DRAW,      ui::LOOP_LOAD,     ui::LOOP_SAVE,
                      ui::LOOP_CLEAR,     ui::HILLSBRAD,     ui::SHOLAZAR,
                      ui::LEVEL_FLIGHT_Z, ui::SAVE_LEVELED,  ui::SMOOTH_FLIGHT,
-                     ui::AVOID_MOBS,     ui::GATHER,        ui::STOP,
+                     ui::AVOID_MOBS,     ui::REVIVE,        ui::GATHER,        ui::STOP,
                      ui::EXPORT,         ui::ADVANCED,      ui::STATUS,
                      ui::ROUTE,          ui::MOVEMENT,      ui::MESH,
                      ui::CANVAS,         ui::OVERLAY,       ui::INGAME_PATH,
@@ -95,6 +95,9 @@ void checkRequiredIds() {
   const ui::Item *harvest = ui::findItem(gather, ui::DLL_HARVEST);
   if (!harvest || std::string(harvest->label) != "DLL harvesting")
     fail("DLL harvesting label missing");
+  const ui::Item *revive = ui::findItem(gather, ui::REVIVE);
+  if (!revive || !revive->visible || std::string(revive->label) != "Corpse run")
+    fail("Corpse run checkbox missing");
 }
 } // namespace
 

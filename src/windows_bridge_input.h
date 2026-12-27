@@ -3,6 +3,7 @@
 #include "bridge_protocol.h"
 #include "bridge_safety.h"
 #include "harvest_bridge.h"
+#include "recover_bridge.h"
 #include "harvest_attach.h"
 #include "windows_right_click.h"
 #include "postmessage_keys.h"
@@ -414,6 +415,65 @@ public:
     result = int(bridgeRead(shared_->harvestResult));
     return true;
   }
+  bool recoverPending() const {
+    return shared_ &&
+           bridgeRead(shared_->recoverSeq) != bridgeRead(shared_->recoverApplied);
+  }
+  bool recoverCommand(int cmd, int &result) {
+    result = RecoverIdle;
+    if (!attached() || (cmd != RecoverRelease && cmd != RecoverRetrieve))
+      return false;
+    heartbeat();
+    if (recoverPending())
+      return false;
+    InterlockedExchange(&shared_->recoverCmd, cmd);
+    InterlockedExchange(&shared_->recoverResult, 0);
+    InterlockedIncrement(&shared_->recoverSeq);
+    InterlockedExchange(&shared_->heartbeat, GetTickCount());
+    const LONG seq = bridgeRead(shared_->recoverSeq);
+    if (bridgeRead(shared_->recoverApplied) == seq) {
+      result = int(bridgeRead(shared_->recoverResult));
+      return result == RecoverOk;
+    }
+    result = RecoverIdle;
+    return false;
+  }
+  bool recoverPoll(int &result) {
+    result = RecoverIdle;
+    if (!attached())
+      return false;
+    if (recoverPending())
+      return false;
+    result = int(bridgeRead(shared_->recoverResult));
+    return true;
+  }
+  std::wstring recoverDetail() const {
+    if (!shared_)
+      return L"recover detail unavailable";
+    auto hex = [](const unsigned char *bytes, int n) {
+      std::wstring out;
+      const wchar_t *digits = L"0123456789abcdef";
+      for (int i = 0; i < n; ++i) {
+        if (i)
+          out += L' ';
+        out += digits[bytes[i] >> 4];
+        out += digits[bytes[i] & 15];
+      }
+      return out;
+    };
+    return L"recover cmd=" +
+           widenStep(recoverDllCmdName(int(bridgeRead(shared_->recoverCmd)))) +
+           L" result=" +
+           widenStep(recoverDllResultName(int(bridgeRead(shared_->recoverResult)))) +
+           L" step=" +
+           widenStep(recoverDllStepName(int(bridgeRead(shared_->recoverStep)))) +
+           L" health=" + std::to_wstring(bridgeRead(shared_->recoverHealth)) +
+           L" flags=" +
+           std::to_wstring(uint32_t(bridgeRead(shared_->recoverPlayerFlags))) +
+           L" thread_ok=" +
+           std::to_wstring(bridgeRead(shared_->recoverThreadOk)) +
+           L" execute_live=" + hex(shared_->recoverExecuteLive, 16);
+  }
   static std::wstring widenStep(const char *text) {
     std::wstring out;
     for (; text && *text; ++text)
@@ -493,7 +553,7 @@ public:
            std::to_wstring(bridgeRead(shared_->mouseMode)) +
            L" release_pending=" +
            std::to_wstring(bridgeRead(shared_->releases)) + L" " +
-           harvestDetail();
+           harvestDetail() + L" " + recoverDetail();
   }
   bool stop() {
     if (!shared_)

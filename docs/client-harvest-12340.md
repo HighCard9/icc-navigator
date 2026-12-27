@@ -33,4 +33,6 @@ Combat at a harvest node uses a separate DLL command. The navigator picks the li
 - The helper hash check still gates injection.
 - F8, the 350 ms heartbeat watchdog, and pointer restoration are unchanged.
 - Harvest-only attachment does not replace cursor or key pointers and does not swallow window messages.
-- No protected Lua call and no disk patch.
+- Harvest and attack still use native object clicks, not Lua.
+- Corpse recovery is a separate mailbox documented in `docs/client-recovery-12340.md`.
+- No disk patch.
