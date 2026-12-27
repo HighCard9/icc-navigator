@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 namespace {
 constexpr float kGrid = 533.33333333f;
@@ -60,8 +61,8 @@ void worldToTile(float x, float y, int &tx, int &ty) {
   int gy = int(32.0f - y / kGrid);
   gx = std::clamp(gx, 0, 63);
   gy = std::clamp(gy, 0, 63);
-  tx = 63 - gx;
-  ty = 63 - gy;
+  tx = gx;
+  ty = gy;
 }
 
 bool readBih(Reader &r) {
@@ -150,6 +151,56 @@ bool rayTri(const float o[3], const float d[3], const float v[3][3], float &tHit
   return true;
 }
 
+// Both levels use contiguous leaf ranges, built once on tile/model load.
+template<class Items, class Tree>
+unsigned partitionBounds(Items &items, Tree &tree, unsigned first, unsigned end) {
+  const unsigned at = unsigned(tree.size());
+  tree.emplace_back();
+  auto &node = tree[at];
+  node.begin = first;
+  node.end = end;
+  int axis = 0;
+  for (int k = 0; k < 3; ++k) {
+    node.bmin[k] = node.bmax[k] = items[first].bmin[k];
+    for (unsigned i = first; i < end; ++i) {
+      node.bmin[k] = std::min(node.bmin[k], items[i].bmin[k] - .003f);
+      node.bmax[k] = std::max(node.bmax[k], items[i].bmax[k] + .003f);
+    }
+    if (node.bmax[k] - node.bmin[k] > node.bmax[axis] - node.bmin[axis])
+      axis = k;
+  }
+  if (end - first <= 6)
+    return at;
+  const unsigned mid = first + (end - first) / 2;
+  std::nth_element(items.begin()+first, items.begin()+mid, items.begin()+end,
+      [axis](const auto &a, const auto &b) {
+        return a.bmin[axis]+a.bmax[axis] < b.bmin[axis]+b.bmax[axis];
+      });
+  // Recursion can reallocate the index. Reacquire by offset.
+  const auto left = partitionBounds(items, tree, first, mid);
+  const auto right = partitionBounds(items, tree, mid, end);
+  tree[at].left = left;
+  tree[at].right = right;
+  return at;
+}
+
+template<class Tree, class Visitor>
+void traverse(const Tree &tree, const float *origin, const float *inv,
+              const float &best, Visitor visit) {
+  if (tree.empty()) return;
+  unsigned stack[64]{}, count = 1;
+  while (count) {
+    const auto &n = tree[stack[--count]];
+    if (!rayAabb(origin, inv, n.bmin, n.bmax, best)) continue;
+    if (n.left) {
+      stack[count++] = n.right;
+      stack[count++] = n.left;
+    } else {
+      for (unsigned i = n.begin; i < n.end; ++i) visit(i);
+    }
+  }
+}
+
 std::filesystem::path tilePath(const std::filesystem::path &dir, int mapId, int tx,
                                int ty, bool swapped) {
   char name[64];
@@ -166,6 +217,7 @@ void VmapCollision::clear() {
   mapId_ = 0;
   loaded_ = false;
   status_ = "VMaps not loaded.";
+  activeX_ = activeY_ = -1;
   tiles_.clear();
   models_.clear();
   lastHit_ = {};
@@ -242,11 +294,17 @@ bool VmapCollision::loadModel(const std::string &name, Model &out,
       Tri tri;
       for (int k = 0; k < 3; ++k) {
         uint32_t vi = idx[t * 3 + k];
-        if (vi * 3 + 2 >= verts.size())
+        if (vi >= verts.size() / 3)
           return false;
         tri.v[k][0] = verts[vi * 3];
         tri.v[k][1] = verts[vi * 3 + 1];
         tri.v[k][2] = verts[vi * 3 + 2];
+      }
+      for (int a = 0; a < 3; ++a) {
+        for (int v = 0; v < 3; ++v)
+          if (!std::isfinite(tri.v[v][a])) return false;
+        tri.bmin[a] = std::min({tri.v[0][a],tri.v[1][a],tri.v[2][a]});
+        tri.bmax[a] = std::max({tri.v[0][a],tri.v[1][a],tri.v[2][a]});
       }
       out.tris.push_back(tri);
     }
@@ -258,12 +316,15 @@ bool VmapCollision::loadModel(const std::string &name, Model &out,
 
 bool VmapCollision::loadTile(int tx, int ty) {
   const uint64_t key = tileKey(tx, ty);
-  if (tiles_.count(key))
+  auto existing = tiles_.find(key);
+  if (existing != tiles_.end()) {
+    existing->second.touched = generation_;
     return true;
+  }
   auto path = tilePath(dir_, mapId_, tx, ty, true);
-  if (!std::filesystem::exists(path))
-    path = tilePath(dir_, mapId_, tx, ty, false);
+
   Tile tile;
+  tile.touched = generation_;
   if (!std::filesystem::exists(path)) {
     tiles_.emplace(key, std::move(tile));
     return true;
@@ -272,6 +333,7 @@ bool VmapCollision::loadTile(int tx, int ty) {
   uint32_t count = 0;
   if (!r.ok || !r.magic() || !r.read(count) || count > 200000)
     return false;
+  tile.complete = true;
   for (uint32_t i = 0; i < count; ++i) {
     Spawn spawn;
     uint16_t adt = 0;
@@ -281,14 +343,41 @@ bool VmapCollision::loadTile(int tx, int ty) {
     uint32_t node = 0;
     if (!r.read(node))
       return false;
-    if (!models_.count(spawn.name)) {
+    if (!(spawn.scale > 0) || !std::isfinite(spawn.scale)) return false;
+    auto found = models_.find(spawn.name);
+    if (found == models_.end()) {
       Model model;
       std::string error;
-      if (loadModel(spawn.name, model, error))
-      models_.emplace(spawn.name, std::move(model));
+      if (!loadModel(spawn.name, model, error)) {
+        tile.complete = false;
+        continue;
+      }
+      if (!model.tris.empty())
+        partitionBounds(model.tris, model.index, 0, unsigned(model.tris.size()));
+      found = models_.emplace(spawn.name, std::move(model)).first;
+    }
+    if (found->second.index.empty()) continue;
+    const auto &box = found->second.index.front();
+    for (int k = 0; k < 3; ++k) {
+      if (!std::isfinite(spawn.pos[k]) || !std::isfinite(spawn.rot[k])) return false;
+      float unit[3]{};
+      unit[k] = 1;
+      rotateEulerZYX(spawn.rot, unit, spawn.axis[k]);
+    }
+    // Derive bounds even for unbounded M2 spawns.
+    for (int a = 0; a < 3; ++a) {
+      spawn.bmin[a] = spawn.bmax[a] = spawn.pos[a];
+      for (int k = 0; k < 3; ++k) {
+        const float m = spawn.axis[k][a] * spawn.scale;
+        spawn.bmin[a] += std::min(m*box.bmin[k],m*box.bmax[k]);
+        spawn.bmax[a] += std::max(m*box.bmin[k],m*box.bmax[k]);
+      }
+      if (!std::isfinite(spawn.bmin[a]) || !std::isfinite(spawn.bmax[a])) return false;
     }
     tile.spawns.push_back(std::move(spawn));
   }
+  if (!tile.spawns.empty())
+    partitionBounds(tile.spawns, tile.index, 0, unsigned(tile.spawns.size()));
   tiles_.emplace(key, std::move(tile));
   return true;
 }
@@ -298,12 +387,36 @@ void VmapCollision::prepare(Position around) {
     return;
   int tx = 0, ty = 0;
   worldToTile(around.x, around.y, tx, ty);
+  if (activeX_ == tx && activeY_ == ty) return;
+  activeX_ = tx;
+  activeY_ = ty;
+  ++generation_;
   for (int dx = -1; dx <= 1; ++dx)
     for (int dy = -1; dy <= 1; ++dy) {
       int x = tx + dx, y = ty + dy;
       if (x >= 0 && x < 64 && y >= 0 && y < 64)
         loadTile(x, y);
     }
+  if (tiles_.size() > 25) {
+    while (tiles_.size() > 25) {
+      auto oldest = std::min_element(tiles_.begin(), tiles_.end(),
+          [](const auto &a, const auto &b) {return a.second.touched < b.second.touched;});
+      tiles_.erase(oldest);
+    }
+    std::unordered_set<std::string> used;
+    for (auto &t : tiles_)
+      for (auto &s : t.second.spawns) used.insert(s.name);
+    for (auto it = models_.begin(); it != models_.end();)
+      if (!used.count(it->first)) it = models_.erase(it);
+      else ++it;
+  }
+}
+
+bool VmapCollision::covered(Position point) const {
+  int x, y;
+  worldToTile(point.x, point.y, x, y);
+  auto it = tiles_.find(tileKey(x, y));
+  return loaded_ && it != tiles_.end() && it->second.complete;
 }
 
 bool VmapCollision::raycastInternal(const float origin[3], const float dir[3],
@@ -315,42 +428,32 @@ bool VmapCollision::raycastInternal(const float origin[3], const float dir[3],
   bool any = false;
   std::string modelName;
   float hitPoint[3]{};
-  for (const auto &tile : tiles_) {
-    for (const auto &spawn : tile.second.spawns) {
-      auto found = models_.find(spawn.name);
-      if (found == models_.end())
-        continue;
-      if (spawn.hasBound &&
-          !rayAabb(origin, inv, spawn.bmin, spawn.bmax, best))
-        continue;
-      for (const auto &src : found->second.tris) {
-        float worldV[3][3];
-        float bmin[3] = {1e9f, 1e9f, 1e9f}, bmax[3] = {-1e9f, -1e9f, -1e9f};
-        for (int k = 0; k < 3; ++k) {
-          float scaled[3] = {src.v[k][0] * spawn.scale, src.v[k][1] * spawn.scale,
-                             src.v[k][2] * spawn.scale};
-          float rotated[3];
-          rotateEulerZYX(spawn.rot, scaled, rotated);
-          for (int a = 0; a < 3; ++a) {
-            worldV[k][a] = rotated[a] + spawn.pos[a];
-            bmin[a] = std::min(bmin[a], worldV[k][a]);
-            bmax[a] = std::max(bmax[a], worldV[k][a]);
-          }
+  for (const auto &entry : tiles_) {
+    const Tile &tile = entry.second;
+    traverse(tile.index, origin, inv, best, [&](unsigned i) {
+      const auto &spawn = tile.spawns[i];
+      if (!rayAabb(origin, inv, spawn.bmin, spawn.bmax, best)) return;
+      const Model &model = models_.at(spawn.name);
+      float local[3]{}, direction[3]{}, inverse[3];
+      // Apply R^T once per candidate. Keep the ray length in world yards.
+      for (int k = 0; k < 3; ++k) {
+        for (int a = 0; a < 3; ++a) {
+          local[k] += spawn.axis[k][a] * (origin[a] - spawn.pos[a]);
+          direction[k] += spawn.axis[k][a] * dir[a];
         }
-        if (!rayAabb(origin, inv, bmin, bmax, best))
-          continue;
-        float t = best;
-        if (rayTri(origin, dir, worldV, t)) {
-          best = t;
+        local[k] /= spawn.scale;
+        direction[k] /= spawn.scale;
+        inverse[k] = direction[k] ? 1.f / direction[k] : 1e12f;
+      }
+      traverse(model.index, local, inverse, best, [&](unsigned j) {
+        if (rayTri(local, direction, model.tris[j].v, best)) {
           any = true;
           modelName = spawn.name;
-          hitPoint[0] = origin[0] + dir[0] * t;
-          hitPoint[1] = origin[1] + dir[1] * t;
-          hitPoint[2] = origin[2] + dir[2] * t;
         }
-      }
-    }
+      });
+    });
   }
+  for (int k = 0; k < 3; ++k) hitPoint[k] = origin[k] + dir[k] * best;
   if (!any)
     return false;
   hit.hit = true;
