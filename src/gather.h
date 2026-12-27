@@ -981,7 +981,11 @@ public:
       auto fly = flight_.takeoff(flightObs, patrolGoal(), now, mountEnabled_);
       flightState_ = fly.state;
       cmd.flying = true;
-      cmd.mount = fly.mount;
+      cmd.mount = fly.mount && !obs.player.castingSpellId &&
+                  !obs.player.channelSpellId &&
+                  (!mountAt_ || now - mountAt_ >= kMountRetryMs);
+      if (cmd.mount)
+        mountAt_ = now;
       cmd.ascend = fly.ascend;
       cmd.descend = fly.descend;
       cmd.back = fly.back;
