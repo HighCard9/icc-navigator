@@ -108,6 +108,8 @@ spatial::World plannerWorld;
 spatial::FlightPathService flightPlanner;
 spatial::FlightPlan activeFlightPlan;
 spatial::ApproachProgress approachProgress;
+spatial::PatrolEscape patrolEscape;
+uint64_t lastPlanRejectAt = 0, lastAvoidEventAt = 0;
 spatial::WorldHit lastSpatialHit;
 spatial::CorridorResult lastCorridor;
 Position lastFlightPlanGoal{};
@@ -363,7 +365,7 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
       noteHarvestWindow(now);
       gatherClickDiag = L"interact key harvest";
       navigatorLog().write("harvest", "method interact-key");
-      moveDiag.event(now, "harvest",
+      moveDiag.event(now, "harvest-attempt",
                      std::string("method interact-key guid ") +
                          std::to_string(guid) + harvestPoseDiag(client.state));
     }
@@ -1600,6 +1602,7 @@ void startGather() {
       vmaps.prepare(client.state.position);
     world.prewarm(client.state.position);
     flightCorridor.reset();
+    patrolEscape = {};
     flightPlanner.reset();
     activeFlightPlan = {};
     flightPlanRequested = false;
@@ -1806,6 +1809,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   if (cmd.phase != lastGatherPhase) {
     approachProgress = {};
+    patrolEscape = {};
     invalidateFlightPlan();
     std::string stateReason =
         std::string(gatherPhaseName(cmd.phase)) + " | " + cmd.status;
@@ -1875,6 +1879,9 @@ void gatherTick(WowClient &client, uint64_t now) {
     refreshHarvestHeartbeat();
     // A harvest can change phase one tick before the flight controller
     // leaves Land. Keep departure independent of all transit overrides.
+    const bool patrolAir = client.state.flying && cmd.phase == GatherPhase::Patrol;
+    if (!patrolAir)
+      patrolEscape = {};
     const bool launching = cmd.phase == GatherPhase::Takeoff ||
                            flightVerticalDeparture(fly.state);
     if (launching) {
@@ -1923,7 +1930,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       sampleAim.y = client.state.position.y +
                     (sampleAim.y - client.state.position.y) * scale;
     }
-    for (int s = 1; !launching && !nearNode && s <= 8; ++s) {
+    for (int s = 1; !launching && !nearNode && !patrolEscape.active && s <= 8; ++s) {
       refreshHarvestHeartbeat();
       const float t = float(s) / 8.f;
       const float cx =
@@ -1971,7 +1978,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     FlightProbeHit probes[18]{};
     int probeCount = 0;
     bool avoided = false;
-    if (!launching && !approach.clear && vmaps.loaded()) {
+    if (!launching && !approach.clear && !patrolEscape.active && vmaps.loaded()) {
       const float aimYaw =
           std::atan2(fly.aim.y - client.state.position.y,
                      fly.aim.x - client.state.position.x);
@@ -2030,7 +2037,10 @@ void gatherTick(WowClient &client, uint64_t now) {
         if (nearestHit.hit)
           nearestHit.obstacleTop = avoid.obstacleTop;
         applyFlightAvoidance(fly, client.state.position, avoid);
-        moveDiag.event(now, "flight", fly.status);
+        if (now - lastAvoidEventAt >= 1000) {
+          moveDiag.event(now, "flight", fly.status);
+          lastAvoidEventAt = now;
+        }
       } else if (!nearestHit.hit) {
         VmapHit none{};
         vmaps.rememberHit(none);
@@ -2053,7 +2063,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     }
     bool holdFlight = false;
     const Position here = client.state.position;
-    const bool follow = !launching && client.state.flying && !approach.clear && !fly.back &&
+    const bool follow = !patrolEscape.active && !launching && client.state.flying && !approach.clear && !fly.back &&
                         (fly.state == FlightSubState::Cruise ||
                          fly.state == FlightSubState::Descend);
     if (follow) {
@@ -2084,8 +2094,11 @@ void gatherTick(WowClient &client, uint64_t now) {
         flightPlanRequested = false;
         if (usable(result))
           activeFlightPlan = std::move(result);
-        else
-          moveDiag.event(now, "flight", "Rejected stale or unreachable flight path");
+        else if (now - lastPlanRejectAt >= 1000) {
+          lastPlanRejectAt = now;
+          moveDiag.event(now, "flight", result.valid ? "Discarded stale flight path"
+                                                    : "No usable flight path");
+        }
       }
       if (!usable(activeFlightPlan))
         activeFlightPlan = {};
@@ -2148,8 +2161,53 @@ void gatherTick(WowClient &client, uint64_t now) {
     }
     if (!follow)
       previousCruiseAt = 0;
-    if (fly.back || fly.state == FlightSubState::StuckRecover) {
-      // Preserve the controller's timed back-out, including its turn request.
+    const bool wasEscaping = patrolEscape.active;
+    auto exitClear = [&](Position a, Position b) {
+      if (!spatial::flightWorldClear(world, a, b))
+        return false;
+      if (b.z < a.z) {
+        const auto floor = world.groundAt(b.x, b.y).terrain;
+        if (!floor.known || floor.hole || b.z < floor.z + 5.f ||
+            (floor.liquid && b.z < floor.water + 5.f))
+          return false;
+      }
+      return true;
+    };
+    const bool escaping = patrolAir && patrolEscape.update(
+        here, routeAim, client.state.facing, now, holdFlight || fly.back, exitClear);
+    if (escaping) {
+      if (!wasEscaping) {
+        invalidateFlightPlan();
+        moveDiag.event(now, "unstick", patrolEscape.vertical
+                           ? "Blocked patrol, changing altitude"
+                           : "Blocked patrol, following clear side exit");
+      }
+      fly.state = FlightSubState::Cruise;
+      fly.aim = patrolEscape.target;
+      fly.back = false;
+      fly.ascend = patrolEscape.vertical && fly.aim.z > here.z;
+      fly.descend = patrolEscape.vertical && fly.aim.z < here.z;
+      fly.headingError = patrolEscape.vertical ? 0.f :
+          flightHeadingError(here, fly.aim, client.state.facing);
+      fly.forward = !patrolEscape.vertical && std::abs(fly.headingError) < .22f;
+      if (fly.forward) {
+        Position ahead{here.x + 4.f * std::cos(client.state.facing),
+                       here.y + 4.f * std::sin(client.state.facing), here.z};
+        fly.forward = exitClear(here, ahead);
+      }
+      fly.status = "Clearing a blocked patrol leg.";
+    } else if (wasEscaping) {
+      // Reacquire the route next tick. Never reuse the unchecked raw aim.
+      fly.forward = fly.ascend = fly.descend = fly.back = false;
+      fly.headingError = 0;
+    } else if (fly.back || fly.state == FlightSubState::StuckRecover) {
+      // The controller requests a timed back-out. Check the space behind
+      // the character before reversing near a trunk.
+      if (patrolAir && fly.back) {
+        Position rear{here.x - 4.f * std::cos(client.state.facing),
+                      here.y - 4.f * std::sin(client.state.facing), here.z};
+        fly.back = exitClear(here, rear);
+      }
       fly.forward = false;
       Position above{here.x, here.y, here.z + 4.f};
       if (fly.ascend && !spatial::flightWorldClear(world, here, above))
@@ -2192,6 +2250,8 @@ void gatherTick(WowClient &client, uint64_t now) {
       if (!world.segmentClear(here, below))
         fly.descend = false;
     }
+    lastMotionCmd.forwardGate = escaping ? "patrol escape" :
+        holdFlight ? "blocked flight corridor" : "";
     fly.dist3d = gatherDistance3d(here, fly.aim);
     headingError = fly.headingError;
     forward = fly.forward;
