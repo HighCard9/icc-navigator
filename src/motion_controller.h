@@ -17,6 +17,7 @@
 struct MotionCommand {
   bool forward = false;
   bool jump = false;
+  bool corridorBlocked = false;
   int turn = 0;
   float headingError = 0;
   bool arrived = false;
@@ -422,6 +423,7 @@ public:
         if (now >= r.until || RouteFollower::horizontal(s.position, r.escape) < .55f ||
             !nav || !clearChord(*nav, s.position, r.escape, 0)) {
           r.stage = Recovery::Track;
+          d.corridorBlocked = true;
           d.forwardGate = "blocked ground corridor";
           return recover("Unstick maneuver finished; rebuild the route.");
         }
@@ -452,6 +454,7 @@ public:
         if (visible) break;
       }
       if (!visible) {
+        d.corridorBlocked = true;
         d.forwardGate = "blocked ground corridor";
         wantProgress_ = false;
         return recover("No visible ground route ahead.");
@@ -588,6 +591,7 @@ public:
           return d;
         }
         d.forward = wantProgress_ = false;
+        d.corridorBlocked = true;
         d.forwardGate = "blocked ground corridor";
         // Positive / negative angles alternate on repeated attempts.
         if (nav && r.attempts <= 3) {
@@ -603,6 +607,7 @@ public:
             r.escape = d.aim = exit;
             d.headingError = turn;
             d.turn = turn > 0 ? 1 : -1;
+            d.corridorBlocked = false;
             d.forwardGate = "unstick sidestep";
             return d;
           }
