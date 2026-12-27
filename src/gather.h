@@ -1295,7 +1295,9 @@ public:
                        target_.position.x - obs.player.position.x) -
                 obs.player.facing,
             6.28318530718f);
-        if (std::abs(facingError) < 0.18f && !interactAt_) {
+        const bool inDllRange =
+            gatherDistance3d(obs.player.position, target_.position) <= 5.5f;
+        if ((std::abs(facingError) < 0.18f || inDllRange) && !interactAt_) {
           cmd.interact = true;
           interactAt_ = now;
           harvestAttempted_ = true;

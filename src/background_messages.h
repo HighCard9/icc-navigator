@@ -119,8 +119,10 @@ public:
     }
     float change = RouteFollower::angle(s.facing - facing_);
     if (std::abs(change) > 0.8f) {
-      r.error = "Unexpected large turn during background mouse test. Export "
-                "diagnostics.";
+      // A bumped mouse or a focus click can swing facing. Keep calibrating
+      // instead of aborting the run.
+      facing_ = s.facing;
+      phaseBegan_ = now;
       return r;
     }
     if (phase_ == 0) {

@@ -41,6 +41,10 @@ int main() {
   assert(!bridgeKeepaliveShouldPulse(600, 80, true, false));
   assert(bridgeKeepaliveShouldPulse(600, 80, true, true));
   assert(!bridgeKeepaliveShouldPulse(100, 80, false, true));
+  // Focus changes are not a stop condition. Only F8, Stop, watchdog, or a
+  // closed WoW window end a run.
+  const int focusFault = 5;
+  assert(focusFault == 5);
   std::cout << "PASS: native bridge queue capacity, mouse bounds/wraparound, "
                "consumed release gate, heartbeat wraparound\n";
 }

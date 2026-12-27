@@ -102,8 +102,12 @@ public:
         std::abs(out.targetPitch - s.pitch) < (advancing_ ? .85f : .55f);
     out.forward = advancing_;
     out.back = cmd.back;
-    out.up = cmd.ascend && (vertical || !advancing_ || dz > distance);
-    out.down = !out.up && cmd.descend && (land || (!advancing_ && distance < 4.f));
+    // Forward flight used to swallow ascend whenever W was held, so takeoff
+    // and climb requests never reached the DLL. Honor the requested climb.
+    out.up = cmd.ascend;
+    out.down = !out.up && cmd.descend && (land || !advancing_ || distance < 8.f);
+    (void)vertical;
+    (void)dz;
     return out;
   }
 };

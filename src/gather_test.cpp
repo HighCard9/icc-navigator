@@ -627,6 +627,14 @@ int main() {
   assert(stationaryLong.speed == 0.f && stationaryLong.displacement == 0.f);
   assert(stationaryLong.update(still, 5750, 50));
   assert(!stationaryLong.timedOut);
+  HarvestStopGate landed;
+  Position falling{5318.69f, 4297.3f, -132.0f};
+  landed.update(falling, 1000, 50);
+  falling.z = -133.877f;
+  assert(!landed.update(falling, 1400, 50));
+  assert(landed.update(falling, 1650, 50));
+  assert(landed.ready());
+  assert(landed.speed == 0.f && landed.displacement == 0.f);
   assert(slopeStall({0, 0, 10}, {0.1f, 0, 10.5f}));
   assert(!slopeStall({0, 0, 10}, {1.5f, 0, 10.5f}));
   Position back{};

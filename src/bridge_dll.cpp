@@ -494,10 +494,9 @@ void pulse() {
     requestStop(3);
   else if (!IsWindow(targetWindow) || IsIconic(targetWindow))
     requestStop(1);
-  else if (!bridgeRead(ipc->harvestOnly) && fg == GetCurrentProcessId())
-    // fault 5: WoW is foreground. Harvest-only stays attached so DLL harvest
-    // can run in foreground mouse mode and while the player focuses WoW.
-    requestStop(5);
+  // Focus changes and local mouse/keyboard use must not stop a live run.
+  // The navigator keeps DLL control until Stop, F8, or WoW exits.
+  (void)fg;
   telemetry();
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
   serviceHarvest();

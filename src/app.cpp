@@ -205,10 +205,9 @@ bool lastSmooth = false, lastForeground = false;
 bool foregroundFlight = false;
 bool smoothMode() { return foregroundFlight || backgroundMouse; }
 const char *movementModeName() {
-  if (armed || moving ? foregroundFlight : lastForeground)
-    return "WoW foreground smooth steering";
-  return (armed || moving ? backgroundMouse : lastSmooth)
-             ? "DLL smooth steering" : "Background WASD (PostMessage)";
+  if (armed || moving ? backgroundMouse || foregroundFlight : lastSmooth)
+    return "DLL control";
+  return "Background WASD (PostMessage)";
 }
 RouteFollower follower;
 MouseSteering mouseSteering;
@@ -294,9 +293,16 @@ bool ensureHarvestBridge(WowClient &client, uint64_t now) {
     backgroundInput.heartbeat();
     return true;
   }
-  // A full mouse session must never silently reconnect as harvest-only.
-  if (backgroundMouse)
+  if (backgroundMouse) {
+    std::wstring error;
+    if (backgroundInput.begin(client, error)) {
+      harvestBridgeStarted = true;
+      harvestAttachDiag = L"dll control attached. " + backgroundInput.attachReport();
+      return true;
+    }
+    harvestAttachDiag = L"dll control attach failed: " + error;
     return false;
+  }
   harvestBridgeStarted = false;
   const int fault = backgroundInput.fault();
   if (!harvestAttachDue(true, false, now, harvestAttachAt, harvestAttachFails))
@@ -356,6 +362,19 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
   const bool bridgeReady = backgroundInput.attached();
   if (bridgeReady)
     backgroundInput.heartbeat();
+  if (bridgeReady && dllHarvestGuid == guid && dllHarvestAt &&
+      dllHarvestResult == HarvestIdle) {
+    int polled = HarvestIdle;
+    if (backgroundInput.harvestPoll(polled)) {
+      dllHarvestResult = polled;
+      dllHarvestGate.noteResult(dllHarvestResult);
+      navigatorLog().write(
+          "harvest",
+          std::string("dll ack result ") + harvestDllResultName(dllHarvestResult) +
+              " " + narrow(backgroundInput.harvestDetail()) +
+              harvestPoseDiag(client.state));
+    }
+  }
   bool confirmed = false;
   bool timedOut = false;
   if (bridgeReady && dllHarvestGuid == guid && dllHarvestAt) {
@@ -394,6 +413,8 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     dllHarvestGate.noteIssued(guid, now, client.state.position,
                               gather.targetPosition());
     backgroundInput.harvestGuid(guid, dllHarvestResult);
+    if (dllHarvestResult == HarvestIdle)
+      backgroundInput.harvestPoll(dllHarvestResult);
     gatherClickDiag = L"dll harvest call issued";
     navigatorLog().write(
         "harvest",
@@ -405,7 +426,15 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     dllHarvestCastSeen = false;
     ++dllHarvestTries;
     dllHarvestGate.noteResult(dllHarvestResult);
-    const bool failed = dllHarvestResult != HarvestOk;
+    const bool failed =
+        dllHarvestResult != HarvestOk && dllHarvestResult != HarvestIdle;
+    if (dllHarvestResult == HarvestIdle) {
+      moveDiag.event(now, "harvest",
+                     std::string("method dll guid ") + std::to_string(guid) +
+                         " result pending " + harvestStopDiag +
+                         harvestPoseDiag(client.state));
+      return;
+    }
     if (failed) {
       dllHarvestRetry = dllHarvestGate.retry;
       moveDiag.event(now, "harvest",
@@ -1502,9 +1531,9 @@ void startGather() {
     keyboard.setMountVk(mountVk);
     wasdInput.setMountVk(mountVk);
     backgroundInput.setMountVk(mountVk);
-    backgroundMouse = SendMessageW(GetDlgItem(mainWindow, SMOOTH_FLIGHT),
-                                   BM_GETCHECK, 0, 0) == BST_CHECKED;
-    backgroundWasd = !backgroundMouse;
+    backgroundMouse = true;
+    backgroundWasd = false;
+    foregroundFlight = false;
     gatherMode = true;
     dpsMode = false;
     movementPid = client.pid;
@@ -1519,11 +1548,9 @@ void startGather() {
     gatherHasGoal = false;
     lastFlightCmd = {};
     movementControls();
-    movementStatus = backgroundMouse
-        ? L"Smooth steering in 5 seconds. Focus WoW now for foreground play "
-          L"or leave it in the background for DLL control. F8 stops."
-        : L"Flying gather starts in 5 seconds. Bind a flying mount to the mount "
-        L"key, keep X as Sit/Descend, and Space as Jump/Ascend. F8 stops.";
+    movementStatus =
+        L"DLL control starts in 5 seconds and keeps running in the foreground "
+        L"or background until Stop or F8.";
     if (!harvestViaDll)
       movementStatus += L" DLL harvesting is off; interact key will be used.";
     SetWindowTextW(movementLabel, movementStatus.c_str());
@@ -2604,12 +2631,7 @@ void movementTick() {
     stopMovement(L"Movement client is unavailable.");
     return;
   }
-  if (!unfocusedMovement() && !ForegroundInput::foregroundIs(movementPid)) {
-    if (!gatherMode) {
-      stopMovement(L"Stopped: selected WoW window is not in the foreground.");
-      return;
-    }
-  }
+  // Focus changes never stop a run. Stop and F8 are the user exits.
   client->poll();
   if (gatherMode || backgroundMouse)
     refreshHarvestHeartbeat();
@@ -2651,32 +2673,14 @@ void movementTick() {
       return;
     }
     std::wstring inputError;
-    if (backgroundMouse && ForegroundInput::foregroundIs(movementPid)) {
-      // Pick one owner per session. Foreground mouse input is sent only
-      // while this WoW client is focused. The DLL owns harvest only.
-      backgroundMouse = false;
-      foregroundFlight = true;
-      if (harvestViaDll &&
-          (!ensureHarvestBridge(*client, GetTickCount64()) ||
-           !backgroundInput.harvestOnly())) {
-        stopMovement(L"Cannot start the harvest bridge. " + harvestAttachDiag);
-        return;
-      }
-      if (!inputReady || !keyboard.begin(movementPid)) {
-        stopMovement(L"Focus WoW and release mouse and movement keys before start.");
-        return;
-      }
-      backgroundProbe.begin(client->state, GetTickCount64());
-    } else if (backgroundMouse) {
-      if (!backgroundInputReady || !backgroundInput.begin(*client, inputError)) {
-        stopMovement(L"DLL smooth steering could not start. " + inputError);
-        return;
-      }
-      backgroundProbe.begin(client->state, GetTickCount64());
-    } else if (!wasdInput.begin(*client, inputError)) {
-      stopMovement(inputError);
+    backgroundMouse = true;
+    backgroundWasd = false;
+    foregroundFlight = false;
+    if (!backgroundInputReady || !backgroundInput.begin(*client, inputError)) {
+      stopMovement(L"DLL control could not start. " + inputError);
       return;
     }
+    backgroundProbe.begin(client->state, GetTickCount64());
     harvestBridgeStarted = backgroundInput.attachedTo(client->pid);
     clearDllHarvestState();
     harvestStop.reset();
@@ -2700,17 +2704,15 @@ void movementTick() {
   }
   int fault = currentFault();
   if (smoothMode()) {
-    const bool focusChanged = ForegroundInput::foregroundIs(movementPid) != foregroundFlight;
-    if (fault || focusChanged || !backgroundInput.attachedTo(movementPid)) {
+    if (fault == 5)
+      fault = 0;
+    if (fault || !backgroundInput.attachedTo(movementPid)) {
       if (fault == 3)
         stopMovement(L"Stopped with F8.");
       else if (fault == 2)
         stopMovement(L"Steering watchdog timed out. Movement inputs released.");
-      else if (focusChanged || (foregroundFlight && fault == 1) ||
-               (backgroundMouse && fault == 5))
-        stopMovement(L"Stopped on focus change. Restart with WoW in either mode.");
-      else if (foregroundFlight && fault == 5)
-        stopMovement(L"Stopped for manual keyboard or mouse input.");
+      else if (fault == 1)
+        stopMovement(L"WoW window closed. Movement inputs released.");
       else
         stopMovement(L"Steering or harvest bridge unavailable. Fault " +
                      std::to_wstring(fault));
@@ -2785,10 +2787,10 @@ void movementTick() {
       log(backgroundInput.diagnostics());
     }
     if (!probe.error.empty()) {
-      stopMovement(widen(probe.error));
-      return;
+      log(widen(probe.error) + L" Continuing DLL control with the default gain.");
+      backgroundProbe.begin(client->state, now);
     }
-    if (!probe.passed) {
+    if (!probe.passed && probe.error.empty()) {
       movementStatus = L"Calibrating mouse-look in both directions. W "
                        L"is held off. Leave your mouse still; F8 stops.";
       SetWindowTextW(movementLabel, movementStatus.c_str());

@@ -78,11 +78,20 @@ struct HarvestStopGate {
     // Timeout only when the character never settled. A stationary wait is
     // ready from the still window and must not be reported as a timeout.
     timedOut = !held && waitedMs >= kTimeoutMs;
-    return held || timedOut;
+    // A landed character that is no longer moving must not sit in the stop
+    // gate for many seconds. Speed and displacement of zero are enough once
+    // the still window has elapsed.
+    const bool settled = speed <= kMaxSpeed && displacement <= kMaxDisplacement &&
+                         waitedMs >= kStillMs;
+    return held || timedOut || settled;
   }
 
   bool ready() const {
-    return timedOut || (stillTicks >= kStillTicks && waitedMs >= kStillMs);
+    const bool settled = haveSample && speed <= kMaxSpeed &&
+                         displacement <= kMaxDisplacement &&
+                         waitedMs >= kStillMs;
+    return timedOut || settled ||
+           (stillTicks >= kStillTicks && waitedMs >= kStillMs);
   }
 };
 

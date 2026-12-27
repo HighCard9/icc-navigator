@@ -170,8 +170,7 @@ public:
     HWND window = chosen >= 0 ? search.handles[chosen] : nullptr;
     DWORD foreground = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
-    if (!window || client.base != 0x400000 ||
-        (!harvestOnlyPending_ && foreground == client.pid)) {
+    if (!window || client.base != 0x400000) {
       error = L"Harvest bridge attach failed: windows=" +
               std::to_wstring(search.count) + L" gx=" +
               std::to_wstring(gxCount) + L" fallback=" +
@@ -180,7 +179,7 @@ public:
               std::to_wstring(client.pid) + L" iconic=" +
               std::to_wstring(window && IsIconic(window) ? 1 : 0) + L" base=" +
               std::to_wstring(client.base) +
-              L". Harvest-only attach allows WoW to stay in front.";
+              L". DLL control stays attached whether WoW is focused or not.";
       return false;
     }
     wchar_t name[100];
@@ -378,28 +377,42 @@ public:
     result = HarvestTimeout;
     return false;
   }
+  bool harvestPending() const {
+    return shared_ &&
+           bridgeRead(shared_->harvestSeq) != bridgeRead(shared_->harvestApplied);
+  }
   bool harvestGuid(uint64_t guid, int &result) {
-    result = 0;
-    if (!attached())
+    result = HarvestIdle;
+    if (!attached() || !guid)
       return false;
+    heartbeat();
+    if (harvestPending()) {
+      result = HarvestIdle;
+      return false;
+    }
     InterlockedExchange(&shared_->harvestGuidLo, LONG(guid & 0xffffffffu));
     InterlockedExchange(&shared_->harvestGuidHi, LONG(guid >> 32));
     InterlockedExchange(&shared_->harvestResult, 0);
     InterlockedIncrement(&shared_->harvestSeq);
     InterlockedExchange(&shared_->heartbeat, GetTickCount());
+    // Do not block the steering tick. The DLL applies the call on its own
+    // timer; the next gather tick reads harvestApplied.
     const LONG seq = bridgeRead(shared_->harvestSeq);
-    const DWORD start = GetTickCount();
-    while (DWORD(GetTickCount() - start) < 800) {
-      if (bridgeRead(shared_->harvestApplied) == seq) {
-        result = int(bridgeRead(shared_->harvestResult));
-        return result == 1;
-      }
-      Sleep(10);
+    if (bridgeRead(shared_->harvestApplied) == seq) {
+      result = int(bridgeRead(shared_->harvestResult));
+      return result == HarvestOk;
     }
-    result = HarvestTimeout;
-    if (shared_)
-      InterlockedExchange(&shared_->harvestStep, HarvestStepTimeout);
+    result = HarvestIdle;
     return false;
+  }
+  bool harvestPoll(int &result) {
+    result = HarvestIdle;
+    if (!attached())
+      return false;
+    if (harvestPending())
+      return false;
+    result = int(bridgeRead(shared_->harvestResult));
+    return true;
   }
   static std::wstring widenStep(const char *text) {
     std::wstring out;

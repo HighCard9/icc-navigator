@@ -35,6 +35,11 @@ int main() {
     }
     assert(advanced && std::abs(s.facing - 1.1f) < .02f);
     assert(std::abs(s.pitch - std::atan2(14.f, 40.f)) < .02f);
+    cmd.ascend = true;
+    cmd.forward = true;
+    auto climb = steering.step(s, cmd, 5050, true);
+    assert(climb.up);
+    cmd.ascend = false;
     cmd.state = FlightSubState::Land;
     cmd.descend = true;
     auto land = steering.step(s, cmd, 5100, true);

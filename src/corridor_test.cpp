@@ -11,6 +11,8 @@ int main() {
   assert(result.valid && result.aim.x == 48 && result.sweeps == 1);
   result = c.step({2,0,10},goal,75,flat,sky);
   assert(result.valid && result.cached);
+  result = c.step({28,0,10},goal,900,flat,sky);
+  assert(result.valid && result.cached);
   auto wall = [](Position a,Position b) {
     for (int i = 0; i <= 100; ++i) {
       float t = i*.01f;

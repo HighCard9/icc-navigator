@@ -92,12 +92,13 @@ public:
       if (sweep(player, up)) return accept(up);
       return out;
     }
-    if (!path_.empty() && now >= planned_ && now - planned_ < 650 &&
-        dist(goal_,goal) < 8.f && dist(player,origin_) < 20.f) {
+    if (!path_.empty() && now >= planned_ && now - planned_ < 1800 &&
+        dist(goal_,goal) < 18.f && dist(player,origin_) < 36.f) {
       while (!path_.empty() && dist(player,path_.back()) < 2.f)
         path_.pop_back();
       if (!path_.empty() && clear(player,path_.back())) {
         out.cached = true;
+        origin_ = player;
         return accept(path_.back());
       }
     }

@@ -101,7 +101,7 @@ int main() {
   assert(!probe.step(state, 1851).error.empty());
   probe.begin(state, 100);
   state.facing += 1;
-  assert(!probe.step(state, 200).error.empty());
+  assert(probe.step(state, 200).error.empty());
   probe.begin(state, 100);
   state.position.x += 1;
   assert(!probe.step(state, 200).error.empty());
