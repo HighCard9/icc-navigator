@@ -198,7 +198,8 @@ static SimOut simulateController(Navigation &nav, Position start, Position goal,
     }
     if (d.jump)
       ++out.jumps;
-    if (d.jump || (d.replanReason.find("Unstick") != std::string::npos))
+    if (d.jump || d.forwardGate == "unstick sidestep" ||
+        d.replanReason.find("Unstick: no safe") != std::string::npos)
       ++out.unstickStarts;
     bool forward = d.forward;
     float herr = d.headingError;
@@ -319,11 +320,11 @@ int main() {
                std::to_string(motion.waypoint()) + ")");
   }
 
-  // Separate snags: jump, detour, replan, then the same sequence again.
+  // Separate snags without a confirmed obstacle must use ground recovery.
   {
     auto r = simulateController(nav, start, goal, Mode::Wasd, trunks, 0.f, 2200,
                                 9000);
-    expect(r.jumps >= 2, "blocked character jumps on two separate snags (got " +
+    expect(r.jumps == 0, "no blind jumps on two separate snags (got " +
                              std::to_string(r.jumps) + ")");
     expect(r.unstickStarts >= 2,
            "unstick starts on two separate snags (got " +
@@ -364,7 +365,7 @@ int main() {
                            std::to_string(jumps) + ")");
   }
 
-  // Low obstacle: W held, aligned, position frozen -> one jump.
+  // A frozen position alone does not establish a jumpable obstacle.
   {
     MotionController motion;
     auto s = character({8.f, 9.f, 0});
@@ -382,8 +383,26 @@ int main() {
         ++jumps;
     }
     expect(sawForward, "blocked character was allowed to hold W");
-    expect(jumps == 1, "one jump fires when W is held and position stalls (got " +
+    expect(jumps == 0, "no jump without a confirmed obstacle (got " +
                            std::to_string(jumps) + ")");
+  }
+
+  // A blocked shortcut can still follow the visible part of a route. A
+  // fully blocked corridor must withhold movement and request a new path.
+  {
+    MotionController motion;
+    auto s = character({8.f, 9.f, 0});
+    motion.setOutdoor(true);
+    motion.begin({s.position, {22.f, 9.f, 0}}, s, 0);
+    motion.setTerrainClear([](Position, Position b) { return b.x <= 9.2f; });
+    auto shortStep = motion.step(s, 50, &nav);
+    expect(shortStep.aimSet && shortStep.aim.x <= 9.2f && shortStep.forward,
+           "terrain veto shortens the ground lookahead");
+    motion.setTerrainClear([](Position, Position) { return false; });
+    auto blocked = motion.step(s, 100, &nav);
+    expect(blocked.replan && !blocked.forward && !blocked.jump &&
+               blocked.forwardGate == "blocked ground corridor",
+           "no ground chord holds W and requests a replan");
   }
 
   // Wide sections keep ~1.25 yd clearance even though a ~1 yd pinch exists.
