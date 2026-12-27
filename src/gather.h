@@ -637,6 +637,7 @@ public:
   void setMountEnabled(bool enabled) { mountEnabled_ = enabled; }
   bool mountEnabled() const { return mountEnabled_; }
   void setFlyingRoute(bool flying) { flyingRoute_ = flying; }
+  void setTakeoffClearZ(float clearZ) { flight_.setTakeoffClearZ(clearZ); }
   void setUndergroundFilter(GatherUndergroundFn filter) {
     underground_ = std::move(filter);
   }

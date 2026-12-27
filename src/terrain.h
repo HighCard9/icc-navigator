@@ -3,6 +3,7 @@
 // surface, not solid geometry: a hole must not be treated as a floor.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -311,6 +312,21 @@ public:
       tile = pos->second.tile;
     }
     return tile ? tile->at(row,col) : TerrainSample{};
+  }
+  TileStatus wait(float x, float y, int timeoutMs = 1500) {
+    prewarm(x, y);
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max(0, timeoutMs));
+    for (;;) {
+      const auto state = status(x, y);
+      if (state != TileStatus::Loading && state != TileStatus::Unknown)
+        return state;
+      if (state == TileStatus::Unknown)
+        prewarm(x, y);
+      if (std::chrono::steady_clock::now() >= deadline)
+        return status(x, y);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
   }
 };
 } // namespace spatial

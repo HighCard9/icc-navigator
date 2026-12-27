@@ -11,6 +11,10 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
       - run: bash check-linux.sh
       - run: g++ -std=c++17 -O2 -I vendor/Detour/Include src/smooth_flight_test.cpp -o build/smooth && build/smooth
+      - run: g++ -std=c++17 -O2 -pthread -I src src/terrain_test.cpp -o build/terrain_test && build/terrain_test
+      - run: g++ -std=c++17 -O2 -I src -I vendor/Detour/Include src/corridor_test.cpp -o build/corridor_test && build/corridor_test
+      - run: g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include src/vmap_collision.cpp src/world_test.cpp -o build/world_test && build/world_test
+      - run: g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include src/vmap_collision.cpp src/flight_spatial_test.cpp -o build/flight_spatial_test && build/flight_spatial_test
   windows:
     runs-on: windows-2022
     steps:

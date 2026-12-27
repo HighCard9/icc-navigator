@@ -1,7 +1,7 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.19.3 experimental** levels noisy flying-route Z into flat cruise plateaus, skips a node when another player is already there, exits Flight Form before mining or close node combat, and keeps the 0.19.2 tree avoidance and harvest fixes.
+Version **0.20.1** keeps the flying gather loop and adds a spatial world over TrinityCore `maps/*.map` terrain plus VMaps. Flight uses a bounded local corridor, takeoff stall escape starts before the flying flag, landing columns reject holes and liquid, and ground pursuit refuses cliff and hole chords. Diagnostics record `spatial_probe`, `spatial_source`, `terrain_status`, and `terrain_z`.
 
 ## Flying routes in 0.19.0
 

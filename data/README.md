@@ -51,6 +51,14 @@ keeps using the navmesh only.
 `ExtractWowMaps.exe` still extracts world-map artwork only. It does not build
 vmaps.
 
+## Terrain maps for cliffs, holes, and liquid
+
+Flight clearance, landing columns, underground checks, and the Z leveler read
+TrinityCore 3.3.5a `maps/NNNXXYY.map` files produced by `mapextractor`
+(`tools/mmap-tools/run-maps.cmd`). Copy that folder to `data/maps/` or `maps/`
+beside `ICCNavigator.exe`. Missing maps leave a status hint and keep using
+navmesh height plus VMaps.
+
 ## World and zone map artwork
 
 Run `ExtractWowMaps.exe` on a WoW 3.3.5a `Data` folder to write

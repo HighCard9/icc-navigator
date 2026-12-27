@@ -168,7 +168,9 @@ class FlightController {
   uint64_t recoverUntil_ = 0;
   bool haveLaunch_ = false;
   uint64_t cruiseAt_ = 0;
+  uint64_t takeoffAt_ = 0;
   float takeoffZ_ = 0;
+  float takeoffClearZ_ = -1e9f;
   bool haveLast_ = false;
   std::string lastEvent_;
   int vertHold_ = 0;
@@ -225,7 +227,9 @@ class FlightController {
     noteMotion(obs.position, now);
     // Phase handlers set their intended state each tick. Keep the escape
     // deadline independent so the first yard of movement cannot cancel it.
-    if (!obs.flying) {
+    // Takeoff and ascend must recover even before MOVEMENTFLAG_FLYING is set.
+    if (!obs.flying && state_ != FlightSubState::Takeoff &&
+        state_ != FlightSubState::Ascend) {
       recoverUntil_ = 0;
       return false;
     }
@@ -266,7 +270,10 @@ public:
     vertSince_ = 0;
     cruiseZ_ = 0;
     haveCruiseZ_ = false;
+    takeoffAt_ = 0;
+    takeoffClearZ_ = -1e9f;
   }
+  void setTakeoffClearZ(float clearZ) { takeoffClearZ_ = clearZ; }
   FlightSubState state() const { return state_; }
   const std::string &lastEvent() const { return lastEvent_; }
 
@@ -313,19 +320,31 @@ public:
         recoverUntil_ = 0;
         vertHold_ = 0;
         takeoffZ_ = obs.position.z;
+        takeoffAt_ = now;
         lastEvent_ = "takeoff";
         cmd.event = "takeoff";
       }
       state_ = FlightSubState::Takeoff;
       cmd.state = state_;
       cmd.ascend = true;
+      cmd.forward = false;
       cmd.status = "Taking off; jumping into flight.";
+      if (recoverIfStalled(obs, cmd, now))
+        return cmd;
+      if (takeoffAt_ && now >= takeoffAt_ && now - takeoffAt_ >= 12000) {
+        cmd.back = true;
+        cmd.ascend = true;
+        cmd.status = "Takeoff exceeded 12 s; backing out and climbing clear.";
+        cmd.event = "takeoff-timeout";
+      }
       return cmd;
     }
     // Attaching mid-flight in a basin must not use world Z=0 as ground.
-    const float clearZ = haveLaunch_
+    float clearZ = haveLaunch_
         ? std::max(takeoffZ_ + kFlightTakeoffClearYards, cruiseAim.z - 2.f)
         : cruiseAim.z - 2.f;
+    if (takeoffClearZ_ > -1e8f)
+      clearZ = std::max(clearZ, takeoffClearZ_);
     if (obs.position.z + 0.4f < clearZ) {
       state_ = FlightSubState::Ascend;
       cmd.state = state_;

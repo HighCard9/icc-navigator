@@ -44,6 +44,11 @@ struct MovementTickSample {
   float pitch = 0;
   float dist3d = 0;
   std::string flightState;
+  std::string spatialProbe;
+  std::string spatialSource;
+  std::string terrainStatus;
+  float terrainZ = 0;
+  bool corridorCached = false;
 };
 
 struct MovementEvent {
@@ -333,7 +338,13 @@ public:
         << ",\"flight_state\":\"" << esc(s.flightState) << "\""
         << ",\"dist3d\":" << s.dist3d
         << ",\"ascend\":" << (s.ascend ? "true" : "false")
-        << ",\"descend\":" << (s.descend ? "true" : "false") << "}";
+        << ",\"descend\":" << (s.descend ? "true" : "false")
+        << ",\"spatial_probe\":\"" << esc(s.spatialProbe)
+        << "\",\"spatial_source\":\"" << esc(s.spatialSource)
+        << "\",\"terrain_status\":\"" << esc(s.terrainStatus)
+        << "\",\"terrain_z\":" << s.terrainZ
+        << ",\"corridor_cached\":" << (s.corridorCached ? "true" : "false")
+        << "}";
     }
     if (!ticks_.empty())
       f << '\n' << "  ";

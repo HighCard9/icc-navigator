@@ -53,7 +53,7 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/gatherer_profile_test.cpp -o .ch
 .checks/gatherer_profile_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/flight_level_test.cpp -o .checks/flight_level_test
 .checks/flight_level_test
-g++ -std=c++17 -O2 -I src -I vendor/Detour/Include tools/level_flying_route.cpp -o .checks/level_flying_route
+g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include tools/level_flying_route.cpp src/vmap_collision.cpp -o .checks/level_flying_route
 .checks/level_flying_route data/routes/sholazar_flying.xml .checks/sholazar_leveled.xml
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collision.cpp src/outdoor_fix_test.cpp vendor/Detour/Source/*.cpp -o .checks/outdoor_fix_test
 .checks/outdoor_fix_test
@@ -85,3 +85,11 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collisio
 .checks/flight_vmap_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collision.cpp src/mob_avoid_test.cpp vendor/Detour/Source/*.cpp -o .checks/mob_avoid_test
 .checks/mob_avoid_test
+g++ -std=c++17 -O2 -pthread -I src src/terrain_test.cpp -o .checks/terrain_test
+.checks/terrain_test
+g++ -std=c++17 -O2 -I src -I vendor/Detour/Include src/corridor_test.cpp -o .checks/corridor_test
+.checks/corridor_test
+g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include src/vmap_collision.cpp src/world_test.cpp -o .checks/world_test
+.checks/world_test
+g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include src/vmap_collision.cpp src/flight_spatial_test.cpp -o .checks/flight_spatial_test
+.checks/flight_spatial_test

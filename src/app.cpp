@@ -35,6 +35,9 @@
 #include "movement_diag.h"
 #include "build_info.h"
 #include "vmap_collision.h"
+#include "terrain.h"
+#include "world.h"
+#include "corridor.h"
 #include "mob_avoid.h"
 #include "stop_hotkey.h"
 #include <algorithm>
@@ -89,6 +92,11 @@ constexpr float overlayRanges[] = {5, 8, 10, 20, 30, 40};
 uint64_t overlayPollAt = 0;
 Navigation nav;
 VmapCollision vmaps;
+spatial::Terrain terrain;
+spatial::World world;
+spatial::Corridor flightCorridor;
+spatial::WorldHit lastSpatialHit;
+spatial::CorridorResult lastCorridor;
 RouteResult route;
 int selectedMap = 0;
 bool canvasPanning = false;
@@ -550,6 +558,21 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.flightState = gatherMode && flyingRoute
                            ? flightSubStateName(lastFlightCmd.state)
                            : "";
+  sample.spatialProbe = spatial::queryStateName(lastSpatialHit.state);
+  sample.spatialSource = spatial::hitSourceName(lastSpatialHit.source);
+  sample.terrainStatus = spatial::tileStatusName(world.groundAt(state.position.x,
+                                                                state.position.y)
+                                                     .tile);
+  {
+    auto ground = world.groundAt(state.position.x, state.position.y);
+    if (ground.terrain.known)
+      sample.terrainZ = ground.terrain.z;
+  }
+  sample.corridorCached = lastCorridor.cached;
+  if (lastSpatialHit.state == spatial::QueryState::Hit && sample.vmapHit.empty())
+    sample.vmapHit = lastSpatialHit.model.empty()
+                         ? spatial::hitSourceName(lastSpatialHit.source)
+                         : lastSpatialHit.model;
   sample.dist3d = lastFlightCmd.dist3d;
   sample.ascend = lastFlightCmd.ascend;
   sample.descend = lastFlightCmd.descend;
@@ -902,6 +925,20 @@ void loadMap() {
       nav.setVmaps(nullptr);
       log(widen(vmaps.status()));
     }
+    auto mapsDir = appDir / L"data" / L"maps";
+    if (!std::filesystem::exists(mapsDir))
+      mapsDir = appDir / L"maps";
+    terrain.configure(mapsDir, mapId);
+    world.bind(&terrain, vmaps.loaded() ? &vmaps : nullptr);
+    motion.setTerrainClear([](Position a, Position b) {
+      return world.groundSegmentClear(a, b);
+    });
+    if (terrain.enabled()) {
+      world.ensure(mapProfiles[selectedMap].sampleStart, 400);
+      log(L"Terrain maps ready");
+    } else {
+      log(L"Terrain maps missing: cliffs and holes use navmesh height only");
+    }
     std::wstring message =
         widen(loadedMapName(mapId, nav.indexedTileCount())) + L"  |  " +
         std::to_wstring(nav.tileCount()) + L"/" +
@@ -913,6 +950,10 @@ void loadMap() {
       message += L"  |  VMaps missing: fences/doodads not detected";
     else
       message += L"  |  VMaps ready";
+    if (!terrain.enabled())
+      message += L"  |  Terrain maps missing";
+    else
+      message += L"  |  Terrain maps ready";
     SetWindowTextW(meshLabel, message.c_str());
     log(message);
     sampleRoute();
@@ -1283,6 +1324,10 @@ void snapPatrolToMesh() {
 }
 float flyingObstacleFloor(Position point) {
   float floor = point.z;
+  world.ensure(point, 250);
+  const float spatialFloor = world.flightFloor(point.x, point.y, point.z);
+  if (spatialFloor > -1e8f)
+    floor = std::max(floor, spatialFloor);
   nav.prepare(point, 250.f);
   Position ground{};
   if (nav.pick(point.x, point.y, point.z + 60.f, ground) ||
@@ -1304,7 +1349,7 @@ bool applyFlyingProfile(const GathererProfile &profile, std::wstring &status) {
   std::string summary;
   if (levelFlightZ && profile.flying) {
     FlightFloorFn floor;
-    if (nav.mesh() || vmaps.loaded())
+    if (nav.mesh() || vmaps.loaded() || terrain.enabled())
       floor = flyingObstacleFloor;
     auto leveled = levelFlyingRoute(profile, floor);
     use = leveled.profile;
@@ -1417,9 +1462,12 @@ void startGather() {
     nav.prepare(client.state.position, 900.f);
     if (vmaps.loaded())
       vmaps.prepare(client.state.position);
+    world.prewarm(client.state.position);
+    flightCorridor.reset();
     moveDiag.event(GetTickCount64(), "flight",
                    std::string("flying gather route armed; ground route skipped; ") +
                        (vmaps.loaded() ? "VMaps ready" : "VMaps missing") +
+                       (terrain.enabled() ? "; terrain maps ready" : "; terrain maps missing") +
                        "; nav tiles " + std::to_string(nav.tileCount()));
     return;
   }
@@ -1525,6 +1573,9 @@ void gatherTick(WowClient &client, uint64_t now) {
     bool haveGround = nav.pick(node.x, node.y, node.z + 60.f, ground) ||
                       nav.pick(node.x, node.y, node.z, ground);
     if (haveGround && ground.z - node.z >= 8.f)
+      return true;
+    world.prewarm(node);
+    if (world.isUnderCover(node))
       return true;
     if (vmaps.loaded()) {
       vmaps.prepare(node);
@@ -1657,7 +1708,16 @@ void gatherTick(WowClient &client, uint64_t now) {
     fly.state = gather.flightState();
     fly.status = cmd.status;
     lastMotionCmd.vmapHit.clear();
+    lastSpatialHit = {};
+    lastCorridor = {};
     nav.prepare(client.state.position, 400.f);
+    world.prewarm(client.state.position);
+    world.prewarm(fly.aim);
+    const float takeoffFloor =
+        world.flightFloor(client.state.position.x, client.state.position.y,
+                          client.state.position.z);
+    if (takeoffFloor > -1e8f)
+      gather.setTakeoffClearZ(takeoffFloor);
     float corridorTop = -1e9f;
     bool haveCorridor = false;
     const float nodeHoriz =
@@ -1687,6 +1747,9 @@ void gatherTick(WowClient &client, uint64_t now) {
         if (nav.pick(xy[0], xy[1], client.state.position.z + 40.f, ground) ||
             nav.pick(xy[0], xy[1], client.state.position.z, ground))
           noteCorridor(ground.z);
+        const float top = world.columnTop(xy[0], xy[1], client.state.position.z);
+        if (top > -1e8f)
+          noteCorridor(top);
         if (vmaps.loaded()) {
           Position sky{xy[0], xy[1], client.state.position.z + 70.f};
           Position low{xy[0], xy[1], client.state.position.z - 12.f};
@@ -1751,6 +1814,12 @@ void gatherTick(WowClient &client, uint64_t now) {
         vmaps.rememberHit(nearestHit);
         lastMotionCmd.vmapHit = nearestHit.model.empty() ? "flight obstacle"
                                                          : nearestHit.model;
+        lastSpatialHit.state = spatial::QueryState::Hit;
+        lastSpatialHit.source = spatial::HitSource::VMapModel;
+        lastSpatialHit.distance = nearestHit.distance;
+        lastSpatialHit.point = nearestHit.point;
+        lastSpatialHit.obstacleTop = nearestHit.obstacleTop;
+        lastSpatialHit.model = nearestHit.model;
       }
       // A tree beyond the landing point should not block a clear drop.
       if (avoid.blocked && (cmd.phase != GatherPhase::Descend ||
@@ -1778,6 +1847,8 @@ void gatherTick(WowClient &client, uint64_t now) {
         Position low{node.x, node.y, node.z + 2.0f};
         clear[0] = !vmaps.raycast(sky, low).hit;
       }
+      if (terrain.enabled())
+        clear[0] = clear[0] && world.landingColumnClear(node);
       for (int i = 0; i < 8; ++i) {
         const float a = float(i) * 0.78539816f;
         ring[i + 1] = {node.x + 3.0f * std::cos(a), node.y + 3.0f * std::sin(a),
@@ -1788,6 +1859,8 @@ void gatherTick(WowClient &client, uint64_t now) {
           Position low{ring[i + 1].x, ring[i + 1].y, ring[i + 1].z + 2.0f};
           clear[i + 1] = !vmaps.raycast(sky, low).hit;
         }
+        if (terrain.enabled())
+          clear[i + 1] = clear[i + 1] && world.landingColumnClear(ring[i + 1]);
       }
       if (std::none_of(clear, clear + 9, [](bool ok) { return ok; })) {
         gather.abandonAndAdvance(now, "No clear landing column. Rejoining.");
@@ -1811,6 +1884,46 @@ void gatherTick(WowClient &client, uint64_t now) {
           fly.ascend = true;
           fly.descend = false;
         }
+      }
+    }
+    if (!fly.back && fly.state != FlightSubState::StuckRecover &&
+        fly.state != FlightSubState::Land &&
+        fly.state != FlightSubState::Takeoff) {
+      auto floorFn = [&](float x, float y) {
+        const float spatialFloor =
+            world.flightFloor(x, y, client.state.position.z);
+        if (spatialFloor > -1e8f)
+          return spatialFloor;
+        Position ground{};
+        if (nav.pick(x, y, client.state.position.z + 40.f, ground) ||
+            nav.pick(x, y, client.state.position.z, ground))
+          return ground.z + kFlightSafeClearYards;
+        return -1e9f;
+      };
+      auto sweepFn = [&](Position a, Position b) {
+        auto hit = world.raycast(a, b);
+        lastSpatialHit = hit;
+        if (hit.state == spatial::QueryState::Hit) {
+          lastMotionCmd.vmapHit = hit.model.empty()
+                                      ? spatial::hitSourceName(hit.source)
+                                      : hit.model;
+          return false;
+        }
+        return hit.state != spatial::QueryState::Unknown ||
+               (!terrain.enabled() && !vmaps.loaded());
+      };
+      lastCorridor = flightCorridor.step(client.state.position, fly.aim, now,
+                                         floorFn, sweepFn);
+      if (lastCorridor.valid) {
+        fly.aim = lastCorridor.aim;
+        if (fly.aim.z > client.state.position.z + kFlightVerticalEnterYards) {
+          fly.ascend = true;
+          fly.descend = false;
+        }
+      } else if (lastCorridor.unknownFloor) {
+        fly.ascend = true;
+        fly.descend = false;
+        fly.status = "Terrain tile not ready; climbing while the map streams.";
       }
     }
     if (fly.back || fly.state == FlightSubState::StuckRecover) {
@@ -3873,7 +3986,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
       }
       FlightFloorFn floor;
-      if (nav.mesh() || vmaps.loaded())
+      if (nav.mesh() || vmaps.loaded() || terrain.enabled())
         floor = flyingObstacleFloor;
       auto leveled = levelFlyingRoute(rawFlyingProfile, floor);
       wchar_t file[MAX_PATH] = L"leveled-flying.xml";
