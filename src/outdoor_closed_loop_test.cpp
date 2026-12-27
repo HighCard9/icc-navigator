@@ -400,7 +400,7 @@ int main() {
            "terrain veto shortens the ground lookahead");
     motion.setTerrainClear([](Position, Position) { return false; });
     auto blocked = motion.step(s, 100, &nav);
-    expect(blocked.replan && !blocked.forward && !blocked.jump &&
+    expect(blocked.replan && blocked.corridorBlocked && !blocked.forward && !blocked.jump &&
                blocked.forwardGate == "blocked ground corridor",
            "no ground chord holds W and requests a replan");
   }
