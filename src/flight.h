@@ -123,6 +123,30 @@ inline float flightHeadingError(Position from, Position to, float facing) {
   return RouteFollower::angle(std::atan2(to.y - from.y, to.x - from.x) - facing);
 }
 
+inline bool flightVerticalDeparture(FlightSubState state) {
+  return state == FlightSubState::Mount || state == FlightSubState::Takeoff ||
+         state == FlightSubState::Ascend || state == FlightSubState::StuckRecover;
+}
+
+// Limit sudden target swaps on cruise replans. The caller must check the
+// new chord for collisions before using it. Never blend across a reversal.
+inline Position flightBlendAim(Position here, Position previous, Position next,
+                               float seconds) {
+  const float range = gatherHorizontal(here, next);
+  if (range < 5.f || gatherHorizontal(here, previous) < 4.f ||
+      seconds <= 0.f || seconds > .15f)
+    return next;
+  const float yaw = std::atan2(previous.y - here.y, previous.x - here.x);
+  const float change = flightHeadingError(here, next, yaw);
+  const float step = 4.f * seconds;
+  if (std::abs(change) <= step || std::abs(change) > 1.45f)
+    return next;
+  const float angle = yaw + std::copysign(step, change);
+  const float reach = std::min(range, 8.f);
+  return {here.x + reach * std::cos(angle), here.y + reach * std::sin(angle),
+          here.z + (next.z - here.z) * reach / range};
+}
+
 inline Position flightLookahead(const PatrolLoop &loop, float sProg,
                                 float lookahead = kFlightLookaheadYards) {
   return loop.pointAt(sProg + lookahead);
@@ -247,7 +271,11 @@ class FlightController {
     }
     // Yaw-in-place does not move the character. That is not a stall.
     // Keep an active escape running even if the heading is still off.
-    if (!recoverUntil_ && std::abs(cmd.headingError) > 0.45f) {
+    // Vertical movement is independent of yaw. A turn toward the route
+    // must not keep restarting the lift watchdog under a canopy.
+    if (!recoverUntil_ && state_ != FlightSubState::Takeoff &&
+        state_ != FlightSubState::Ascend &&
+        std::abs(cmd.headingError) > 0.45f) {
       lastMoveAt_ = now;
       lastPos_ = obs.position;
       return false;
@@ -333,7 +361,7 @@ public:
       return cmd;
     }
     if (!obs.flying) {
-      if (state_ != FlightSubState::Takeoff) {
+      if (!haveLaunch_ || state_ == FlightSubState::Mount) {
         haveLaunch_ = true;
         haveCruiseZ_ = haveLast_ = false;
         recoverUntil_ = 0;
@@ -358,12 +386,15 @@ public:
       }
       return cmd;
     }
-    // Attaching mid-flight in a basin must not use world Z=0 as ground.
+    // A distant waypoint may be high above a basin. Finish the local
+    // launch first and leave the rest of the climb to cruise steering.
     float clearZ = haveLaunch_
         ? std::max(takeoffZ_ + kFlightTakeoffClearYards, cruiseAim.z - 2.f)
         : cruiseAim.z - 2.f;
     if (takeoffClearZ_ > -1e8f)
       clearZ = std::max(clearZ, takeoffClearZ_);
+    if (haveLaunch_)
+      clearZ = std::min(clearZ, takeoffZ_ + kFlightSafeClearYards);
     if (obs.position.z + 0.4f < clearZ) {
       state_ = FlightSubState::Ascend;
       cmd.state = state_;
