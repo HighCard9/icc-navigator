@@ -49,6 +49,21 @@ inline float flightPlanHoriz(Position a, Position b) {
   return std::hypot(a.x - b.x, a.y - b.y);
 }
 
+// Check the actual steering chord, including shoulder and head clearance.
+// Sparse map packs may have unknown coverage. A known hit always vetoes it.
+inline bool flightWorldClear(World &world, Position a, Position b) {
+  const float dx = b.x - a.x, dy = b.y - a.y;
+  const float h = std::hypot(dx, dy);
+  const float nx = h > 0.1f ? -dy / h : 1.f;
+  const float ny = h > 0.1f ? dx / h : 0.f;
+  auto clear = [&](float side, float up) {
+    return world.raycast({a.x + nx * side, a.y + ny * side, a.z + up},
+                         {b.x + nx * side, b.y + ny * side, b.z + up})
+               .state != QueryState::Hit;
+  };
+  return clear(0, 0) && clear(1.6f, 0) && clear(-1.6f, 0) && clear(0, 2.f);
+}
+
 class FlightPlanner {
   World *world_ = nullptr;
   FlightGrid *grid_ = nullptr;
@@ -92,42 +107,7 @@ class FlightPlanner {
       return false;
     if (!verifyWorld_ || !world_)
       return true;
-    if (!segmentVerified(a, b))
-      return false;
-    const float span = flightPlanDist(a, b);
-    if (span < 1.f)
-      return true;
-    // Capsule-ish verification: offset the segment sideways so a path that
-    // only clears the centerline still keeps bark clearance.
-    const float hx = b.x - a.x, hy = b.y - a.y;
-    const float h = std::hypot(hx, hy);
-    const float nx = h > 0.1f ? -hy / h : 1.f;
-    const float ny = h > 0.1f ? hx / h : 0.f;
-    const float side = 1.6f;
-    Position a1{a.x + nx * side, a.y + ny * side, a.z};
-    Position b1{b.x + nx * side, b.y + ny * side, b.z};
-    Position a2{a.x - nx * side, a.y - ny * side, a.z};
-    Position b2{b.x - nx * side, b.y - ny * side, b.z};
-    return segmentVerified(a1, b1) && segmentVerified(a2, b2);
-  }
-
-  bool segmentVerified(Position a, Position b) {
-    if (!world_)
-      return true;
-    world_->prewarm(a);
-    world_->prewarm(b);
-    if (world_->vmapsReady()) {
-      world_->vmaps()->prepare(a);
-      world_->vmaps()->prepare(b);
-      if (world_->vmaps()->raycast(a, b).hit)
-        return false;
-    }
-    if (world_->terrainReady()) {
-      const auto hit = world_->raycast(a, b);
-      if (hit.state == QueryState::Hit && hit.source == HitSource::Terrain)
-        return false;
-    }
-    return true;
+    return flightWorldClear(*world_, a, b);
   }
 
   void stringPull(std::vector<Position> &path) {
@@ -158,12 +138,23 @@ public:
       grid_->bind(world);
   }
 
+  bool directClear(Position a, Position b) {
+    if (!world_)
+      return false;
+    world_->ensure(a);
+    world_->ensure(b);
+    return flightWorldClear(*world_, a, b);
+  }
+
   FlightPlan plan(Position start, Position goal, bool buildRegion = true,
                   bool verifyWorld = true) {
     FlightPlan out;
     out.start = start;
     out.goal = goal;
-    if (!grid_ || !std::isfinite(start.x) || !std::isfinite(goal.x))
+    auto finite = [](Position p) {
+      return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+    };
+    if (!grid_ || !finite(start) || !finite(goal))
       return out;
     // Search LOS is the inflated voxel supercover. Capsule/VMap verification
     // runs once on the string-pulled polyline so each expansion stays cheap.
@@ -197,11 +188,6 @@ public:
     std::unordered_map<uint64_t, char> closed;
     const uint64_t startKey = pack(sx, sy, sz);
     const uint64_t goalKey = pack(gx, gy, gz);
-    gScore[startKey] = 0.f;
-    parent[startKey] = startKey;
-    open.push({kFlightHeuristicWeight * flightPlanDist(snappedStart, snappedGoal),
-               0.f, sx, sy, sz});
-
     const int minX = std::min(sx, gx) - int(kFlightPlanPadXy / kFlightCellYards);
     const int maxX = std::max(sx, gx) + int(kFlightPlanPadXy / kFlightCellYards);
     const int minY = std::min(sy, gy) - int(kFlightPlanPadXy / kFlightCellYards);
@@ -347,16 +333,21 @@ public:
     if (reached) {
       if (flightPlanDist(raw.back(), snappedGoal) > 0.4f)
         raw.push_back(snappedGoal);
-      raw.push_back(goal);
+      else
+        raw.back() = snappedGoal;
     }
     verifyWorld_ = verifyWorld;
     stringPull(raw);
     verifyWorld_ = false;
-    if (raw.size() < 2)
+    if (verifyWorld && world_)
+      for (size_t i = 1; i < raw.size(); ++i)
+        if (!flightWorldClear(*world_, raw[i - 1], raw[i]))
+          return out;
+    if (raw.size() < 2 || flightPlanDist(start, raw.back()) < 0.01f)
       return out;
     out.points = std::move(raw);
     out.valid = true;
-    out.partial = !reached;
+    out.partial = !reached || flightPlanDist(snappedGoal, goal) > 0.01f;
     out.cost = gScore[bestKey];
     return out;
   }
@@ -425,12 +416,12 @@ inline Position flightPurePursuit(Position player,
 inline Position flightSafePursuit(FlightGrid &grid, Position player,
                                   const std::vector<Position> &path,
                                   float lookahead = kFlightPursuitYards) {
-  for (float look = lookahead; look >= 4.f; look -= 2.f) {
+  for (float look = std::min(lookahead, 14.f); look >= 0.5f; look = look > 4.f ? look - 2.f : look * 0.5f) {
     Position aim = flightPurePursuit(player, path, look);
     if (path.size() < 2 || grid.lineClear(player, aim))
       return aim;
   }
-  return flightPurePursuit(player, path, 4.f);
+  return player;
 }
 
 inline bool flightPathAheadClear(FlightGrid &grid, Position player,
@@ -462,6 +453,9 @@ class FlightPathService {
   World *world_ = nullptr;
   FlightGrid grid_;
   FlightPlanner planner_;
+  // Offline route editing and live planning never share a mutable grid.
+  FlightGrid workerGrid_;
+  FlightPlanner workerPlanner_;
   std::mutex mutex_;
   std::condition_variable cv_;
   std::thread worker_;
@@ -486,9 +480,25 @@ class FlightPathService {
         id = reqId_;
         pending_ = false;
       }
-      FlightPlan plan = planner_.plan(start, goal, false, false);
+      // Check for reset, replacement or shutdown between expensive chunks.
+      bool cancelled = false;
+      if (std::isfinite(flightPlanDist(start, goal))) {
+        for (int i = 0; i < 96; ++i) {
+          if (!workerGrid_.ensureRegion(start, goal, kFlightPlanPadXy,
+                                        kFlightPlanPadZ, 1))
+            break;
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (!run_ || id != reqId_) {
+            cancelled = true;
+            break;
+          }
+        }
+      }
+      if (cancelled)
+        continue;
+      FlightPlan plan = workerPlanner_.plan(start, goal, false, true);
       std::lock_guard<std::mutex> lock(mutex_);
-      if (id >= latestId_) {
+      if (run_ && id == reqId_) {
         latest_ = std::move(plan);
         latestId_ = id;
       }
@@ -501,7 +511,11 @@ public:
   FlightPathService(const FlightPathService &) = delete;
   FlightPathService &operator=(const FlightPathService &) = delete;
 
-  void bind(World *world) {
+  void bind(World *world, World *background = nullptr) {
+    stop();
+    reset();
+    workerGrid_.reset();
+    workerPlanner_.bind(background ? background : world, &workerGrid_);
     world_ = world;
     grid_.bind(world);
     planner_.bind(world, &grid_);
@@ -515,19 +529,25 @@ public:
   void stop() {
     if (!run_ && !worker_.joinable())
       return;
-    run_ = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      run_ = false;
+    }
+    cancel();
     cv_.notify_all();
     if (worker_.joinable())
       worker_.join();
   }
   void reset() {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      pending_ = false;
-      latest_ = {};
-      latestId_ = 0;
-    }
+    cancel();
     grid_.reset();
+  }
+  void cancel() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++reqId_;
+    pending_ = false;
+    latest_ = {};
+    latestId_ = 0;
   }
 
   FlightGrid &grid() { return grid_; }
@@ -551,9 +571,21 @@ public:
       reqStart_ = start;
       reqGoal_ = goal;
       ++reqId_;
+      latestId_ = 0;
+      latest_ = {};
       pending_ = true;
     }
     cv_.notify_one();
+  }
+
+  bool takeLatest(FlightPlan &result) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!latestId_)
+      return false;
+    result = std::move(latest_);
+    latest_ = {};
+    latestId_ = 0;
+    return true;
   }
 
   FlightPlan latest() {
@@ -564,7 +596,7 @@ public:
 
 inline GathererProfile reshapeFlyingRoutePlanner(const GathererProfile &input,
                                                  FlightPlanner &planner,
-                                                 FlightGrid &grid) {
+                                                 FlightGrid &) {
   GathererProfile out = input;
   if (input.waypoints.size() < 2)
     return out;
@@ -576,8 +608,7 @@ inline GathererProfile reshapeFlyingRoutePlanner(const GathererProfile &input,
   for (int i = 0; i < segs; ++i) {
     const Position a = shaped.back().position;
     const Position b = input.waypoints[(i + 1) % n].position;
-    grid.ensureRegion(a, b, kFlightPlanPadXy, kFlightPlanPadZ, 96);
-    const bool blocked = !grid.lineClear(a, b);
+    const bool blocked = !planner.directClear(a, b);
     if (blocked) {
       auto plan = planner.plan(a, b, true);
       if (plan.valid && plan.points.size() > 2) {
