@@ -1,0 +1,601 @@
+#pragma once
+// 3D Lazy Theta* over the cached flight grid, with persisted polylines and
+// pure-pursuit following. Planning can run on a background thread so the
+// 60 ms flight tick never waits on a full search.
+#include "flight_grid.h"
+#include "flight_level.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <queue>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace spatial {
+
+inline constexpr float kFlightPlanPadXy = 56.f;
+inline constexpr float kFlightPlanPadZ = 28.f;
+inline constexpr float kFlightPursuitYards = 20.f;
+inline constexpr float kFlightReplanDriftYards = 11.f;
+inline constexpr float kFlightClimbCost = 2.15f;
+inline constexpr float kFlightDescendCost = 0.35f;
+inline constexpr int kFlightPlanBudget = 3800;
+inline constexpr float kFlightHeuristicWeight = 1.18f;
+
+struct FlightPlan {
+  bool valid = false;
+  bool partial = false;
+  bool cached = false;
+  int expanded = 0;
+  int chunks = 0;
+  float cost = 0;
+  Position start{};
+  Position goal{};
+  Position snappedStart{};
+  Position snappedGoal{};
+  std::vector<Position> points;
+};
+
+inline float flightPlanDist(Position a, Position b) {
+  return std::hypot(std::hypot(a.x - b.x, a.y - b.y), a.z - b.z);
+}
+
+inline float flightPlanHoriz(Position a, Position b) {
+  return std::hypot(a.x - b.x, a.y - b.y);
+}
+
+class FlightPlanner {
+  World *world_ = nullptr;
+  FlightGrid *grid_ = nullptr;
+
+  static uint64_t pack(int x, int y, int z) {
+    return (uint64_t(uint32_t(x) & 0x1FFFFFu) << 42) |
+           (uint64_t(uint32_t(y) & 0x1FFFFFu) << 21) |
+           uint64_t(uint32_t(z) & 0x1FFFFFu);
+  }
+
+  float terrainZ(Position p) const {
+    if (!world_ || !world_->terrainReady())
+      return p.z - kFlightCruiseClearYards;
+    const auto ground = world_->groundAt(p.x, p.y);
+    if (ground.terrain.known && !ground.terrain.hole)
+      return ground.terrain.z;
+    return p.z - kFlightCruiseClearYards;
+  }
+
+  float stepCost(Position a, Position b, int ix, int iy, int iz) const {
+    const float dist = flightPlanDist(a, b);
+    const float dz = b.z - a.z;
+    float cost = dist;
+    if (dz > 0.f)
+      cost += (kFlightClimbCost - 1.f) * dz;
+    else
+      cost += kFlightDescendCost * -dz;
+    const float clearance = grid_->clearanceAt(ix, iy, iz);
+    if (clearance < kFlightClearanceWanted)
+      cost += (kFlightClearanceWanted - clearance) * 0.55f;
+    const float excess = b.z - (terrainZ(b) + kFlightCruiseClearYards);
+    if (excess > 3.f)
+      cost += 0.10f * excess;
+    return cost;
+  }
+
+  bool verifyWorld_ = true;
+
+  bool los(Position a, Position b) {
+    if (!grid_->lineClear(a, b))
+      return false;
+    if (!verifyWorld_ || !world_)
+      return true;
+    if (!segmentVerified(a, b))
+      return false;
+    const float span = flightPlanDist(a, b);
+    if (span < 1.f)
+      return true;
+    // Capsule-ish verification: offset the segment sideways so a path that
+    // only clears the centerline still keeps bark clearance.
+    const float hx = b.x - a.x, hy = b.y - a.y;
+    const float h = std::hypot(hx, hy);
+    const float nx = h > 0.1f ? -hy / h : 1.f;
+    const float ny = h > 0.1f ? hx / h : 0.f;
+    const float side = 1.6f;
+    Position a1{a.x + nx * side, a.y + ny * side, a.z};
+    Position b1{b.x + nx * side, b.y + ny * side, b.z};
+    Position a2{a.x - nx * side, a.y - ny * side, a.z};
+    Position b2{b.x - nx * side, b.y - ny * side, b.z};
+    return segmentVerified(a1, b1) && segmentVerified(a2, b2);
+  }
+
+  bool segmentVerified(Position a, Position b) {
+    if (!world_)
+      return true;
+    world_->prewarm(a);
+    world_->prewarm(b);
+    if (world_->vmapsReady()) {
+      world_->vmaps()->prepare(a);
+      world_->vmaps()->prepare(b);
+      if (world_->vmaps()->raycast(a, b).hit)
+        return false;
+    }
+    if (world_->terrainReady()) {
+      const auto hit = world_->raycast(a, b);
+      if (hit.state == QueryState::Hit && hit.source == HitSource::Terrain)
+        return false;
+    }
+    return true;
+  }
+
+  void stringPull(std::vector<Position> &path) {
+    if (path.size() < 3)
+      return;
+    std::vector<Position> pulled;
+    pulled.push_back(path.front());
+    size_t i = 0;
+    while (i + 1 < path.size()) {
+      size_t best = i + 1;
+      for (size_t j = path.size() - 1; j > i + 1; --j) {
+        if (los(path[i], path[j])) {
+          best = j;
+          break;
+        }
+      }
+      pulled.push_back(path[best]);
+      i = best;
+    }
+    path.swap(pulled);
+  }
+
+public:
+  void bind(World *world, FlightGrid *grid) {
+    world_ = world;
+    grid_ = grid;
+    if (grid_)
+      grid_->bind(world);
+  }
+
+  FlightPlan plan(Position start, Position goal, bool buildRegion = true,
+                  bool verifyWorld = true) {
+    FlightPlan out;
+    out.start = start;
+    out.goal = goal;
+    if (!grid_ || !std::isfinite(start.x) || !std::isfinite(goal.x))
+      return out;
+    // Search LOS is the inflated voxel supercover. Capsule/VMap verification
+    // runs once on the string-pulled polyline so each expansion stays cheap.
+    verifyWorld_ = false;
+    if (buildRegion)
+      grid_->ensureRegion(start, goal, kFlightPlanPadXy, kFlightPlanPadZ, 96);
+    out.chunks = grid_->cachedChunks();
+
+    Position snappedStart = start, snappedGoal = goal;
+    if (!grid_->snapFree(start, snappedStart) ||
+        !grid_->snapFree(goal, snappedGoal))
+      return out;
+    out.snappedStart = snappedStart;
+    out.snappedGoal = snappedGoal;
+
+    const int sx = flightCellIndex(snappedStart.x);
+    const int sy = flightCellIndex(snappedStart.y);
+    const int sz = flightCellIndex(snappedStart.z);
+    const int gx = flightCellIndex(snappedGoal.x);
+    const int gy = flightCellIndex(snappedGoal.y);
+    const int gz = flightCellIndex(snappedGoal.z);
+
+    struct Node {
+      float f = 0, g = 0;
+      int x = 0, y = 0, z = 0;
+      bool operator<(const Node &o) const { return f > o.f; }
+    };
+    std::priority_queue<Node> open;
+    std::unordered_map<uint64_t, float> gScore;
+    std::unordered_map<uint64_t, uint64_t> parent;
+    std::unordered_map<uint64_t, char> closed;
+    const uint64_t startKey = pack(sx, sy, sz);
+    const uint64_t goalKey = pack(gx, gy, gz);
+    gScore[startKey] = 0.f;
+    parent[startKey] = startKey;
+    open.push({kFlightHeuristicWeight * flightPlanDist(snappedStart, snappedGoal),
+               0.f, sx, sy, sz});
+
+    const int minX = std::min(sx, gx) - int(kFlightPlanPadXy / kFlightCellYards);
+    const int maxX = std::max(sx, gx) + int(kFlightPlanPadXy / kFlightCellYards);
+    const int minY = std::min(sy, gy) - int(kFlightPlanPadXy / kFlightCellYards);
+    const int maxY = std::max(sy, gy) + int(kFlightPlanPadXy / kFlightCellYards);
+    const int minZ = std::min(sz, gz) - int(kFlightPlanPadZ / kFlightCellYards);
+    const int maxZ = std::max(sz, gz) + int(kFlightPlanPadZ / kFlightCellYards);
+
+    auto cellPos = [](int x, int y, int z) { return flightCellCenter(x, y, z); };
+    struct Coord {
+      int x, y, z;
+    };
+    std::unordered_map<uint64_t, Coord> coords;
+    std::unordered_map<uint64_t, uint64_t> pred;
+    coords[startKey] = {sx, sy, sz};
+    gScore[startKey] = 0.f;
+    parent[startKey] = startKey;
+    pred[startKey] = startKey;
+    open.push({kFlightHeuristicWeight * flightPlanDist(snappedStart, snappedGoal),
+               0.f, sx, sy, sz});
+    uint64_t bestKey = startKey;
+    float bestH = flightPlanDist(snappedStart, snappedGoal);
+    bool reached = false;
+
+    auto losCells = [&](int ax, int ay, int az, int bx, int by, int bz) {
+      return los(cellPos(ax, ay, az), cellPos(bx, by, bz));
+    };
+
+    while (!open.empty() && out.expanded < kFlightPlanBudget) {
+      const Node cur = open.top();
+      open.pop();
+      const uint64_t key = pack(cur.x, cur.y, cur.z);
+      if (closed[key])
+        continue;
+
+      uint64_t par = parent[key];
+      if (par != key) {
+        const Coord pc = coords[par];
+        if (!losCells(pc.x, pc.y, pc.z, cur.x, cur.y, cur.z)) {
+          float bestG = 1e9f;
+          uint64_t bestP = par;
+          for (int dz = -1; dz <= 1; ++dz)
+            for (int dy = -1; dy <= 1; ++dy)
+              for (int dx = -1; dx <= 1; ++dx) {
+                if (!dx && !dy && !dz)
+                  continue;
+                const int nx = cur.x + dx, ny = cur.y + dy, nz = cur.z + dz;
+                const uint64_t nk = pack(nx, ny, nz);
+                if (!closed[nk])
+                  continue;
+                if (!losCells(nx, ny, nz, cur.x, cur.y, cur.z))
+                  continue;
+                const float cand =
+                    gScore[nk] + stepCost(cellPos(nx, ny, nz),
+                                          cellPos(cur.x, cur.y, cur.z), cur.x,
+                                          cur.y, cur.z);
+                if (cand < bestG) {
+                  bestG = cand;
+                  bestP = nk;
+                }
+              }
+          if (bestG < 1e8f) {
+            parent[key] = bestP;
+            gScore[key] = bestG;
+          } else if (pred[key] != key) {
+            parent[key] = pred[key];
+            const Coord back = coords[pred[key]];
+            gScore[key] = gScore[pred[key]] +
+                          stepCost(cellPos(back.x, back.y, back.z),
+                                   cellPos(cur.x, cur.y, cur.z), cur.x, cur.y,
+                                   cur.z);
+          }
+        }
+      }
+
+      closed[key] = 1;
+      ++out.expanded;
+      const Position curPos = cellPos(cur.x, cur.y, cur.z);
+      const float h = flightPlanDist(curPos, snappedGoal);
+      if (h + 0.01f < bestH) {
+        bestH = h;
+        bestKey = key;
+      }
+      if (key == goalKey || h <= kFlightCellYards * 1.2f) {
+        reached = key == goalKey || grid_->lineClear(curPos, snappedGoal);
+        bestKey = key;
+        if (reached)
+          break;
+      }
+
+      const uint64_t thetaParent = parent[key];
+      const Coord tp = coords[thetaParent];
+      const Position thetaPos = cellPos(tp.x, tp.y, tp.z);
+      for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            if (!dx && !dy && !dz)
+              continue;
+            const int nx = cur.x + dx, ny = cur.y + dy, nz = cur.z + dz;
+            if (nx < minX || nx > maxX || ny < minY || ny > maxY || nz < minZ ||
+                nz > maxZ)
+              continue;
+            if (!grid_->freeCell(nx, ny, nz))
+              continue;
+            const uint64_t nk = pack(nx, ny, nz);
+            if (closed[nk])
+              continue;
+            const Position np = cellPos(nx, ny, nz);
+            const float tentative =
+                gScore[thetaParent] + stepCost(thetaPos, np, nx, ny, nz);
+            auto found = gScore.find(nk);
+            if (found != gScore.end() && tentative + 0.001f >= found->second)
+              continue;
+            gScore[nk] = tentative;
+            parent[nk] = thetaParent;
+            pred[nk] = key;
+            coords[nk] = {nx, ny, nz};
+            const float heur =
+                kFlightHeuristicWeight * flightPlanDist(np, snappedGoal);
+            open.push({tentative + heur, tentative, nx, ny, nz});
+          }
+    }
+
+    auto decode = [&](uint64_t key) {
+      const Coord c = coords[key];
+      return cellPos(c.x, c.y, c.z);
+    };
+    std::vector<Position> raw;
+    for (uint64_t key = bestKey;;) {
+      raw.push_back(decode(key));
+      if (key == startKey)
+        break;
+      const uint64_t next = parent[key];
+      if (next == key)
+        break;
+      key = next;
+    }
+    std::reverse(raw.begin(), raw.end());
+    if (raw.empty())
+      return out;
+    raw.front() = start;
+    if (flightPlanDist(raw.front(), snappedStart) > 0.4f)
+      raw.insert(raw.begin() + 1, snappedStart);
+    if (reached) {
+      if (flightPlanDist(raw.back(), snappedGoal) > 0.4f)
+        raw.push_back(snappedGoal);
+      raw.push_back(goal);
+    }
+    verifyWorld_ = verifyWorld;
+    stringPull(raw);
+    verifyWorld_ = false;
+    if (raw.size() < 2)
+      return out;
+    out.points = std::move(raw);
+    out.valid = true;
+    out.partial = !reached;
+    out.cost = gScore[bestKey];
+    return out;
+  }
+};
+
+inline float flightPathLength(const std::vector<Position> &path) {
+  float len = 0;
+  for (size_t i = 1; i < path.size(); ++i)
+    len += flightPlanDist(path[i - 1], path[i]);
+  return len;
+}
+
+inline float flightDistanceToPath(Position p, const std::vector<Position> &path,
+                                  float *alongOut = nullptr) {
+  if (path.empty())
+    return 1e9f;
+  if (path.size() == 1)
+    return flightPlanDist(p, path.front());
+  float best = 1e9f, alongBest = 0, walked = 0;
+  for (size_t i = 1; i < path.size(); ++i) {
+    const Position a = path[i - 1], b = path[i];
+    const float vx = b.x - a.x, vy = b.y - a.y, vz = b.z - a.z;
+    const float span2 = vx * vx + vy * vy + vz * vz;
+    float t = 0;
+    if (span2 > 1e-4f)
+      t = std::clamp(((p.x - a.x) * vx + (p.y - a.y) * vy + (p.z - a.z) * vz) /
+                         span2,
+                     0.f, 1.f);
+    Position q{a.x + vx * t, a.y + vy * t, a.z + vz * t};
+    const float d = flightPlanDist(p, q);
+    if (d < best) {
+      best = d;
+      alongBest = walked + std::sqrt(span2) * t;
+    }
+    walked += std::sqrt(span2);
+  }
+  if (alongOut)
+    *alongOut = alongBest;
+  return best;
+}
+
+inline Position flightPurePursuit(Position player,
+                                  const std::vector<Position> &path,
+                                  float lookahead = kFlightPursuitYards) {
+  if (path.empty())
+    return player;
+  if (path.size() == 1)
+    return path.front();
+  float along = 0;
+  flightDistanceToPath(player, path, &along);
+  const float target = along + lookahead;
+  float walked = 0;
+  for (size_t i = 1; i < path.size(); ++i) {
+    const float span = flightPlanDist(path[i - 1], path[i]);
+    if (walked + span >= target) {
+      const float t = span > 1e-3f ? (target - walked) / span : 1.f;
+      return {path[i - 1].x + (path[i].x - path[i - 1].x) * t,
+              path[i - 1].y + (path[i].y - path[i - 1].y) * t,
+              path[i - 1].z + (path[i].z - path[i - 1].z) * t};
+    }
+    walked += span;
+  }
+  return path.back();
+}
+
+inline Position flightSafePursuit(FlightGrid &grid, Position player,
+                                  const std::vector<Position> &path,
+                                  float lookahead = kFlightPursuitYards) {
+  for (float look = lookahead; look >= 4.f; look -= 2.f) {
+    Position aim = flightPurePursuit(player, path, look);
+    if (path.size() < 2 || grid.lineClear(player, aim))
+      return aim;
+  }
+  return flightPurePursuit(player, path, 4.f);
+}
+
+inline bool flightPathAheadClear(FlightGrid &grid, Position player,
+                                 const std::vector<Position> &path,
+                                 float lookYards = 24.f) {
+  if (path.size() < 2)
+    return false;
+  float along = 0;
+  flightDistanceToPath(player, path, &along);
+  Position prev = player;
+  float walked = 0;
+  for (size_t i = 1; i < path.size(); ++i) {
+    const float span = flightPlanDist(path[i - 1], path[i]);
+    if (walked + span < along) {
+      walked += span;
+      continue;
+    }
+    if (!grid.lineClear(prev, path[i]))
+      return false;
+    prev = path[i];
+    if (walked + span - along >= lookYards)
+      return true;
+    walked += span;
+  }
+  return true;
+}
+
+class FlightPathService {
+  World *world_ = nullptr;
+  FlightGrid grid_;
+  FlightPlanner planner_;
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::thread worker_;
+  std::atomic<bool> run_{false};
+  bool pending_ = false;
+  Position reqStart_{}, reqGoal_{};
+  uint64_t reqId_ = 0;
+  FlightPlan latest_{};
+  uint64_t latestId_ = 0;
+
+  void loop() {
+    while (run_) {
+      Position start{}, goal{};
+      uint64_t id = 0;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait(lock, [&] { return !run_ || pending_; });
+        if (!run_)
+          return;
+        start = reqStart_;
+        goal = reqGoal_;
+        id = reqId_;
+        pending_ = false;
+      }
+      FlightPlan plan = planner_.plan(start, goal, false, false);
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (id >= latestId_) {
+        latest_ = std::move(plan);
+        latestId_ = id;
+      }
+    }
+  }
+
+public:
+  FlightPathService() = default;
+  ~FlightPathService() { stop(); }
+  FlightPathService(const FlightPathService &) = delete;
+  FlightPathService &operator=(const FlightPathService &) = delete;
+
+  void bind(World *world) {
+    world_ = world;
+    grid_.bind(world);
+    planner_.bind(world, &grid_);
+  }
+  void startWorker() {
+    if (run_)
+      return;
+    run_ = true;
+    worker_ = std::thread([this] { loop(); });
+  }
+  void stop() {
+    if (!run_ && !worker_.joinable())
+      return;
+    run_ = false;
+    cv_.notify_all();
+    if (worker_.joinable())
+      worker_.join();
+  }
+  void reset() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      pending_ = false;
+      latest_ = {};
+      latestId_ = 0;
+    }
+    grid_.reset();
+  }
+
+  FlightGrid &grid() { return grid_; }
+  FlightPlanner &planner() { return planner_; }
+
+  int prepare(Position start, Position goal, int maxChunks = 3) {
+    return grid_.ensureRegion(start, goal, kFlightPlanPadXy, kFlightPlanPadZ,
+                              maxChunks);
+  }
+  bool ready(Position start, Position goal) {
+    return grid_.regionReady(start, goal, kFlightPlanPadXy, kFlightPlanPadZ);
+  }
+
+  FlightPlan planNow(Position start, Position goal) {
+    return planner_.plan(start, goal, true);
+  }
+
+  void request(Position start, Position goal) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      reqStart_ = start;
+      reqGoal_ = goal;
+      ++reqId_;
+      pending_ = true;
+    }
+    cv_.notify_one();
+  }
+
+  FlightPlan latest() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return latest_;
+  }
+};
+
+inline GathererProfile reshapeFlyingRoutePlanner(const GathererProfile &input,
+                                                 FlightPlanner &planner,
+                                                 FlightGrid &grid) {
+  GathererProfile out = input;
+  if (input.waypoints.size() < 2)
+    return out;
+  const bool loop = !input.notLoop;
+  const int n = int(input.waypoints.size());
+  const int segs = loop ? n : n - 1;
+  std::vector<GathererWaypoint> shaped;
+  shaped.push_back(input.waypoints.front());
+  for (int i = 0; i < segs; ++i) {
+    const Position a = shaped.back().position;
+    const Position b = input.waypoints[(i + 1) % n].position;
+    grid.ensureRegion(a, b, kFlightPlanPadXy, kFlightPlanPadZ, 96);
+    const bool blocked = !grid.lineClear(a, b);
+    if (blocked) {
+      auto plan = planner.plan(a, b, true);
+      if (plan.valid && plan.points.size() > 2) {
+        for (size_t k = 1; k + 1 < plan.points.size(); ++k) {
+          if (flightPlanHoriz(shaped.back().position, plan.points[k]) < 8.f)
+            continue;
+          GathererWaypoint mid = input.waypoints[i];
+          mid.position = plan.points[k];
+          shaped.push_back(mid);
+        }
+      }
+    }
+    if (i + 1 < n)
+      shaped.push_back(input.waypoints[i + 1]);
+  }
+  out.waypoints = std::move(shaped);
+  out.message = "Reshaped flying GathererProfile with the 3D planner.";
+  return out;
+}
+
+} // namespace spatial

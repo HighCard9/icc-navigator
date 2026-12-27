@@ -38,11 +38,13 @@
 #include "terrain.h"
 #include "world.h"
 #include "corridor.h"
+#include "flight_planner.h"
 #include "mob_avoid.h"
 #include "stop_hotkey.h"
 #include "ui_layout.h"
 #include <atomic>
 #include <algorithm>
+#include <thread>
 #include <cmath>
 #include <cwctype>
 #include <commdlg.h>
@@ -101,8 +103,14 @@ VmapCollision vmaps;
 spatial::Terrain terrain;
 spatial::World world;
 spatial::Corridor flightCorridor;
+spatial::FlightPathService flightPlanner;
+spatial::FlightPlan activeFlightPlan;
 spatial::WorldHit lastSpatialHit;
 spatial::CorridorResult lastCorridor;
+Position lastFlightPlanGoal{};
+Position lastFlightPlanPos{};
+uint64_t lastFlightPlanAt = 0;
+bool flightPlanRequested = false;
 RouteResult route;
 int selectedMap = 0;
 bool canvasPanning = false;
@@ -786,6 +794,10 @@ void publishIngamePath() {
     for (const auto &p : route.points)
       add(p, PathRouteActive);
   }
+  if (gatherMode && flyingRoute && activeFlightPlan.valid) {
+    for (const auto &p : activeFlightPlan.points)
+      add(p, PathRouteActive);
+  }
   if (gatherMode && routedPatrol.routed.closed()) {
     for (const auto &p : routedPatrol.routed.points())
       add(p, PathRouteLoop);
@@ -1028,6 +1040,10 @@ void loadMap() {
       mapsDir = appDir / L"maps";
     terrain.configure(mapsDir, mapId);
     world.bind(&terrain, vmaps.loaded() ? &vmaps : nullptr);
+    flightPlanner.bind(&world);
+    flightPlanner.startWorker();
+    flightPlanner.reset();
+    activeFlightPlan = {};
     motion.setTerrainClear([](Position a, Position b) {
       return world.groundSegmentClear(a, b);
     });
@@ -1446,8 +1462,11 @@ bool applyFlyingProfile(const GathererProfile &profile, std::wstring &status) {
       floor = flyingObstacleFloor;
     auto leveled = levelFlyingRoute(profile, floor);
     use = leveled.profile;
-    if (terrain.enabled() || vmaps.loaded())
+    if (terrain.enabled() || vmaps.loaded()) {
       use = reshapeFlyingRoute(use, flyingSegmentBlocked);
+      use = spatial::reshapeFlyingRoutePlanner(use, flightPlanner.planner(),
+                                               flightPlanner.grid());
+    }
     if (floor)
       use = levelFlyingRoute(use, floor).profile;
     summary = leveled.summary;
@@ -1561,6 +1580,10 @@ void startGather() {
       vmaps.prepare(client.state.position);
     world.prewarm(client.state.position);
     flightCorridor.reset();
+    flightPlanner.reset();
+    activeFlightPlan = {};
+    flightPlanRequested = false;
+    lastFlightPlanAt = 0;
     moveDiag.event(GetTickCount64(), "flight",
                    std::string("flying gather route armed; ground route skipped; ") +
                        (vmaps.loaded() ? "VMaps ready" : "VMaps missing") +
@@ -1956,8 +1979,9 @@ void gatherTick(WowClient &client, uint64_t now) {
         lastSpatialHit.model = nearestHit.model;
       }
       // A tree beyond the landing point should not block a clear drop.
-      if (avoid.blocked && (cmd.phase != GatherPhase::Descend ||
-                            avoid.hitDistance <= nodeHoriz + 1.f)) {
+      if (!activeFlightPlan.valid && avoid.blocked &&
+          (cmd.phase != GatherPhase::Descend ||
+           avoid.hitDistance <= nodeHoriz + 1.f)) {
         avoided = true;
         if (nearestHit.hit)
           nearestHit.obstacleTop = avoid.obstacleTop;
@@ -2039,72 +2063,79 @@ void gatherTick(WowClient &client, uint64_t now) {
     const bool finalDrop =
         cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
         nodeHoriz <= 6.f && fly.state != FlightSubState::StuckRecover;
-    if (!fly.back && !finalDrop && fly.state != FlightSubState::StuckRecover &&
-        fly.state != FlightSubState::Land &&
-        fly.state != FlightSubState::Takeoff) {
-      auto floorFn = [&](float x, float y) {
-        refreshHarvestHeartbeat();
-        const float spatialFloor =
-            world.lowCruiseAltitude(x, y, client.state.position.z);
-        if (spatialFloor > -1e8f)
-          return spatialFloor;
-        Position ground{};
-        if (nav.pick(x, y, client.state.position.z + 40.f, ground) ||
-            nav.pick(x, y, client.state.position.z, ground))
-          return ground.z + kFlightCruiseClearYards;
-        return -1e9f;
-      };
-      auto sweepFn = [&](Position a, Position b) {
-        refreshHarvestHeartbeat();
-        auto hit = world.raycast(a, b);
-        lastSpatialHit = hit;
-        if (hit.state == spatial::QueryState::Hit) {
-          lastMotionCmd.vmapHit = hit.model.empty()
-                                      ? spatial::hitSourceName(hit.source)
-                                      : hit.model;
-          return false;
-        }
-        return hit.state != spatial::QueryState::Unknown ||
-               (!terrain.enabled() && !vmaps.loaded());
-      };
-      lastCorridor = flightCorridor.step(client.state.position, fly.aim, now,
-                                         floorFn, sweepFn);
-      if (lastCorridor.valid) {
-        fly.aim = lastCorridor.aim;
-        if (fly.aim.z > client.state.position.z + kFlightVerticalEnterYards) {
+    if (!finalDrop && fly.state != FlightSubState::Land) {
+      const Position goal = fly.aim;
+      flightPlanner.prepare(client.state.position, goal, 2);
+      const bool goalChanged =
+          spatial::flightPlanDist(goal, lastFlightPlanGoal) > 8.f;
+      const bool drifted =
+          activeFlightPlan.valid &&
+          spatial::flightDistanceToPath(client.state.position,
+                                        activeFlightPlan.points) >
+              spatial::kFlightReplanDriftYards;
+      const bool blockedAhead =
+          activeFlightPlan.valid &&
+          !spatial::flightPathAheadClear(flightPlanner.grid(),
+                                         client.state.position,
+                                         activeFlightPlan.points);
+      const bool stalled =
+          lastFlightPlanAt && now > lastFlightPlanAt &&
+          now - lastFlightPlanAt > 900 &&
+          gatherDistance3d(client.state.position, lastFlightPlanPos) < 1.5f;
+      if ((!activeFlightPlan.valid || goalChanged || drifted || blockedAhead ||
+           stalled) &&
+          flightPlanner.ready(client.state.position, goal)) {
+        flightPlanner.request(client.state.position, goal);
+        flightPlanRequested = true;
+        lastFlightPlanGoal = goal;
+        lastFlightPlanPos = client.state.position;
+        lastFlightPlanAt = now;
+      }
+      auto latest = flightPlanner.latest();
+      if (latest.valid) {
+        latest.cached = activeFlightPlan.valid && !goalChanged && !drifted;
+        activeFlightPlan = latest;
+        flightPlanRequested = false;
+      }
+      lastCorridor.valid = activeFlightPlan.valid;
+      lastCorridor.cached = activeFlightPlan.valid && !flightPlanRequested;
+      lastCorridor.aim = fly.aim;
+      if (activeFlightPlan.valid) {
+        fly.aim = spatial::flightSafePursuit(flightPlanner.grid(),
+                                             client.state.position,
+                                             activeFlightPlan.points);
+        lastCorridor.aim = fly.aim;
+        if (fly.aim.z > client.state.position.z + 1.2f) {
           fly.ascend = true;
           fly.descend = false;
+        } else if (fly.aim.z + 1.2f < client.state.position.z) {
+          fly.descend = true;
+          fly.ascend = false;
         }
-      } else if (lastCorridor.unknownFloor) {
-        fly.ascend = true;
-        fly.descend = false;
-        fly.status = "Terrain tile not ready; climbing while the map streams.";
+        fly.status = activeFlightPlan.partial
+                         ? "Following a partial 3D flight path."
+                         : "Following the 3D flight path.";
+      } else if (!flightPlanner.ready(client.state.position, goal)) {
+        fly.status = "Building the 3D flight clearance grid.";
       }
     }
     if (fly.back || fly.state == FlightSubState::StuckRecover) {
-      fly.forward = fly.descend = false;
-      fly.ascend = true;
-      fly.headingError = 0.8f;
-      bool canopySnag = !lastMotionCmd.vmapHit.empty();
-      if (vmaps.loaded()) {
-        Position up = client.state.position;
-        up.z += 16.f;
-        canopySnag = canopySnag || vmaps.raycast(client.state.position, up).hit;
-        const auto band =
-            world.columnBand(client.state.position.x, client.state.position.y,
-                             client.state.position.z);
-        canopySnag = canopySnag || (band.underCanopy &&
-                                   client.state.position.z + 4.f < band.canopyTop);
-      }
-      if (canopySnag) {
-        fly.ascend = false;
-        const float low =
-            world.lowCruiseAltitude(client.state.position.x,
-                                    client.state.position.y,
-                                    client.state.position.z);
-        fly.descend = low < -1e8f || client.state.position.z > low + 2.f;
-        fly.status = "Canopy snag; backing out under the crown.";
+      Position escape = client.state.position;
+      flightPlanner.grid().ensureRegion(client.state.position,
+                                        client.state.position, 24.f, 16.f, 8);
+      if (flightPlanner.grid().snapFree(client.state.position, escape, 10)) {
+        fly.aim = escape;
+        fly.back = false;
+        fly.ascend = escape.z > client.state.position.z + 0.8f;
+        fly.descend = escape.z + 0.8f < client.state.position.z;
+        fly.forward = spatial::flightPlanHoriz(client.state.position, escape) > 1.5f;
+        fly.status = "Escaping to the nearest clear flight voxel.";
         moveDiag.event(now, "flight", fly.status);
+        activeFlightPlan = {};
+      } else {
+        fly.forward = fly.descend = false;
+        fly.ascend = true;
+        fly.status = "No clear voxel nearby; climbing to open sky.";
       }
     } else if (!avoided && fly.state == FlightSubState::Land &&
                client.state.flying) {
@@ -3520,6 +3551,8 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     DeleteObject(pen);
   };
   strokePath(patrol.points(), RGB(120, 220, 120), 2, patrol.closed());
+  if (activeFlightPlan.valid)
+    strokePath(activeFlightPlan.points, RGB(255, 196, 72), 3, false);
   if (routedPatrol.complete)
     strokePath(routedPatrol.routed.points(), RGB(80, 200, 255), 2, true);
   for (const auto &leg : routedPatrol.failedLegs) {
@@ -4137,6 +4170,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       auto leveled = levelFlyingRoute(rawFlyingProfile, floor);
       if (floor && (terrain.enabled() || vmaps.loaded())) {
         leveled.profile = reshapeFlyingRoute(leveled.profile, flyingSegmentBlocked);
+        leveled.profile = spatial::reshapeFlyingRoutePlanner(
+            leveled.profile, flightPlanner.planner(), flightPlanner.grid());
         leveled = levelFlyingRoute(leveled.profile, floor);
       }
       wchar_t file[MAX_PATH] = L"leveled-flying.xml";
@@ -4291,6 +4326,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_DESTROY:
     worldMapBitmaps.clear();
     gameOverlay.shutdown();
+    flightPlanner.stop();
     KillTimer(h, 3);
     KillTimer(h, 4);
     stopKeepalive();
