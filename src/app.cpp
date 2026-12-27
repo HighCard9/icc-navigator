@@ -41,6 +41,7 @@
 #include "mob_avoid.h"
 #include "stop_hotkey.h"
 #include "ui_layout.h"
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -72,6 +73,7 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
 constexpr int SEC_CLIENT = 210, SEC_ROUTE = 211, SEC_GATHER = 212,
               SEC_OVERLAY = 213, SEC_DIAG = 214, SEC_ADVANCED = 215;
 constexpr int LABEL_INTERACT = 216, LABEL_MOUNT = 217;
+constexpr int TAB_GATHER = 220, TAB_ROUTE = 221, TAB_MAP = 222, TAB_DIAG = 223;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -111,7 +113,12 @@ bool fillingCoordinates = false, hotkeyReady = false, hotkeyRegistered = false,
 bool backgroundInputReady = false, backgroundMouse = false;
 bool wasdInputReady = false, backgroundWasd = true;
 bool advancedOpen = false;
-int sidebarScroll = 0;
+int selectedTab = ui::TabGather;
+std::atomic<bool> keepaliveRun{false};
+std::atomic<bool> movementActive{false};
+std::atomic<bool> uiModal{false};
+std::atomic<uint32_t> lastUiProgress{0};
+HANDLE keepaliveThread = nullptr;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
 bool gatherMode = false, drawingLoop = false;
@@ -492,9 +499,38 @@ int currentFault() {
     return keyboard.fault();
   return backgroundMouse ? backgroundInput.fault() : wasdInput.fault();
 }
+void noteUiProgress() {
+  lastUiProgress = GetTickCount();
+  if (backgroundMouse || harvestBridgeStarted || backgroundInput.attached())
+    backgroundInput.heartbeat();
+}
 void refreshHarvestHeartbeat() {
   if (gatherMode || backgroundMouse)
-    backgroundInput.heartbeat();
+    noteUiProgress();
+}
+DWORD WINAPI keepaliveProc(LPVOID) {
+  while (keepaliveRun.load()) {
+    const uint32_t now = GetTickCount();
+    if (bridgeKeepaliveShouldPulse(now, lastUiProgress.load(),
+                                   movementActive.load(), uiModal.load()))
+      backgroundInput.heartbeat();
+    Sleep(40);
+  }
+  return 0;
+}
+void startKeepalive() {
+  if (keepaliveThread)
+    return;
+  keepaliveRun = true;
+  keepaliveThread = CreateThread(nullptr, 0, keepaliveProc, nullptr, 0, nullptr);
+}
+void stopKeepalive() {
+  keepaliveRun = false;
+  if (keepaliveThread) {
+    WaitForSingleObject(keepaliveThread, 500);
+    CloseHandle(keepaliveThread);
+    keepaliveThread = nullptr;
+  }
 }
 void refreshWasdHeartbeat() {
   if (backgroundWasd)
@@ -656,8 +692,9 @@ void recordMovementTick(uint64_t now, const ClientState &state,
 }
 HWND child(const wchar_t *type, const wchar_t *text, int id, DWORD style = 0) {
   HWND h = CreateWindowExW(type == std::wstring(L"EDIT") ? WS_EX_CLIENTEDGE : 0,
-                           type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 1,
-                           1, mainWindow,
+                           type, text,
+                           WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style, 0, 0,
+                           1, 1, mainWindow,
                            reinterpret_cast<HMENU>(static_cast<intptr_t>(id)),
                            GetModuleHandleW(nullptr), nullptr);
   SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -840,6 +877,7 @@ void stopMovement(const std::wstring &reason) {
     lastSmooth = smoothMode();
     lastForeground = foregroundFlight;
   }
+  movementActive = false;
   foregroundFlight = false;
   backgroundMouse = false;
   backgroundWasd = true;
@@ -2539,8 +2577,12 @@ void dpsTick(WowClient &client, uint64_t now) {
   }
 }
 void movementTick() {
-  if (!armed && !moving)
+  if (!armed && !moving) {
+    movementActive = false;
     return;
+  }
+  movementActive = true;
+  noteUiProgress();
   ULONGLONG now = GetTickCount64();
   moveDiag.heartbeat(now);
   if (emergencyStopRequested(GetAsyncKeyState(VK_F8) & 0x8000, false)) {
@@ -3646,9 +3688,7 @@ void layout() {
   int w = static_cast<int>(r.right / scale),
       h = static_cast<int>(r.bottom / scale);
   const ui::Layout uiLayout =
-      ui::computeLayout(std::max(w, 1), std::max(h, 1), advancedOpen,
-                        sidebarScroll);
-  sidebarScroll = uiLayout.scrollY;
+      ui::computeLayout(std::max(w, 1), std::max(h, 1), selectedTab, true);
   for (const auto &item : uiLayout.items) {
     HWND control = item.id == 203 ? canvas : GetDlgItem(mainWindow, item.id);
     if (!control)
@@ -3661,7 +3701,8 @@ void layout() {
       ShowWindow(control, SW_HIDE);
     }
   }
-  InvalidateRect(mainWindow, nullptr, TRUE);
+  RedrawWindow(mainWindow, nullptr, nullptr,
+               RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
@@ -3688,6 +3729,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Detach selected", DETACH, WS_TABSTOP);
     child(L"BUTTON", L"Export diagnostics", EXPORT, WS_TABSTOP);
     child(L"BUTTON", L"Advanced", ADVANCED, WS_TABSTOP);
+    child(L"BUTTON", L"Gather", TAB_GATHER, WS_TABSTOP);
+    child(L"BUTTON", L"Route", TAB_ROUTE, WS_TABSTOP);
+    child(L"BUTTON", L"Map", TAB_MAP, WS_TABSTOP);
+    child(L"BUTTON", L"Log", TAB_DIAG, WS_TABSTOP);
     statusLabel = child(L"STATIC", attachStatus.c_str(), 200);
     roster =
         child(L"LISTBOX", L"", ROSTER,
@@ -3695,13 +3740,13 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(roster, LB_SETHORIZONTALEXTENT, D(1000), 0);
     for (int i = 0; i < 6; ++i)
       edits[i] = child(L"EDIT", L"", 300 + i, ES_AUTOHSCROLL | WS_TABSTOP);
-    child(L"BUTTON", L"Use selected client's position", LIVE_START, WS_TABSTOP);
-    child(L"BUTTON", L"Use selected client's position", LIVE_END, WS_TABSTOP);
+    child(L"BUTTON", L"Use selected position", LIVE_START, WS_TABSTOP);
+    child(L"BUTTON", L"Use selected position", LIVE_END, WS_TABSTOP);
     child(L"BUTTON", L"Calculate route", PLAN, WS_TABSTOP);
     child(L"BUTTON", L"Sample route", SAMPLE, WS_TABSTOP);
     child(L"BUTTON", L"Start move (5s)", MOVE, WS_TABSTOP);
     child(L"BUTTON", L"Stop / F8", STOP, WS_TABSTOP);
-    child(L"BUTTON", L"Start Marrowgar DPS (5s)", DPS, WS_TABSTOP);
+    child(L"BUTTON", L"Marrowgar DPS", DPS, WS_TABSTOP);
     child(L"BUTTON", L"Herbs", TOGGLE_HERBS, BS_AUTOCHECKBOX | WS_TABSTOP);
     child(L"BUTTON", L"Mining", TOGGLE_MINING, BS_AUTOCHECKBOX | WS_TABSTOP);
     child(L"BUTTON", L"Chests", TOGGLE_CHESTS, BS_AUTOCHECKBOX | WS_TABSTOP);
@@ -3793,6 +3838,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           L"Navigator instance will poll F8 on the movement timer instead.");
     }
     updateRoster();
+    startKeepalive();
     SetTimer(h, 1, 500, nullptr);
     SetTimer(h, 2, 50, nullptr);
     SetTimer(h, 3, 50, nullptr);
@@ -3813,6 +3859,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_TIMER:
+    noteUiProgress();
     if (wp == 4) {
       overlayTick();
       std::wstring status = widen(gameOverlay.status);
@@ -3841,19 +3888,19 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   case WM_ENTERSIZEMOVE:
   case WM_ENTERMENULOOP:
+    uiModal = true;
+    noteUiProgress();
     if ((armed || moving) && !unfocusedMovement() && !gatherMode)
       stopMovement(L"Stopped while interacting with the Navigator window.");
+    break;
+  case WM_EXITSIZEMOVE:
+  case WM_EXITMENULOOP:
+    uiModal = false;
+    noteUiProgress();
     break;
   case WM_MOUSEWHEEL: {
     POINT screenPt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     POINT pt = screenPt;
-    ScreenToClient(h, &pt);
-    if (pt.x <= D(ui::kSidebarW)) {
-      sidebarScroll -= GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 48;
-      layout();
-      return 0;
-    }
-    pt = screenPt;
     ScreenToClient(canvas, &pt);
     RECT rc;
     GetClientRect(canvas, &rc);
@@ -3929,9 +3976,19 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                  BST_CHECKED;
       InvalidateRect(canvas, nullptr, FALSE);
       break;
+    case TAB_GATHER:
+    case TAB_ROUTE:
+    case TAB_MAP:
+    case TAB_DIAG:
+      selectedTab = LOWORD(wp) == TAB_ROUTE   ? ui::TabRoute
+                    : LOWORD(wp) == TAB_MAP   ? ui::TabMap
+                    : LOWORD(wp) == TAB_DIAG  ? ui::TabDiag
+                                              : ui::TabGather;
+      layout();
+      break;
     case ADVANCED:
-      advancedOpen = !advancedOpen;
-      sidebarScroll = 0;
+      selectedTab = ui::TabDiag;
+      advancedOpen = true;
       layout();
       break;
     case DLL_HARVEST:
@@ -4225,7 +4282,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FillRect(dc, &side, panelBrush);
     RECT bar{0, r.bottom - D(ui::kStatusBarH), r.right, r.bottom};
     FillRect(dc, &bar, panelBrush);
-    textAt(dc, 16, 12, L"ICC NAVIGATOR", TEXT, titleFont);
+    textAt(dc, 16, 6, L"ICC NAVIGATOR", TEXT, titleFont);
     EndPaint(h, &ps);
     return 0;
   }
@@ -4234,6 +4291,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     gameOverlay.shutdown();
     KillTimer(h, 3);
     KillTimer(h, 4);
+    stopKeepalive();
     keyboard.shutdown();
     backgroundInput.shutdown();
     wasdInput.shutdown();
@@ -4292,7 +4350,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   RegisterClassW(&c);
   HWND window = CreateWindowExW(
       0, L"ICCNavigator",       L"ICC Navigator",
-      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, CW_USEDEFAULT,
+      CW_USEDEFAULT,
       D(ui::kDefaultW), D(ui::kDefaultH), nullptr, nullptr, instance, nullptr);
   if (!window)
     return 2;

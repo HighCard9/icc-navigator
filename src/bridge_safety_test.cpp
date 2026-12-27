@@ -31,12 +31,16 @@ int main() {
   assert(bridgeReleased(false, false, 0, 0, 0, 2, 2));
   assert(harvestBridgeReleased());
   assert(!bridgeReleased(false, false, 0x11, 1, 4, 0, 1));
-  assert(!bridgeExpired(350, 0));
-  assert(bridgeExpired(351, 0));
+  assert(!bridgeExpired(800, 0));
+  assert(bridgeExpired(801, 0));
   assert(!harvestBridgeExpired(1200, 0));
   assert(harvestBridgeExpired(1201, 0));
   assert(!bridgeExpired(20, UINT32_MAX - 100));
-  assert(bridgeExpired(300, UINT32_MAX - 100));
+  assert(bridgeExpired(900, UINT32_MAX - 100));
+  assert(bridgeKeepaliveShouldPulse(100, 80, true, false));
+  assert(!bridgeKeepaliveShouldPulse(600, 80, true, false));
+  assert(bridgeKeepaliveShouldPulse(600, 80, true, true));
+  assert(!bridgeKeepaliveShouldPulse(100, 80, false, true));
   std::cout << "PASS: native bridge queue capacity, mouse bounds/wraparound, "
                "consumed release gate, heartbeat wraparound\n";
 }

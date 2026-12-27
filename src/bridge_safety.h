@@ -25,13 +25,29 @@ inline bool bridgeReleased(bool w, bool right, uint32_t control, uint32_t mode,
 // event queue. Waiting on those game-side states can leave release_pending=1
 // forever and wedge the next attach.
 inline bool harvestBridgeReleased() { return true; }
+inline constexpr uint32_t kBridgeMoveWatchdogMs = 800;
+inline constexpr uint32_t kBridgeHarvestWatchdogMs = 1200;
+inline constexpr uint32_t kBridgeKeepaliveStaleMs = 450;
+
 inline bool bridgeExpired(uint32_t now, uint32_t heartbeat) {
-  return uint32_t(now - heartbeat) > 350;
+  // 800 ms absorbs Windows timer jitter and a slow spatial tick while still
+  // releasing held keys promptly if Navigator hangs or exits.
+  return uint32_t(now - heartbeat) > kBridgeMoveWatchdogMs;
 }
 inline bool harvestBridgeExpired(uint32_t now, uint32_t heartbeat) {
   // Harvest-only attach shares the UI/nav thread with route planning. A
   // slightly longer watchdog avoids a false detach during a slow gather tick.
-  return uint32_t(now - heartbeat) > 1200;
+  return uint32_t(now - heartbeat) > kBridgeHarvestWatchdogMs;
+}
+inline bool bridgeKeepaliveShouldPulse(uint32_t now, uint32_t lastUiProgress,
+                                       bool movementActive, bool uiModal) {
+  if (!movementActive)
+    return false;
+  // A drag, resize, or menu loop pauses WM_TIMER. Keep the DLL alive then,
+  // but stop pulsing if the steering thread itself has gone silent.
+  if (uiModal)
+    return true;
+  return uint32_t(now - lastUiProgress) <= kBridgeKeepaliveStaleMs;
 }
 
 inline uint32_t bridgeMousePacket(uint32_t last, int dx, int dy) {
