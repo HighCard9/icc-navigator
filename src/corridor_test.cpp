@@ -22,6 +22,7 @@ int main() {
   result = c.step(p,goal,125,flat,wall);
   assert(result.valid && !result.cached && std::abs(result.aim.y) > 0);
   assert(wall(p,result.aim) && result.sweeps <= 48);
+  assert(result.aim.z <= 12.f);
   c.reset();
   auto ridge = [](float x,float) { return x > 16 && x < 26 ? 15.f : 0.f; };
   result = c.step(p,goal,200,ridge,sky);

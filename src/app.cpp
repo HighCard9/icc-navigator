@@ -1872,6 +1872,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       }
       if (terrain.enabled())
         clear[0] = clear[0] && world.landingColumnClear(node);
+      refreshHarvestHeartbeat();
       for (int i = 0; i < 8; ++i) {
         const float a = float(i) * 0.78539816f;
         ring[i + 1] = {node.x + 3.0f * std::cos(a), node.y + 3.0f * std::sin(a),
@@ -1894,9 +1895,14 @@ void gatherTick(WowClient &client, uint64_t now) {
       Position drop = flightClearDropPoint(node, ring, clear, 9);
       fly.aim.x = drop.x;
       fly.aim.y = drop.y;
-      const float dropFloor = world.flightFloor(drop.x, drop.y, node.z);
-      if (dropFloor > -1e8f)
-        fly.aim.z = std::max(fly.aim.z, dropFloor);
+      // Final descent must be allowed below the cruise floor. Clamping the
+      // drop goal to terrain+14 yd left the character hovering above the node.
+      const auto dropGround = world.groundAt(drop.x, drop.y);
+      const float surface =
+          dropGround.terrain.known && !dropGround.terrain.hole
+              ? dropGround.terrain.z
+              : node.z;
+      fly.aim.z = std::max(node.z, surface) + 2.4f;
       // Align with the clear column before committing to a vertical drop.
       // A ring point is 3 yd off center, so keep the final error below 1 yd.
       const float error = gatherHorizontal(client.state.position, drop);
@@ -1908,16 +1914,21 @@ void gatherTick(WowClient &client, uint64_t now) {
         avoided = false;
       } else {
         fly.state = FlightSubState::Descend;
-        if (client.state.position.z + 1.5f < fly.aim.z) {
+        if (!centered && client.state.position.z + 1.5f < surface +
+                                                           kFlightCruiseClearYards) {
           fly.ascend = true;
           fly.descend = false;
-        } else if (centered && dropDz > 8.f) {
-          fly.descend = true;
+        } else {
+          fly.descend = client.state.position.z > fly.aim.z + 0.8f;
           fly.ascend = false;
         }
       }
+      refreshHarvestHeartbeat();
     }
-    if (!fly.back && fly.state != FlightSubState::StuckRecover &&
+    const bool finalDrop =
+        cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
+        nodeHoriz <= 6.f && fly.state != FlightSubState::StuckRecover;
+    if (!fly.back && !finalDrop && fly.state != FlightSubState::StuckRecover &&
         fly.state != FlightSubState::Land &&
         fly.state != FlightSubState::Takeoff) {
       auto floorFn = [&](float x, float y) {

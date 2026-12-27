@@ -218,6 +218,7 @@ int main() {
   assert(!canopyWorld.cruiseSegmentClear({0.f, 0.f, 8.f}, {40.f, 0.f, 8.f}));
   assert(!flightCanCommitLand(2.f, 97.f));
   assert(flightCanCommitLand(2.f, 6.f));
+  assert(flightCanCommitLand(1.4f, 9.5f));
 
   fs::remove_all(root);
   const fs::path sideDir = root / "side";

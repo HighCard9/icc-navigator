@@ -175,8 +175,9 @@ int main() {
   farObs.position = {0, 0, 40};
   auto flyOver = smooth.descendTo(farObs, {180, 0, -20}, 4000);
   assert(flyOver.state == FlightSubState::Descend);
-  assert(!flyOver.descend);
-  assert(flyOver.aim.z >= 40.f - 0.1f);
+  assert(flyOver.descend);
+  assert(flyOver.aim.z >= -20.f + kFlightCruiseClearYards - 0.1f);
+  assert(flyOver.aim.z < 40.f);
 
   FlightCommand climb;
   climb.aim = {40, 0, 20};

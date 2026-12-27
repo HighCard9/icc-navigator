@@ -1897,6 +1897,30 @@ int main() {
          mineForm.phase() == GatherPhase::Patrol);
   assert(!mineTick.mount);
 
+  GatherController flyMine;
+  flyMine.setLoop(flyLoop);
+  flyMine.setFlyingRoute(true);
+  flyMine.setProfession(GatherProfession::Mining);
+  flyMine.setMountEnabled(true);
+  NearbySnapshot flyMineScan;
+  flyMineScan.valid = true;
+  flyMineScan.objects = {herb(502, 1731, at(20, 0, 4))};
+  flyMineScan.objects[0].goType = 3;
+  player.position = at(20, 0, 4);
+  player.mounted = false;
+  player.canFly = true;
+  player.flying = true;
+  obs = {player, flyMineScan};
+  obs.flying = true;
+  obs.harvestStopped = true;
+  flyMine.start(0, player.position);
+  auto flyMineTick = flyMine.step(obs, 10, route, pick);
+  if (flyMine.phase() == GatherPhase::Takeoff ||
+      flyMine.phase() == GatherPhase::Descend)
+    flyMineTick = flyMine.step(obs, 40, route, pick);
+  assert(flyMine.phase() == GatherPhase::Dismount);
+  assert(flyMineTick.mount);
+
   GatherController herbForm;
   herbForm.setLoop(flyLoop);
   herbForm.setFlyingRoute(true);

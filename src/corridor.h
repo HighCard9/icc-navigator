@@ -116,11 +116,12 @@ public:
 
     const int last = std::max(1, int(std::ceil(horizon / spacing)));
     const float nx = (player.y-goal.y)/length, ny = (goal.x-player.x)/length;
+    constexpr int cruiseLayer = 1;
     auto point = [&](int col, int lane, int layer) {
       auto p = mix(player,end,float(col)/last);
       p.x += nx * lane * spacing;
       p.y += ny * lane * spacing;
-      p.z += layer * spacing;
+      p.z += float(layer - cruiseLayer) * spacing;
       return p;
     };
     // Lazy edge validation: an obstructed incoming edge does not close
@@ -131,8 +132,8 @@ public:
       bool operator<(const Edge &o) const {
         if (rank != o.rank) return rank > o.rank;
         if (col != o.col) return col < o.col;
-        if (layer != o.layer) return layer > o.layer;
-        if (lane != o.lane) return lane > o.lane;
+        if (layer != o.layer) return layer < o.layer;
+        if (lane != o.lane) return std::abs(lane) > std::abs(o.lane);
         return parent > o.parent;
       }
     };
@@ -140,7 +141,7 @@ public:
     std::array<int,size> parent;
     parent.fill(-2);
     std::array<Position,size> positions{};
-    open.push({0,0,0,0,0,-1});
+    open.push({0,0,0,0,cruiseLayer,-1});
     while (!open.empty() && out.expanded < maxExpansions && out.sweeps < maxSweeps) {
       auto e = open.top();
       open.pop();
@@ -151,7 +152,7 @@ public:
       positions[k] = p;
       parent[k] = e.parent;
       ++out.expanded;
-      if (e.col == last && !e.lane && !e.layer) {
+      if (e.col == last && !e.lane && e.layer == cruiseLayer) {
         for (int i = k; parent[i] >= 0; i = parent[i])
           path_.push_back(positions[i]);
         // Skip only vertices with a verified clear shortcut. Keep the
@@ -160,16 +161,6 @@ public:
           if (clear(player,path_[i])) {
             path_.resize(i+1);
             break;
-          }
-        }
-        // Lead a climb by one cell where there is clear overhead. Recheck
-        // both sides of the shifted waypoint so a roof cannot be cut.
-        if (path_.size() >= 2) {
-          auto &first = path_.back();
-          const Position second = path_[path_.size()-2];
-          if (second.z > first.z + 3.f) {
-            Position lead{first.x,first.y,second.z};
-            if (clear(player,lead) && clear(lead,second)) first = lead;
           }
         }
         return accept(path_.back());
@@ -181,16 +172,23 @@ public:
         float floorZ = surface(q);
         if (q.z + .01f < floorZ) return;
         float risk = .18f * std::max(0.f, 3.f - (q.z-floorZ));
-        float g = e.cost + dist(p,q) + .18f * std::abs(q.z-p.z) + risk;
+        const float climb = std::max(0.f, q.z - p.z);
+        float g = e.cost + dist(p,q) + 1.15f * climb +
+                  .25f * std::max(0.f, p.z - q.z) + risk;
         open.push({g + dist(q,end), g, col,lane,layer,k});
       };
+      // Offer lateral steps before climbs so a blocked cruise lane detours
+      // around a trunk instead of popping over the crown first.
+      for (int sign : {-1,1})
+        offer(e.col,e.lane+sign,e.layer);
+      for (int side = -1; side <= 1; ++side)
+        offer(e.col+1,e.lane+side,e.layer);
       for (int side = -1; side <= 1; ++side)
         for (int dz = -1; dz <= 1; ++dz)
-          offer(e.col+1,e.lane+side,e.layer+dz);
-      for (int sign : {-1,1}) {
-        offer(e.col,e.lane+sign,e.layer);
+          if (dz)
+            offer(e.col+1,e.lane+side,e.layer+dz);
+      for (int sign : {-1,1})
         offer(e.col,e.lane,e.layer+sign);
-      }
     }
     return out;
   }

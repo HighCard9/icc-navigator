@@ -491,8 +491,11 @@ class GatherController {
       enter(GatherPhase::Rejoin, now, status);
   }
   void arriveAtNode(uint64_t now, const GatherObservation &obs) {
-    if (flyingRoute_ && (obs.flying || obs.player.flying ||
-                         (obs.player.gatherValid && obs.player.mounted)))
+    const bool airborne =
+        (obs.flying || obs.player.flying) &&
+        gatherDistance3d(obs.player.position, target_.position) >
+            kGatherArriveYards + 2.f;
+    if (flyingRoute_ && airborne)
       enter(GatherPhase::Descend, now, "Descending to harvest the node.");
     else if (mountEnabled_ && obs.player.gatherValid && obs.player.mounted)
       enter(GatherPhase::Dismount, now, "Mounted at the node; dismounting.");
@@ -1020,8 +1023,7 @@ public:
         enter(GatherPhase::Takeoff, now, "Node lost; taking off to rejoin.");
         applyTakeoff();
       } else if (gatherAtNodeArrival(obs.player.position, target_.position,
-                                     approach_) &&
-                 !obs.flying && !obs.player.flying) {
+                                     approach_)) {
         arriveAtNode(now, obs);
       } else {
         updateProgress(obs.player.position);

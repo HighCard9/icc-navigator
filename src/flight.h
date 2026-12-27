@@ -134,7 +134,7 @@ inline bool flightArrived3d(Position player, Position goal,
 }
 
 inline bool flightCanCommitLand(float horiz, float dz) {
-  return horiz <= 3.25f && dz <= 8.f && dz >= -1.f;
+  return horiz <= 4.0f && dz <= 10.f && dz >= -1.5f;
 }
 
 inline bool flightPassedWaypoint(Position player, Position waypoint,
@@ -438,8 +438,7 @@ public:
       return cmd;
     }
     if (horiz > kFlightApproachHorizYards) {
-      const float safeZ =
-          std::max(obs.position.z, node.z + kFlightCruiseClearYards);
+      const float safeZ = node.z + kFlightCruiseClearYards;
       Position over{node.x, node.y, safeZ};
       state_ = FlightSubState::Descend;
       auto cmd = steerToward(obs, over, now, true);
@@ -455,7 +454,7 @@ public:
     const float hoverClear =
         horiz < 12.f ? 2.4f : (horiz < 18.f ? 4.0f : 7.5f);
     Position hover{node.x, node.y, node.z + hoverClear};
-    if (horiz <= 3.25f && dz <= 8.f && dz >= -1.f) {
+    if (flightCanCommitLand(horiz, dz)) {
       state_ = FlightSubState::Land;
       FlightCommand cmd;
       cmd.state = state_;
