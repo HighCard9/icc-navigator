@@ -40,6 +40,7 @@
 #include "corridor.h"
 #include "mob_avoid.h"
 #include "stop_hotkey.h"
+#include "ui_layout.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -67,7 +68,10 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
               TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
               MOUNT_KEY = 157, SHOLAZAR = 158, LEVEL_FLIGHT_Z = 159,
-              SAVE_LEVELED = 160;
+              SAVE_LEVELED = 160, DLL_HARVEST = 161;
+constexpr int SEC_CLIENT = 210, SEC_ROUTE = 211, SEC_GATHER = 212,
+              SEC_OVERLAY = 213, SEC_DIAG = 214, SEC_ADVANCED = 215;
+constexpr int LABEL_INTERACT = 216, LABEL_MOUNT = 217;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -107,6 +111,7 @@ bool fillingCoordinates = false, hotkeyReady = false, hotkeyRegistered = false,
 bool backgroundInputReady = false, backgroundMouse = false;
 bool wasdInputReady = false, backgroundWasd = true;
 bool advancedOpen = false;
+int sidebarScroll = 0;
 bool armed = false, moving = false;
 bool followerStarted = false, dpsMode = false, dpsSawCombat = false;
 bool gatherMode = false, drawingLoop = false;
@@ -263,8 +268,20 @@ void pulseMount() {
     keyboard.pulseMount();
 }
 void noteHarvestWindow(uint64_t now) { moveDiag.beginHarvestWindow(now); }
+bool dllHarvestChecked() {
+  if (!mainWindow)
+    return harvestViaDll;
+  HWND box = GetDlgItem(mainWindow, DLL_HARVEST);
+  if (!box)
+    return harvestViaDll;
+  return SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
 bool ensureHarvestBridge(WowClient &client, uint64_t now) {
-  harvestViaDll = true;
+  harvestViaDll = dllHarvestChecked();
+  if (!harvestViaDll) {
+    harvestAttachDiag = L"dll harvest off";
+    return false;
+  }
   if (backgroundInput.attachedTo(client.pid)) {
     harvestBridgeStarted = true;
     backgroundInput.heartbeat();
@@ -313,7 +330,21 @@ void harvestInteract(WowClient &client, const GatherCommand &cmd, uint64_t now) 
     clearDllHarvestState();
     return;
   }
-  harvestViaDll = true;
+  harvestViaDll = dllHarvestChecked();
+  if (!harvestViaDll) {
+    static uint64_t lastKeyHarvestAt = 0;
+    if (!lastKeyHarvestAt || now - lastKeyHarvestAt >= 450) {
+      pulseInteract();
+      lastKeyHarvestAt = now;
+      noteHarvestWindow(now);
+      gatherClickDiag = L"interact key harvest";
+      navigatorLog().write("harvest", "method interact-key");
+      moveDiag.event(now, "harvest",
+                     std::string("method interact-key guid ") +
+                         std::to_string(guid) + harvestPoseDiag(client.state));
+    }
+    return;
+  }
   ensureHarvestBridge(client, now);
   const bool bridgeReady = backgroundInput.attached();
   if (bridgeReady)
@@ -1025,7 +1056,7 @@ void movementControls() {
         LEVEL_FLIGHT_Z, SAVE_LEVELED,
         PROFESSION,
         INTERACT_KEY, MOUNT_KEY, SMOOTH_FLIGHT, TOGGLE_HERBS, TOGGLE_MINING,
-        TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS})
+        TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS, DLL_HARVEST})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
   EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
@@ -1440,10 +1471,10 @@ void startGather() {
     dpsMode = false;
     movementPid = client.pid;
     movementGuid = client.state.guid;
-    harvestViaDll = true;
+    harvestViaDll = dllHarvestChecked();
     harvestAttachAt = 0;
     harvestAttachFails = 0;
-    if (!backgroundMouse)
+    if (!backgroundMouse && harvestViaDll)
       ensureHarvestBridge(client, GetTickCount64());
     countdownUntil = GetTickCount64() + 5000;
     armed = true;
@@ -1455,6 +1486,8 @@ void startGather() {
           L"or leave it in the background for DLL control. F8 stops."
         : L"Flying gather starts in 5 seconds. Bind a flying mount to the mount "
         L"key, keep X as Sit/Descend, and Space as Jump/Ascend. F8 stops.";
+    if (!harvestViaDll)
+      movementStatus += L" DLL harvesting is off; interact key will be used.";
     SetWindowTextW(movementLabel, movementStatus.c_str());
     log(movementStatus);
     moveDiag.reset(movementModeName());
@@ -1518,22 +1551,27 @@ void startGather() {
   dpsMode = false;
   movementPid = client.pid;
   movementGuid = client.state.guid;
-  harvestViaDll = true;
+  harvestViaDll = dllHarvestChecked();
   harvestAttachAt = 0;
   harvestAttachFails = 0;
-  ensureHarvestBridge(client, GetTickCount64());
+  if (harvestViaDll)
+    ensureHarvestBridge(client, GetTickCount64());
   countdownUntil = GetTickCount64() + 5000;
   armed = true;
   gatherHasGoal = false;
   movementControls();
-  movementStatus = L"Gathering starts in 5 seconds. Harvest uses the DLL only. "
-                   L"Combat at a node dismounts, startattacks the attacker, "
-                   L"then harvests again. F8 stops.";
+  movementStatus = harvestViaDll
+      ? L"Gathering starts in 5 seconds. Harvest uses the DLL only. "
+        L"Combat at a node dismounts, startattacks the attacker, "
+        L"then harvests again. F8 stops."
+      : L"Gathering starts in 5 seconds. DLL harvesting is off; the interact "
+        L"key will be used. F8 stops.";
   SetWindowTextW(movementLabel, movementStatus.c_str());
   log(movementStatus);
 }
 void gatherTick(WowClient &client, uint64_t now) {
-  ensureHarvestBridge(client, now);
+  if (harvestViaDll)
+    ensureHarvestBridge(client, now);
   nearbyTick();
   auto scan = nearbyHistory.live(now, client.state);
   GatherObservation obs;
@@ -2490,8 +2528,10 @@ void movementTick() {
   }
   if (armed && now < countdownUntil) {
     if (gatherMode) {
-      if (auto *client = movementClient())
-        ensureHarvestBridge(*client, now);
+      if (auto *client = movementClient()) {
+        if (harvestViaDll)
+          ensureHarvestBridge(*client, now);
+      }
       refreshHarvestHeartbeat();
     }
     return;
@@ -2553,8 +2593,9 @@ void movementTick() {
       // while this WoW client is focused. The DLL owns harvest only.
       backgroundMouse = false;
       foregroundFlight = true;
-      if (!ensureHarvestBridge(*client, GetTickCount64()) ||
-          !backgroundInput.harvestOnly()) {
+      if (harvestViaDll &&
+          (!ensureHarvestBridge(*client, GetTickCount64()) ||
+           !backgroundInput.harvestOnly())) {
         stopMovement(L"Cannot start the harvest bridge. " + harvestAttachDiag);
         return;
       }
@@ -2577,8 +2618,8 @@ void movementTick() {
     clearDllHarvestState();
     harvestStop.reset();
     harvestStopSampleAt = 0;
-    harvestViaDll = gatherMode;
-    if (gatherMode) {
+    harvestViaDll = gatherMode && dllHarvestChecked();
+    if (gatherMode && harvestViaDll) {
       ensureHarvestBridge(*client, GetTickCount64());
       SetWindowTextW(movementLabel, harvestAttachDiag.c_str());
     } else {
@@ -3576,80 +3617,27 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   EndPaint(h, &ps);
   return 0;
 }
-void showAdvanced(bool show) {
-  const int ids[] = {DETACH,     INTERACT_KEY, MOUNT_KEY,  OVERLAY,
-                     OVERLAY_RANGE,
-                     INGAME_PATH,
-                     SHOW_NPCS, SHOW_NAVMESH, WORLDMAP_MODE, TRAIL_HISTORY,
-                     CENTER_LIVE, ZOOM_IN,    ZOOM_OUT,     DPS,
-                     LIVE_START, LIVE_END,    PLAN,         SAMPLE,
-                     MOVE,      300,          301,          302,
-                     303,       304,          305,          ROSTER};
-  for (int id : ids)
-    if (HWND item = GetDlgItem(mainWindow, id))
-      ShowWindow(item, show ? SW_SHOW : SW_HIDE);
-}
 void layout() {
   RECT r;
   GetClientRect(mainWindow, &r);
   int w = static_cast<int>(r.right / scale),
       h = static_cast<int>(r.bottom / scale);
-  const int side = 292;
-  place(PROCESSES, 16, 52, side - 32, 220);
-  place(REFRESH, 16, 84, 84, 28);
-  place(ATTACH, 108, 84, side - 124, 28);
-  place(MAP_SELECT, 16, 124, side - 32, 180);
-  place(TOGGLE_HERBS, 16, 158, 126, 20);
-  place(TOGGLE_MINING, 150, 158, 126, 20);
-  place(TOGGLE_CHESTS, 16, 178, 126, 20);
-  place(TOGGLE_SKIN, 150, 178, 126, 20);
-  place(LOOP_DRAW, 16, 200, 126, 28);
-  place(LOOP_LOAD, 150, 200, 126, 28);
-  place(LOOP_SAVE, 16, 236, 126, 28);
-  place(LOOP_CLEAR, 150, 236, 126, 28);
-  place(HILLSBRAD, 16, 272, 126, 28);
-  place(SHOLAZAR, 150, 272, 126, 28);
-  place(LEVEL_FLIGHT_Z, 16, 304, 126, 20);
-  place(SAVE_LEVELED, 150, 300, 126, 28);
-  place(SMOOTH_FLIGHT, 16, 332, side - 32, 22);
-  place(AVOID_MOBS, 16, 354, side - 32, 20);
-  place(GATHER, 16, 376, 126, 32);
-  place(STOP, 150, 376, 126, 32);
-  place(EXPORT, 16, 412, side - 32, 30);
-  place(200, 16, 446, side - 32, 36);
-  place(204, 16, 484, side - 32, 56);
-  place(201, 16, 542, side - 32, 48);
-  place(ADVANCED, 16, 640, side - 32, 28);
-  place(DETACH, 16, 676, side - 32, 26);
-  place(INTERACT_KEY, 16, 708, 80, 24);
-  place(MOUNT_KEY, 104, 708, 80, 24);
-  place(OVERLAY, 16, 736, side - 32, 24);
-  place(INGAME_PATH, 16, 668, side - 32, 22);
-  place(OVERLAY_RANGE, 16, 764, side - 32, 120);
-  place(SHOW_NPCS, 16, 796, side - 32, 22);
-  place(SHOW_NAVMESH, 16, 822, side - 32, 22);
-  place(WORLDMAP_MODE, 16, 850, side - 32, 120);
-  place(TRAIL_HISTORY, 16, 882, side - 32, 120);
-  place(CENTER_LIVE, 16, 914, 126, 26);
-  place(ZOOM_IN, 150, 914, 60, 26);
-  place(ZOOM_OUT, 216, 914, 60, 26);
-  place(DPS, 16, 948, side - 32, 26);
-  place(ROSTER, 16, 980, side - 32, 70);
-  for (int i = 0; i < 6; ++i)
-    place(300 + i, 16 + (i % 3) * 88, 1058 + (i / 3) * 30, 82, 24);
-  place(LIVE_START, 16, 1122, side - 32, 24);
-  place(LIVE_END, 16, 1150, side - 32, 24);
-  place(PLAN, 16, 1178, 126, 24);
-  place(SAMPLE, 150, 1178, 126, 24);
-  place(MOVE, 16, 1206, side - 32, 24);
-  place(202, 16, 608, side - 32, 28);
-  MoveWindow(canvas, D(side + 12), D(16), D(std::max(120, w - side - 28)),
-             D(std::max(160, h - 52)), TRUE);
-  showAdvanced(advancedOpen);
-  if (statusLabel)
-    ShowWindow(statusLabel, SW_SHOW);
-  if (HWND overlayStatus = GetDlgItem(mainWindow, 205))
-    ShowWindow(overlayStatus, SW_HIDE);
+  const ui::Layout uiLayout =
+      ui::computeLayout(std::max(w, 1), std::max(h, 1), advancedOpen,
+                        sidebarScroll);
+  sidebarScroll = uiLayout.scrollY;
+  for (const auto &item : uiLayout.items) {
+    HWND control = item.id == 203 ? canvas : GetDlgItem(mainWindow, item.id);
+    if (!control)
+      continue;
+    if (item.visible) {
+      MoveWindow(control, D(item.rect.x), D(item.rect.y), D(item.rect.w),
+                 D(item.rect.h + item.dropH), TRUE);
+      ShowWindow(control, SW_SHOW);
+    } else {
+      ShowWindow(control, SW_HIDE);
+    }
+  }
   InvalidateRect(mainWindow, nullptr, TRUE);
 }
 LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -3664,6 +3652,14 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
     processCombo = child(L"COMBOBOX", L"", PROCESSES,
                          CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP);
+    child(L"STATIC", L"Client / Attach", SEC_CLIENT);
+    child(L"STATIC", L"Route & Flight", SEC_ROUTE);
+    child(L"STATIC", L"Gathering & Profession", SEC_GATHER);
+    child(L"STATIC", L"Overlay & Map", SEC_OVERLAY);
+    child(L"STATIC", L"Diagnostics / Log", SEC_DIAG);
+    child(L"STATIC", L"Advanced", SEC_ADVANCED);
+    child(L"STATIC", L"Interact", LABEL_INTERACT);
+    child(L"STATIC", L"Mount", LABEL_MOUNT);
     child(L"BUTTON", L"Refresh", REFRESH, WS_TABSTOP);
     child(L"BUTTON", L"Attach", ATTACH, WS_TABSTOP);
     child(L"BUTTON", L"Detach selected", DETACH, WS_TABSTOP);
@@ -3707,7 +3703,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Smooth flight (WoW / DLL)", SMOOTH_FLIGHT,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, SMOOTH_FLIGHT), BM_SETCHECK, BST_CHECKED, 0);
-
+    child(L"BUTTON", L"DLL harvesting", DLL_HARVEST,
+          BS_AUTOCHECKBOX | WS_TABSTOP);
+    SendMessageW(GetDlgItem(h, DLL_HARVEST), BM_SETCHECK, BST_CHECKED, 0);
     harvestViaDll = true;
     child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
     child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
@@ -3788,7 +3786,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   case WM_GETMINMAXINFO: {
     auto *m = reinterpret_cast<MINMAXINFO *>(lp);
-    m->ptMinTrackSize = {D(1040), D(1040)};
+    m->ptMinTrackSize = {D(ui::kMinW), D(ui::kMinH)};
     return 0;
   }
   case WM_TIMER:
@@ -3824,7 +3822,15 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       stopMovement(L"Stopped while interacting with the Navigator window.");
     break;
   case WM_MOUSEWHEEL: {
-    POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    POINT screenPt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    POINT pt = screenPt;
+    ScreenToClient(h, &pt);
+    if (pt.x <= D(ui::kSidebarW)) {
+      sidebarScroll -= GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 48;
+      layout();
+      return 0;
+    }
+    pt = screenPt;
     ScreenToClient(canvas, &pt);
     RECT rc;
     GetClientRect(canvas, &rc);
@@ -3902,7 +3908,13 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case ADVANCED:
       advancedOpen = !advancedOpen;
+      sidebarScroll = 0;
       layout();
+      break;
+    case DLL_HARVEST:
+      harvestViaDll = dllHarvestChecked();
+      if (!harvestViaDll)
+        harvestAttachDiag = L"dll harvest off";
       break;
     case GATHER:
       startGather();
@@ -4171,12 +4183,12 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   case WM_CTLCOLORSTATIC:
   case WM_CTLCOLOREDIT:
-  case WM_CTLCOLORLISTBOX: {
+  case WM_CTLCOLORLISTBOX:
+  case WM_CTLCOLORBTN: {
     HDC dc = reinterpret_cast<HDC>(wp);
     SetTextColor(dc, TEXT);
-    SetBkColor(dc, msg == WM_CTLCOLORSTATIC ? BG : PANEL);
-    return reinterpret_cast<LRESULT>(msg == WM_CTLCOLORSTATIC ? bgBrush
-                                                              : panelBrush);
+    SetBkColor(dc, PANEL);
+    return reinterpret_cast<LRESULT>(panelBrush);
   }
   case WM_ERASEBKGND:
     return 1;
@@ -4186,7 +4198,11 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     RECT r;
     GetClientRect(h, &r);
     FillRect(dc, &r, bgBrush);
-    textAt(dc, 16, 14, L"ICC NAVIGATOR", TEXT, titleFont);
+    RECT side{0, 0, D(ui::kSidebarW), r.bottom - D(ui::kStatusBarH)};
+    FillRect(dc, &side, panelBrush);
+    RECT bar{0, r.bottom - D(ui::kStatusBarH), r.right, r.bottom};
+    FillRect(dc, &bar, panelBrush);
+    textAt(dc, 16, 12, L"ICC NAVIGATOR", TEXT, titleFont);
     EndPaint(h, &ps);
     return 0;
   }
@@ -4217,8 +4233,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   RECT workArea{};
   if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
     scale = std::max(
-        0.65, std::min({scale, (workArea.right - workArea.left - 24) / 1140.0,
-                        (workArea.bottom - workArea.top - 24) / 1080.0}));
+        0.65, std::min({scale, (workArea.right - workArea.left - 24) / 1360.0,
+                        (workArea.bottom - workArea.top - 24) / 900.0}));
   }
   wchar_t path[32768];
   DWORD count = GetModuleFileNameW(nullptr, path, 32768);
@@ -4254,7 +4270,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   HWND window = CreateWindowExW(
       0, L"ICCNavigator",       L"ICC Navigator",
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
-      D(1140), D(1080), nullptr, nullptr, instance, nullptr);
+      D(ui::kDefaultW), D(ui::kDefaultH), nullptr, nullptr, instance, nullptr);
   if (!window)
     return 2;
   ShowWindow(window, show);

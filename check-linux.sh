@@ -93,3 +93,5 @@ g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include src/vmap_collision.c
 .checks/world_test
 g++ -std=c++17 -O2 -pthread -I src -I vendor/Detour/Include src/vmap_collision.cpp src/flight_spatial_test.cpp -o .checks/flight_spatial_test
 .checks/flight_spatial_test
+g++ -std=c++17 -O2 -I src src/ui_layout_test.cpp -o .checks/ui_layout_test
+.checks/ui_layout_test
