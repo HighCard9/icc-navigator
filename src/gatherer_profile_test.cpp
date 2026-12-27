@@ -151,6 +151,15 @@ int main() {
   auto land = flight.descendTo(obs, {22, 0, 12}, resumeAt + 200);
   assert(land.state == FlightSubState::Land && land.descend && !land.forward);
 
+  obs.position = {22, 0, 12.4f};
+  auto hoverLand = flight.descendTo(obs, {22, 0, 12}, resumeAt + 280);
+  assert(hoverLand.state == FlightSubState::Land && hoverLand.descend &&
+         !hoverLand.ascend && !hoverLand.forward);
+  auto heldLand =
+      flight.descendTo(obs, {22, 0, 12}, resumeAt + 280 + kFlightStuckMs + 80);
+  assert(heldLand.state == FlightSubState::Land && heldLand.descend &&
+         !heldLand.ascend && !heldLand.back);
+
   FlightController smooth;
   FlightObservation cruiseObs;
   cruiseObs.valid = true;

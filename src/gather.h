@@ -490,20 +490,22 @@ class GatherController {
     else
       enter(GatherPhase::Rejoin, now, status);
   }
+  bool airborne(const GatherObservation &obs) const {
+    return obs.flying || obs.player.flying;
+  }
   void arriveAtNode(uint64_t now, const GatherObservation &obs) {
-    const bool airborne =
-        (obs.flying || obs.player.flying) &&
-        gatherDistance3d(obs.player.position, target_.position) >
-            kGatherArriveYards + 2.f;
-    if (flyingRoute_ && airborne)
-      enter(GatherPhase::Descend, now, "Descending to harvest the node.");
+    // Interact needs the character on the ground. Flight Form may stay up for
+    // herbs, but hovering 2–3 yd above the node still counts as flying and
+    // WoW will not harvest until touchdown.
+    if (flyingRoute_ && airborne(obs))
+      enter(GatherPhase::Descend, now, "Descending to land at the node.");
     else if (mountEnabled_ && obs.player.gatherValid && obs.player.mounted)
       enter(GatherPhase::Dismount, now, "Mounted at the node; dismounting.");
     else if (mountEnabled_ && miningNeedsFormExit(obs))
       enter(GatherPhase::Dismount, now,
             "Exiting Flight Form before mining the vein.");
     else
-      enter(GatherPhase::Harvest, now, "In interact range; harvesting.");
+      enter(GatherPhase::Harvest, now, "Landed at the node; harvesting.");
   }
   float scoreNode(const GatherNode &node, Position player,
                   const GatherRouteFn &route) const {
@@ -806,6 +808,12 @@ public:
       }
     }
 
+    if (flyingRoute_ && targetGuid_ && airborne(obs) &&
+        (phase_ == GatherPhase::Harvest || phase_ == GatherPhase::Dismount)) {
+      enter(GatherPhase::Descend, now,
+            "Still airborne at the node; landing before harvest.");
+    }
+
     const bool scanningNow = phase_ == GatherPhase::Patrol ||
                              phase_ == GatherPhase::GoToNode ||
                              phase_ == GatherPhase::Rejoin ||
@@ -1022,16 +1030,17 @@ public:
         targetGuid_ = 0;
         enter(GatherPhase::Takeoff, now, "Node lost; taking off to rejoin.");
         applyTakeoff();
-      } else if (gatherAtNodeArrival(obs.player.position, target_.position,
+      } else if (!airborne(obs) &&
+                 gatherAtNodeArrival(obs.player.position, target_.position,
                                      approach_)) {
         arriveAtNode(now, obs);
       } else {
         updateProgress(obs.player.position);
         auto flightObs = flightObservationFrom(obs.player);
-        flightObs.flying = obs.flying || obs.player.flying;
+        flightObs.flying = airborne(obs);
         auto fly = flight_.descendTo(flightObs, target_.position, now);
         flightState_ = fly.state;
-        cmd.flying = obs.flying || obs.player.flying;
+        cmd.flying = airborne(obs);
         cmd.mount = fly.mount;
         cmd.ascend = fly.ascend;
         cmd.descend = fly.descend;
@@ -1039,11 +1048,15 @@ public:
         cmd.moving = true;
         cmd.goal = fly.aim;
         cmd.status = fly.status;
-        if (!obs.flying && !obs.player.flying && obs.player.gatherValid &&
+        if (airborne(obs) && fly.state == FlightSubState::Land) {
+          cmd.descend = true;
+          cmd.ascend = false;
+          cmd.status = "Landing to harvest.";
+        } else if (!airborne(obs) && obs.player.gatherValid &&
             gatherDistance3d(obs.player.position, target_.position) <=
                 kGatherArriveYards)
           arriveAtNode(now, obs);
-        else if (!obs.flying && !obs.player.flying) {
+        else if (!airborne(obs)) {
           const float landFar =
               gatherHorizontal(obs.player.position, target_.position);
           if (landFar > kFlightLandFarYards) {
@@ -1121,7 +1134,8 @@ public:
       cmd.interact = false;
       if (targetGuid_ && !findNode(nodes, targetGuid_)) {
         leaveNodeForTravel(now, obs, "Node lost; rejoining the loop.");
-      } else if (obs.player.gatherValid && !stillMountedOrMiningForm(obs)) {
+      } else if (obs.player.gatherValid && !stillMountedOrMiningForm(obs) &&
+                 !airborne(obs)) {
         enter(GatherPhase::Harvest, now, "Dismounted; harvesting.");
       } else if (now - phaseAt_ > kDismountTimeoutMs) {
         leaveNodeForTravel(now, obs, "Dismount timed out; rejoining the loop.");

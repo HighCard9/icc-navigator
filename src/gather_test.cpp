@@ -1923,9 +1923,15 @@ int main() {
   obs.harvestStopped = true;
   flyMine.start(0, player.position);
   auto flyMineTick = flyMine.step(obs, 10, route, pick);
-  if (flyMine.phase() == GatherPhase::Takeoff ||
-      flyMine.phase() == GatherPhase::Descend)
+  if (flyMine.phase() == GatherPhase::Takeoff)
     flyMineTick = flyMine.step(obs, 40, route, pick);
+  assert(flyMine.phase() == GatherPhase::Descend);
+  assert(!flyMineTick.mount);
+  assert(!flyMineTick.interact);
+  player.flying = false;
+  obs.player = player;
+  obs.flying = false;
+  flyMineTick = flyMine.step(obs, 80, route, pick);
   assert(flyMine.phase() == GatherPhase::Dismount);
   assert(flyMineTick.mount);
 
@@ -1975,6 +1981,79 @@ int main() {
   assert(!herbTick.mount);
   assert(herbForm.phase() == GatherPhase::Takeoff ||
          herbForm.phase() == GatherPhase::Patrol);
+
+  // Flight Form hovering 2–3 yd above an herb is still flying. Stay in
+  // Descend/Land until touchdown, then harvest without dropping form.
+  GatherController hoverHerb;
+  hoverHerb.setLoop(flyLoop);
+  hoverHerb.setFlyingRoute(true);
+  hoverHerb.setProfession(GatherProfession::Herbalism);
+  hoverHerb.setMountEnabled(true);
+  NearbySnapshot hoverHerbScan;
+  hoverHerbScan.valid = true;
+  hoverHerbScan.objects = {herb(503, 1618, at(20, 0, 4))};
+  player.position = at(20, 0, 6.5f);
+  player.mounted = false;
+  player.canFly = true;
+  player.flying = true;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.inCombat = false;
+  player.gatherValid = true;
+  obs = {player, hoverHerbScan};
+  obs.harvestStopped = true;
+  obs.flying = true;
+  hoverHerb.start(0, player.position);
+  auto hoverTick = hoverHerb.step(obs, 10, route, pick);
+  if (hoverHerb.phase() == GatherPhase::Takeoff)
+    hoverTick = hoverHerb.step(obs, 40, route, pick);
+  hoverTick = hoverHerb.step(obs, 80, route, pick);
+  assert(hoverHerb.phase() == GatherPhase::Descend);
+  assert(hoverTick.descend);
+  assert(!hoverTick.mount);
+  assert(!hoverTick.interact);
+  player.position = at(20, 0, 4);
+  player.flying = false;
+  player.canFly = true;
+  obs.player = player;
+  obs.flying = false;
+  hoverTick = hoverHerb.step(obs, 120, route, pick);
+  assert(hoverHerb.phase() == GatherPhase::Harvest);
+  assert(!hoverTick.mount);
+  assert(player.canFly);
+
+  GatherController hoverMine;
+  hoverMine.setLoop(flyLoop);
+  hoverMine.setFlyingRoute(true);
+  hoverMine.setProfession(GatherProfession::Mining);
+  hoverMine.setMountEnabled(true);
+  NearbySnapshot hoverMineScan;
+  hoverMineScan.valid = true;
+  hoverMineScan.objects = {herb(504, 1731, at(20, 0, 4))};
+  hoverMineScan.objects[0].goType = 3;
+  player.position = at(20, 0, 7);
+  player.mounted = false;
+  player.canFly = true;
+  player.flying = true;
+  obs = {player, hoverMineScan};
+  obs.harvestStopped = true;
+  obs.flying = true;
+  hoverMine.start(0, player.position);
+  auto hoverMineTick = hoverMine.step(obs, 10, route, pick);
+  if (hoverMine.phase() == GatherPhase::Takeoff)
+    hoverMineTick = hoverMine.step(obs, 40, route, pick);
+  hoverMineTick = hoverMine.step(obs, 80, route, pick);
+  assert(hoverMine.phase() == GatherPhase::Descend);
+  assert(hoverMineTick.descend);
+  assert(!hoverMineTick.mount);
+  player.position = at(20, 0, 4);
+  player.flying = false;
+  player.canFly = true;
+  obs.player = player;
+  obs.flying = false;
+  hoverMineTick = hoverMine.step(obs, 120, route, pick);
+  assert(hoverMine.phase() == GatherPhase::Dismount);
+  assert(hoverMineTick.mount);
 
   // Another player near a node, friendly or hostile, means skip that node.
   GatherController contested;
@@ -2130,6 +2209,6 @@ int main() {
                "flying takeoff/descend/remount transitions, and ignoring "
                "distant aggro during node harvest, Sholazar seam wrap, "
                "underground node filtering, Flight Form exit before mining, "
-               "skipping nodes with another player nearby, and exiting Flight "
-               "Form before close node combat\n";
+               "landed Flight Form herb harvest, skipping nodes with another "
+               "player nearby, and exiting Flight Form before close node combat\n";
 }

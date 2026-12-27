@@ -239,6 +239,12 @@ class FlightController {
       recoverUntil_ = 0;
       return false;
     }
+    // A landing drop can hover or sink slowly. Climbing out would stall the
+    // touchdown the harvest needs.
+    if (state_ == FlightSubState::Land) {
+      recoverUntil_ = 0;
+      return false;
+    }
     // Yaw-in-place does not move the character. That is not a stall.
     // Keep an active escape running even if the heading is still off.
     if (!recoverUntil_ && std::abs(cmd.headingError) > 0.45f) {
@@ -462,12 +468,13 @@ public:
       cmd.headingError = 0;
       cmd.dist3d = gatherDistance3d(obs.position, node);
       cmd.forward = false;
-      cmd.descend = dz > 0.9f;
+      cmd.ascend = false;
+      // Hold descend until MOVEMENTFLAG_FLYING clears. Stopping at a 1 yd
+      // hover leaves the character airborne and unable to harvest.
+      cmd.descend = true;
       cmd.status = "Landing to harvest.";
       lastEvent_ = "land";
       cmd.event = "land";
-      if (recoverIfStalled(obs, cmd, now))
-        return cmd;
       return cmd;
     }
     state_ = FlightSubState::Descend;
