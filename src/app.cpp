@@ -181,8 +181,12 @@ bool outdoorLiveReroute() {
   return outdoorMapId(mapProfiles[selectedMap].id);
 }
 SmoothFlight smoothFlight;
-bool lastSmooth = false;
+bool lastSmooth = false, lastForeground = false;
+bool foregroundFlight = false;
+bool smoothMode() { return foregroundFlight || backgroundMouse; }
 const char *movementModeName() {
+  if (armed || moving ? foregroundFlight : lastForeground)
+    return "WoW foreground smooth steering";
   return (armed || moving ? backgroundMouse : lastSmooth)
              ? "DLL smooth steering" : "Background WASD (PostMessage)";
 }
@@ -216,9 +220,13 @@ void commandFlightSteer(const FlightCommand &fly, const ClientState &state,
         wasdSteering.step(facing, fly.headingError, fly.forward, false, now);
     wasdInput.commandFlight(keys.w, keys.a, keys.d, fly.ascend, fly.descend,
                             fly.back);
-  } else if (backgroundMouse) {
-    auto out = smoothFlight.step(state, fly, now, backgroundInput.mouseReady());
-    backgroundInput.command(out.forward, out.dx, out.dy, out.up, out.down, out.back);
+  } else if (smoothMode()) {
+    auto out = smoothFlight.step(state, fly, now, foregroundFlight
+        ? keyboard.mouseReady() : backgroundInput.mouseReady());
+    if (foregroundFlight)
+      keyboard.command(out.forward, out.dx, out.dy, out.up, out.down, out.back);
+    else
+      backgroundInput.command(out.forward, out.dx, out.dy, out.up, out.down, out.back);
     lastFlightCmd.forward = out.forward;
     lastFlightCmd.ascend = out.up;
     lastFlightCmd.descend = out.down;
@@ -441,6 +449,8 @@ std::string harvestPoseDiag(const ClientState &state) {
   return out.str();
 }
 int currentFault() {
+  if (foregroundFlight)
+    return keyboard.fault();
   return backgroundMouse ? backgroundInput.fault() : wasdInput.fault();
 }
 void refreshHarvestHeartbeat() {
@@ -564,7 +574,7 @@ void recordMovementTick(uint64_t now, const ClientState &state,
     sample.a = wasdInput.aHeld();
     sample.d = wasdInput.dHeld();
   } else {
-    sample.w = backgroundMouse ? backgroundInput.forwardRequested() : lastMotionCmd.forward;
+    sample.w = foregroundFlight ? keyboard.forwardRequested() : backgroundMouse ? backgroundInput.forwardRequested() : lastMotionCmd.forward;
   }
   sample = moveDiag.tick(sample);
   std::ostringstream line;
@@ -772,8 +782,11 @@ void stopMovement(const std::wstring &reason) {
   lastCompletedHarvests = 0;
   if (backgroundWasd)
     log(wasdInput.diagnostics());
-  if (armed || moving)
-    lastSmooth = backgroundMouse;
+  if (armed || moving) {
+    lastSmooth = smoothMode();
+    lastForeground = foregroundFlight;
+  }
+  foregroundFlight = false;
   backgroundMouse = false;
   backgroundWasd = true;
   follower.stop();
@@ -1394,8 +1407,8 @@ void startGather() {
     lastFlightCmd = {};
     movementControls();
     movementStatus = backgroundMouse
-        ? L"DLL smooth steering in 5 seconds. Keep Navigator in front and WoW "
-          L"visible. Stand still for calibration. F8 stops."
+        ? L"Smooth steering in 5 seconds. Focus WoW now for foreground play "
+          L"or leave it in the background for DLL control. F8 stops."
         : L"Flying gather starts in 5 seconds. Bind a flying mount to the mount "
         L"key, keep X as Sit/Descend, and Space as Jump/Ascend. F8 stops.";
     SetWindowTextW(movementLabel, movementStatus.c_str());
@@ -1410,7 +1423,7 @@ void startGather() {
                        "; nav tiles " + std::to_string(nav.tileCount()));
     return;
   }
-  lastSmooth = false;
+  lastSmooth = lastForeground = false;
   snapPatrolToMesh();
   routedPatrol = planRoutedPatrol(nav, patrol);
   if (!routedPatrol.drawn.points().empty())
@@ -1822,8 +1835,8 @@ void gatherTick(WowClient &client, uint64_t now) {
     lastMotionCmd.aim = fly.aim;
     lastMotionCmd.headingError = fly.headingError;
     commandFlightSteer(fly, client.state, now);
-    if (backgroundMouse && smoothFlight.failed()) {
-      stopMovement(L"DLL steering stopped. No yaw or pitch response. Check mouse-look.");
+    if (smoothMode() && smoothFlight.failed()) {
+      stopMovement(L"Steering stopped. No yaw or pitch response. Check mouse-look.");
       return;
     }
   } else if (cmd.moving) {
@@ -1960,7 +1973,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   const float facingDelta = RouteFollower::angle(client.state.facing - lastFacing);
   lastFacing = client.state.facing;
   const bool turningInPlace =
-      !backgroundMouse && !forward && std::abs(headingError) > 0.18f && !postSteer();
+      !smoothMode() && !forward && std::abs(headingError) > 0.18f && !postSteer();
   if (!turningInPlace) {
     turnWatchAt = 0;
     turnFallback = 0;
@@ -2050,6 +2063,10 @@ void gatherTick(WowClient &client, uint64_t now) {
   else
     commandSteer(forward, dx, client.state.facing, headingError, now,
                  cmd.faceNode);
+  if (harvestHold) {
+    lastFlightCmd.forward = lastFlightCmd.ascend = lastFlightCmd.descend = false;
+    lastFlightCmd.back = false;
+  }
   static uint64_t lastKeyRepeatAt = 0;
   static Position lastSpeedPos{};
   static uint64_t lastSpeedAt = 0;
@@ -2065,7 +2082,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     wasdInput.repeatHeld();
     lastKeyRepeatAt = now;
   }
-  lastTurnMethod = backgroundMouse ? "dll-smooth" : turnFallback == 0 ? "mouse" : turnFallback == 1 ? "keys" : "arc";
+  lastTurnMethod = foregroundFlight ? "foreground-smooth" : backgroundMouse ? "dll-smooth" : turnFallback == 0 ? "mouse" : turnFallback == 1 ? "keys" : "arc";
   lastFacingDelta = facingDelta;
   const bool harvestWatch =
       cmd.phase == GatherPhase::Harvest && dllHarvestAt &&
@@ -2333,7 +2350,7 @@ void movementTick() {
       stopMovement(L"Stopped: character health is zero.");
       return;
     }
-    if (backgroundMouse && (!client->state.valid || !client->state.movementValid)) {
+    if (smoothMode() && (!client->state.valid || !client->state.movementValid)) {
       stopMovement(L"DLL steering stopped. Position or pitch unavailable.");
       return;
     }
@@ -2366,7 +2383,22 @@ void movementTick() {
       return;
     }
     std::wstring inputError;
-    if (backgroundMouse) {
+    if (backgroundMouse && ForegroundInput::foregroundIs(movementPid)) {
+      // Pick one owner per session. Foreground mouse input is sent only
+      // while this WoW client is focused. The DLL owns harvest only.
+      backgroundMouse = false;
+      foregroundFlight = true;
+      if (!ensureHarvestBridge(*client, GetTickCount64()) ||
+          !backgroundInput.harvestOnly()) {
+        stopMovement(L"Cannot start the harvest bridge. " + harvestAttachDiag);
+        return;
+      }
+      if (!inputReady || !keyboard.begin(movementPid)) {
+        stopMovement(L"Focus WoW and release mouse and movement keys before start.");
+        return;
+      }
+      backgroundProbe.begin(client->state, GetTickCount64());
+    } else if (backgroundMouse) {
       if (!backgroundInputReady || !backgroundInput.begin(*client, inputError)) {
         stopMovement(L"DLL smooth steering could not start. " + inputError);
         return;
@@ -2398,12 +2430,23 @@ void movementTick() {
     log(widen(movementModeName()) + L" started for PID " + std::to_wstring(movementPid));
   }
   int fault = currentFault();
-  if (backgroundMouse && (fault || !backgroundInput.attachedTo(movementPid) ||
-                          ForegroundInput::foregroundIs(movementPid))) {
-    stopMovement(fault == 3 ? L"Stopped with F8." :
-                 L"DLL steering stopped. Keep Navigator in front. Bridge fault " +
-                 std::to_wstring(fault));
-    return;
+  if (smoothMode()) {
+    const bool focusChanged = ForegroundInput::foregroundIs(movementPid) != foregroundFlight;
+    if (fault || focusChanged || !backgroundInput.attachedTo(movementPid)) {
+      if (fault == 3)
+        stopMovement(L"Stopped with F8.");
+      else if (fault == 2)
+        stopMovement(L"Steering watchdog timed out. Movement inputs released.");
+      else if (focusChanged || (foregroundFlight && fault == 1) ||
+               (backgroundMouse && fault == 5))
+        stopMovement(L"Stopped on focus change. Restart with WoW in either mode.");
+      else if (foregroundFlight && fault == 5)
+        stopMovement(L"Stopped for manual keyboard or mouse input.");
+      else
+        stopMovement(L"Steering or harvest bridge unavailable. Fault " +
+                     std::to_wstring(fault));
+      return;
+    }
   }
   if (fault) {
     const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
@@ -2460,9 +2503,12 @@ void movementTick() {
     commandIdle();
     return;
   }
-  if (backgroundMouse && !followerStarted) {
+  if (smoothMode() && !followerStarted) {
     auto probe = backgroundProbe.step(client->state, now);
-    backgroundInput.command(false, probe.dx);
+    if (foregroundFlight)
+      keyboard.command(false, probe.dx);
+    else
+      backgroundInput.command(false, probe.dx);
     if (probe.dx || !probe.error.empty() || probe.passed) {
       log(L"Mouse probe dx=" + std::to_wstring(probe.dx) + L" facing=" +
           std::to_wstring(client->state.facing) + L" passed=" +
@@ -2474,12 +2520,12 @@ void movementTick() {
       return;
     }
     if (!probe.passed) {
-      movementStatus = L"Testing background mouse-look in both directions. W "
+      movementStatus = L"Calibrating mouse-look in both directions. W "
                        L"is held off. Leave your mouse still; F8 stops.";
       SetWindowTextW(movementLabel, movementStatus.c_str());
       return;
     }
-    log(L"Background turn response observed. Starting route and checking "
+    log(L"Turn response observed. Starting route and checking "
         L"forward progress.");
   }
   if (!followerStarted) {
@@ -2521,9 +2567,9 @@ void movementTick() {
       liveReroute.reset(now, client->state.position);
     }
     mouseSteering.reset(client->state.facing,
-                        backgroundMouse ? backgroundProbe.gain() : 0.006f,
-                        backgroundMouse);
-    if (backgroundMouse)
+                        smoothMode() ? backgroundProbe.gain() : 0.006f,
+                        smoothMode());
+    if (smoothMode())
       smoothFlight.reset(backgroundProbe.gain());
     wasdSteering.reset(client->state.facing, now);
     outdoorGround.reset();
@@ -2803,7 +2849,7 @@ void exportReport() {
   f << ",\n  \"build\": \"ICC Navigator " << kNavigatorVersion
     << "\",\n  \"git_sha\": \"" << ICC_NAVIGATOR_GIT_SHA << "\",\n  \"mode\": \""
     << movementModeName() << "\",\n  \"background_input\": \""
-    << escape(narrow(!(armed || moving ? backgroundMouse : lastSmooth) ? wasdInput.diagnostics()
+    << escape(narrow(!(armed || moving ? smoothMode() : lastSmooth) ? wasdInput.diagnostics()
                                     : backgroundInput.diagnostics()))
     << "\",\n  \"movement_status\": \"" << escape(narrow(movementStatus))
     << "\",\n  \"ingame_path\": " << (ingamePathEnabled ? "true" : "false")
@@ -3493,7 +3539,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(GetDlgItem(h, LEVEL_FLIGHT_Z), BM_SETCHECK, BST_CHECKED, 0);
     child(L"BUTTON", L"Save leveled XML", SAVE_LEVELED, WS_TABSTOP);
     child(L"BUTTON", L"Start gathering", GATHER, WS_TABSTOP);
-    child(L"BUTTON", L"DLL smooth steering (flight)", SMOOTH_FLIGHT,
+    child(L"BUTTON", L"Smooth flight (WoW / DLL)", SMOOTH_FLIGHT,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, SMOOTH_FLIGHT), BM_SETCHECK, BST_CHECKED, 0);
 
