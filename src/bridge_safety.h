@@ -33,3 +33,11 @@ inline bool harvestBridgeExpired(uint32_t now, uint32_t heartbeat) {
   // slightly longer watchdog avoids a false detach during a slow gather tick.
   return uint32_t(now - heartbeat) > 1200;
 }
+
+inline uint32_t bridgeMousePacket(uint32_t last, int dx, int dy) {
+  return ((last + 0x10000u) & 0xffff0000u) | (uint32_t(dy) & 255u) << 8 |
+         (uint32_t(dx) & 255u);
+}
+inline int bridgeMouseAxis(uint32_t v) {
+  return int((v & 255u) ^ 128u) - 128;
+}
