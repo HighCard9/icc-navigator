@@ -16,6 +16,7 @@ HWND targetWindow;
 UINT_PTR timer;
 DWORD inputThread, stopAt;
 std::atomic<bool> downW, downRight, downInteract;
+std::atomic<bool> downUp, downDescend, downBack;
 int interactVk = 'G';
 LONG lastInteractPulse = 0, lastHarvestSeq = 0, lastAttackSeq = 0;
 bool harvestOnly = false;
@@ -49,7 +50,8 @@ HWND WINAPI virtualCapture(HWND) { return targetWindow; }
 BOOL WINAPI virtualRelease() { return TRUE; }
 HCURSOR WINAPI virtualSetShape(HCURSOR) { return nullptr; }
 SHORT WINAPI virtualKey(int vk) {
-  return (vk == 'W' && downW) || (vk == VK_RBUTTON && downRight) ||
+  return (vk == VK_SPACE && downUp) || (vk == 'X' && downDescend) ||
+                 (vk == 'S' && downBack) || (vk == 'W' && downW) || (vk == VK_RBUTTON && downRight) ||
                  (vk == interactVk && downInteract)
              ? SHORT(0x8000)
              : 0;
@@ -505,13 +507,20 @@ void pulse() {
     }
     if (downW && enqueue(8, 'W', 1, 0))
       downW = false;
+    if (downUp && enqueue(8, VK_SPACE, 1, 0))
+      downUp = false;
+    if (downDescend && enqueue(8, 'X', 1, 0))
+      downDescend = false;
+    if (downBack && enqueue(8, 'S', 1, 0))
+      downBack = false;
     if (downInteract && enqueue(8, interactVk, 1, 0))
       downInteract = false;
     if (downRight && enqueue(13, 4, center.x, center.y))
       downRight = false;
     InterlockedExchange(
         &ipc->releases,
-        !bridgeReleased(downW || downInteract, downRight,
+        !bridgeReleased(downW || downInteract || downUp || downDescend ||
+                            downBack, downRight,
                         bridgeRead(ipc->controlBits),
                         bridgeRead(ipc->mouseMode), value(0xb41834),
                         value(0xd41400), value(0xd41404)));
@@ -537,30 +546,34 @@ void pulse() {
     return; // Let the normal game loop dispatch right-down first.
   }
   const LONG total = bridgeRead(ipc->mouseTotal);
-  int dx = 0;
-  if (!bridgeMouseDelta(total, lastMouse, dx)) {
-    requestStop(4);
-    return;
-  }
-  if (dx) {
-    if (!enqueue(12, 0, dx, 0)) {
+  if (total != lastMouse) {
+    const int dx = bridgeMouseAxis(total);
+    const int dy = bridgeMouseAxis(uint32_t(total) >> 8);
+    if (std::abs(dx) > 120 || std::abs(dy) > 120 || !enqueue(12, 0, dx, dy)) {
       requestStop(4);
       return;
     }
     lastMouse = total;
     InterlockedExchange(&ipc->appliedMouse, total);
   }
-  const bool forward = bridgeRead(ipc->forward) != 0;
-  if (forward != downW) {
-    if (!enqueue(forward ? 7 : 8, 'W', 1, 0)) {
-      requestStop(4);
-      return;
-    }
-    downW = forward;
+  const LONG keys = bridgeRead(ipc->forward);
+  auto syncKey = [&](int vk, LONG bit, std::atomic<bool> &held) {
+    const bool want = (keys & bit) != 0;
+    if (want == held)
+      return true;
+    if (!enqueue(want ? 7 : 8, vk, 1, 0))
+      return false;
+    held = want;
+    return true;
+  };
+  if (!syncKey('W', MoveW, downW) || !syncKey(VK_SPACE, MoveUp, downUp) ||
+      !syncKey('X', MoveDown, downDescend) || !syncKey('S', MoveBack, downBack)) {
+    requestStop(4);
+    return;
   }
   const LONG pulse = bridgeRead(ipc->interactPulse);
   const int vk = int(bridgeRead(ipc->interactVk));
-  if (vk > 0 && vk < 256)
+  if (!downInteract && vk > 0 && vk < 256)
     interactVk = vk;
   if (downInteract) {
     if (!enqueue(8, interactVk, 1, 0)) {
@@ -673,6 +686,7 @@ void initialize(DWORD owner, DWORD nonce, HWND window) {
   center = {rect.right / 2, rect.bottom / 2};
   cursor = center;
   ClientToScreen(window, &cursor);
+  downUp = downDescend = downBack = false;
   downW = downRight = downInteract = releasing = false;
   lastMouse = lastInteractPulse = lastHarvestSeq = lastAttackSeq = 0;
   harvestOnly = bridgeRead(ipc->harvestOnly) != 0;
