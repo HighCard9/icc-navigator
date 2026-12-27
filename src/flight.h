@@ -144,12 +144,30 @@ inline bool flightPassedWaypoint(Position player, Position waypoint,
   return along > 0.15f && gatherDistance3d(player, waypoint) <= arriveYards * 1.8f;
 }
 
+// Shorten pursuit on tight bends. A long chord across a switchback can
+// point behind the player even when the next segment is straight ahead.
+inline Position flightPursuit(const PatrolLoop &loop, float progress) {
+  const Position start = loop.pointAt(progress);
+  Position best = loop.pointAt(progress + 12.f);
+  for (float d = 18.f; d <= kFlightLookaheadYards; d += 6.f) {
+    const Position end = loop.pointAt(progress + d);
+    const Position mid = loop.pointAt(progress + d * .5f);
+    const float deviation = std::hypot(mid.x - .5f * (start.x + end.x),
+                                       mid.y - .5f * (start.y + end.y));
+    if (deviation > 5.f)
+      break;
+    best = end;
+  }
+  return best;
+}
+
 class FlightController {
   FlightSubState state_ = FlightSubState::Idle;
   Position lastPos_{};
   uint64_t lastMoveAt_ = 0;
   uint64_t recoverUntil_ = 0;
-  uint64_t takeoffAt_ = 0;
+  bool haveLaunch_ = false;
+  uint64_t cruiseAt_ = 0;
   float takeoffZ_ = 0;
   bool haveLast_ = false;
   std::string lastEvent_;
@@ -205,14 +223,26 @@ class FlightController {
   bool recoverIfStalled(const FlightObservation &obs, FlightCommand &cmd,
                         uint64_t now) {
     noteMotion(obs.position, now);
-    if (obs.flying && stalled(now) && state_ != FlightSubState::StuckRecover) {
-      state_ = FlightSubState::StuckRecover;
-      recoverUntil_ = now + kFlightRecoverMs;
-      lastEvent_ = "stuck";
-      cmd.event = "stuck";
-    }
-    if (state_ != FlightSubState::StuckRecover)
+    // Phase handlers set their intended state each tick. Keep the escape
+    // deadline independent so the first yard of movement cannot cancel it.
+    if (!obs.flying) {
+      recoverUntil_ = 0;
       return false;
+    }
+    if (recoverUntil_ && now >= recoverUntil_) {
+      recoverUntil_ = 0;
+      lastMoveAt_ = now;
+      lastPos_ = obs.position;
+      lastEvent_ = cmd.event = "recover";
+      return false;
+    }
+    if (!recoverUntil_) {
+      if (!stalled(now))
+        return false;
+      recoverUntil_ = now + kFlightRecoverMs;
+      vertHold_ = 0;
+      lastEvent_ = cmd.event = "stuck";
+    }
     cmd.state = FlightSubState::StuckRecover;
     cmd.forward = false;
     cmd.descend = false;
@@ -220,26 +250,15 @@ class FlightController {
     cmd.back = true;
     cmd.headingError = 0.8f;
     cmd.status = "Flight snag; backing out and climbing to clear sky.";
-    if (now >= recoverUntil_ && !stalled(now)) {
-      state_ = FlightSubState::Ascend;
-      lastEvent_ = "recover";
-      cmd.event = "recover";
-      cmd.status = "Cleared the flight snag; climbing again.";
-      cmd.back = false;
-    } else if (now >= recoverUntil_) {
-      recoverUntil_ = now + kFlightRecoverMs;
-    }
-    cmd.state = state_ == FlightSubState::StuckRecover
-                    ? FlightSubState::StuckRecover
-                    : state_;
-    return state_ == FlightSubState::StuckRecover;
+    return true;
   }
 
 public:
   void reset() {
     state_ = FlightSubState::Idle;
     lastPos_ = {};
-    lastMoveAt_ = recoverUntil_ = takeoffAt_ = 0;
+    lastMoveAt_ = recoverUntil_ = cruiseAt_ = 0;
+    haveLaunch_ = false;
     takeoffZ_ = 0;
     haveLast_ = false;
     lastEvent_.clear();
@@ -289,7 +308,10 @@ public:
     }
     if (!obs.flying) {
       if (state_ != FlightSubState::Takeoff) {
-        takeoffAt_ = now;
+        haveLaunch_ = true;
+        haveCruiseZ_ = haveLast_ = false;
+        recoverUntil_ = 0;
+        vertHold_ = 0;
         takeoffZ_ = obs.position.z;
         lastEvent_ = "takeoff";
         cmd.event = "takeoff";
@@ -300,8 +322,10 @@ public:
       cmd.status = "Taking off; jumping into flight.";
       return cmd;
     }
-    const float clearZ = std::max(takeoffZ_ + kFlightTakeoffClearYards,
-                                  cruiseAim.z - 2.f);
+    // Attaching mid-flight in a basin must not use world Z=0 as ground.
+    const float clearZ = haveLaunch_
+        ? std::max(takeoffZ_ + kFlightTakeoffClearYards, cruiseAim.z - 2.f)
+        : cruiseAim.z - 2.f;
     if (obs.position.z + 0.4f < clearZ) {
       state_ = FlightSubState::Ascend;
       cmd.state = state_;
@@ -315,9 +339,11 @@ public:
         return cmd;
       return cmd;
     }
+    haveLaunch_ = false;
     state_ = FlightSubState::Cruise;
     cmd = steerToward(obs, cruiseAim, now, true);
-    cmd.state = state_;
+    if (cmd.back)
+      return cmd;
     cmd.status = "Cruising the flying route.";
     return cmd;
   }
@@ -327,16 +353,20 @@ public:
     if (!obs.flying || !flightCapable(obs))
       return takeoff(obs, flightLookahead(loop, sProg), now, true);
     state_ = FlightSubState::Cruise;
-    Position aim = flightLookahead(loop, sProg);
-    if (!haveCruiseZ_) {
+    Position aim = flightPursuit(loop, sProg);
+    if (!haveCruiseZ_ || now < cruiseAt_ || now - cruiseAt_ > 1000) {
       cruiseZ_ = aim.z;
       haveCruiseZ_ = true;
     } else {
-      cruiseZ_ = cruiseZ_ * 0.86f + aim.z * 0.14f;
+      // Match the old 62 ms response independently of the tick rate.
+      const float alpha = -std::expm1(-float(now - cruiseAt_) / 411.f);
+      cruiseZ_ += alpha * (aim.z - cruiseZ_);
     }
+    cruiseAt_ = now;
     aim.z = cruiseZ_;
     auto cmd = steerToward(obs, aim, now, true);
-    cmd.state = state_;
+    if (cmd.back)
+      return cmd;
     cmd.arrived = flightArrived3d(obs.position, loop.pointAt(sProg),
                                   kFlightArriveYards);
     cmd.status = "Flying waypoint  dist3d=" + std::to_string(int(cmd.dist3d));
@@ -345,6 +375,7 @@ public:
 
   FlightCommand descendTo(const FlightObservation &obs, Position node,
                           uint64_t now) {
+    haveCruiseZ_ = false;
     const float horiz = gatherHorizontal(obs.position, node);
     const float dz = obs.position.z - node.z;
     if (!obs.flying) {
@@ -380,7 +411,8 @@ public:
       Position over{node.x, node.y, safeZ};
       state_ = FlightSubState::Descend;
       auto cmd = steerToward(obs, over, now, true);
-      cmd.state = state_;
+      if (cmd.back)
+        return cmd;
       cmd.descend = obs.position.z > safeZ + kFlightVerticalEnterYards;
       cmd.ascend = obs.position.z + 1.5f < node.z + kFlightSafeClearYards;
       cmd.status = "Flying over the node at cruise altitude.";
@@ -391,7 +423,7 @@ public:
     const float hoverClear =
         horiz < 12.f ? 2.4f : (horiz < 18.f ? 4.0f : 7.5f);
     Position hover{node.x, node.y, node.z + hoverClear};
-    if (horiz <= 8.f && dz <= 8.f) {
+    if (horiz <= 3.25f && dz <= 8.f && dz >= -1.f) {
       state_ = FlightSubState::Land;
       FlightCommand cmd;
       cmd.state = state_;
@@ -408,9 +440,9 @@ public:
       return cmd;
     }
     state_ = FlightSubState::Descend;
-    auto cmd = steerToward(obs, hover, now, horiz > 3.5f);
-    cmd.state = state_;
-    applyVertical(cmd, hover.z - obs.position.z, now);
+    auto cmd = steerToward(obs, hover, now, horiz > 3.25f);
+    if (cmd.back)
+      return cmd;
     cmd.status = "Descending to the harvest node.";
     lastEvent_ = "descent";
     cmd.event = "descent";
