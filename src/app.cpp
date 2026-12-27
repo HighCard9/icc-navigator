@@ -103,6 +103,8 @@ VmapCollision vmaps;
 spatial::Terrain terrain;
 spatial::World world;
 spatial::Corridor flightCorridor;
+VmapCollision plannerModels;
+spatial::World plannerWorld;
 spatial::FlightPathService flightPlanner;
 spatial::FlightPlan activeFlightPlan;
 spatial::WorldHit lastSpatialHit;
@@ -1014,7 +1016,17 @@ void loadWorldMaps() {
     SendMessageW(meshBox, BM_SETCHECK, showNavmesh ? BST_CHECKED : BST_UNCHECKED,
                  0);
 }
+void invalidateFlightPlan() {
+  flightPlanner.cancel();
+  activeFlightPlan = {};
+  flightPlanRequested = false;
+  lastFlightPlanAt = 0;
+  lastCorridor = {};
+}
+
 void loadMap() {
+  flightPlanner.stop();
+  invalidateFlightPlan();
   route = {};
   capturedStart = capturedEnd = false;
   loadWorldMaps();
@@ -1040,7 +1052,11 @@ void loadMap() {
       mapsDir = appDir / L"maps";
     terrain.configure(mapsDir, mapId);
     world.bind(&terrain, vmaps.loaded() ? &vmaps : nullptr);
-    flightPlanner.bind(&world);
+    // VMap preparation mutates the tile cache. Only Terrain supports sharing.
+    const bool modelsReady = vmaps.loaded() &&
+                             plannerModels.load(vmapDir, mapId, vmapError);
+    plannerWorld.bind(&terrain, modelsReady ? &plannerModels : nullptr);
+    flightPlanner.bind(&world, &plannerWorld);
     flightPlanner.startWorker();
     flightPlanner.reset();
     activeFlightPlan = {};
@@ -1276,8 +1292,10 @@ bool driveMotion(WowClient &client, Position dest, uint64_t now, bool &forward,
       cmd.turn = std::abs(cmd.headingError) > 0.04f
                      ? (cmd.headingError > 0 ? 1 : -1)
                      : 0;
-      cmd.forward = std::abs(cmd.headingError) < 1.2f;
-      cmd.forwardGate = "replan throttled; following current route";
+      cmd.forward = !cmd.corridorBlocked && cmd.aimSet &&
+                    std::abs(cmd.headingError) < 1.2f;
+      if (!cmd.corridorBlocked)
+        cmd.forwardGate = "replan throttled; following current route";
     } else if (!applyLiveRoute(client, dest, now, true) && !moving) {
       return false;
     } else {
@@ -1785,6 +1803,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     return;
   }
   if (cmd.phase != lastGatherPhase) {
+    invalidateFlightPlan();
     std::string stateReason =
         std::string(gatherPhaseName(cmd.phase)) + " | " + cmd.status;
     if (cmd.phase == GatherPhase::Dismount || cmd.phase == GatherPhase::Harvest)
@@ -1924,6 +1943,7 @@ void gatherTick(WowClient &client, uint64_t now) {
         fly.ascend = false;
       }
     }
+    const Position routeAim = fly.aim;
     FlightProbeHit probes[18]{};
     int probeCount = 0;
     bool avoided = false;
@@ -2063,80 +2083,91 @@ void gatherTick(WowClient &client, uint64_t now) {
     const bool finalDrop =
         cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
         nodeHoriz <= 6.f && fly.state != FlightSubState::StuckRecover;
-    if (!finalDrop && fly.state != FlightSubState::Land) {
-      const Position goal = fly.aim;
-      flightPlanner.prepare(client.state.position, goal, 2);
-      const bool goalChanged =
-          spatial::flightPlanDist(goal, lastFlightPlanGoal) > 8.f;
-      const bool drifted =
-          activeFlightPlan.valid &&
-          spatial::flightDistanceToPath(client.state.position,
-                                        activeFlightPlan.points) >
-              spatial::kFlightReplanDriftYards;
-      const bool blockedAhead =
-          activeFlightPlan.valid &&
-          !spatial::flightPathAheadClear(flightPlanner.grid(),
-                                         client.state.position,
-                                         activeFlightPlan.points);
-      const bool stalled =
-          lastFlightPlanAt && now > lastFlightPlanAt &&
-          now - lastFlightPlanAt > 900 &&
-          gatherDistance3d(client.state.position, lastFlightPlanPos) < 1.5f;
-      if ((!activeFlightPlan.valid || goalChanged || drifted || blockedAhead ||
-           stalled) &&
-          flightPlanner.ready(client.state.position, goal)) {
-        flightPlanner.request(client.state.position, goal);
+    bool holdFlight = false;
+    const Position here = client.state.position;
+    const bool follow = client.state.flying && !finalDrop && !fly.back &&
+                        (fly.state == FlightSubState::Cruise ||
+                         fly.state == FlightSubState::Descend);
+    if (follow) {
+      auto limit = [&](Position target, float yards) {
+        const float d = spatial::flightPlanDist(here, target);
+        if (d <= yards)
+          return target;
+        const float t = yards / d;
+        return Position{here.x + t * (target.x - here.x),
+                        here.y + t * (target.y - here.y),
+                        here.z + t * (target.z - here.z)};
+      };
+      // Keep a temporary avoidance turn out of the persistent route goal.
+      const Position goal = limit(avoided ? routeAim : fly.aim, 64.f);
+      auto usable = [&](const spatial::FlightPlan &plan) {
+        return plan.valid && plan.points.size() >= 2 &&
+               spatial::flightPlanDist(plan.goal, goal) <= 20.f &&
+               spatial::flightDistanceToPath(here, plan.points) <=
+                   spatial::kFlightReplanDriftYards &&
+               spatial::flightPlanDist(here, plan.points.back()) > 1.f;
+      };
+      spatial::FlightPlan result;
+      const bool received = flightPlanner.takeLatest(result);
+      if (received) {
+        flightPlanRequested = false;
+        if (usable(result))
+          activeFlightPlan = std::move(result);
+        else
+          moveDiag.event(now, "flight", "Rejected stale or unreachable flight path");
+      }
+      if (!usable(activeFlightPlan))
+        activeFlightPlan = {};
+      if (activeFlightPlan.valid) {
+        bool clear = false;
+        for (float look : {14.f, 10.f, 6.f, 3.f, 1.f}) {
+          Position aim = spatial::flightPurePursuit(here, activeFlightPlan.points, look);
+          if (spatial::flightPlanDist(here, aim) < 0.2f ||
+              !spatial::flightWorldClear(world, here, aim))
+            continue;
+          fly.aim = aim;
+          fly.ascend = aim.z > here.z + 1.2f;
+          fly.descend = aim.z < here.z - 1.2f;
+          fly.status = activeFlightPlan.partial ? "Following a partial 3D flight path."
+                                               : "Following the 3D flight path.";
+          clear = true;
+          break;
+        }
+        if (!clear)
+          activeFlightPlan = {};
+      }
+      const bool stalled = lastFlightPlanAt && now - lastFlightPlanAt > 900 &&
+                           spatial::flightPlanDist(here, lastFlightPlanPos) < 1.5f;
+      if (!flightPlanRequested && (!lastFlightPlanAt || now - lastFlightPlanAt >= 250) &&
+          (!activeFlightPlan.valid || stalled ||
+           spatial::flightPlanDist(lastFlightPlanGoal, goal) > 8.f)) {
+        flightPlanner.request(here, goal);
         flightPlanRequested = true;
         lastFlightPlanGoal = goal;
-        lastFlightPlanPos = client.state.position;
+        lastFlightPlanPos = here;
         lastFlightPlanAt = now;
       }
-      auto latest = flightPlanner.latest();
-      if (latest.valid) {
-        latest.cached = activeFlightPlan.valid && !goalChanged && !drifted;
-        activeFlightPlan = latest;
-        flightPlanRequested = false;
+      if (!activeFlightPlan.valid) {
+        // Continue along a short checked chord while the worker warms up.
+        fly.aim = limit(fly.aim, 8.f);
+        holdFlight = !spatial::flightWorldClear(world, here, fly.aim);
+        if (holdFlight) {
+          fly.ascend = fly.descend = false;
+          fly.status = "Holding for a clear flight path.";
+        }
       }
       lastCorridor.valid = activeFlightPlan.valid;
-      lastCorridor.cached = activeFlightPlan.valid && !flightPlanRequested;
+      lastCorridor.cached = activeFlightPlan.valid && !received;
       lastCorridor.aim = fly.aim;
-      if (activeFlightPlan.valid) {
-        fly.aim = spatial::flightSafePursuit(flightPlanner.grid(),
-                                             client.state.position,
-                                             activeFlightPlan.points);
-        lastCorridor.aim = fly.aim;
-        if (fly.aim.z > client.state.position.z + 1.2f) {
-          fly.ascend = true;
-          fly.descend = false;
-        } else if (fly.aim.z + 1.2f < client.state.position.z) {
-          fly.descend = true;
-          fly.ascend = false;
-        }
-        fly.status = activeFlightPlan.partial
-                         ? "Following a partial 3D flight path."
-                         : "Following the 3D flight path.";
-      } else if (!flightPlanner.ready(client.state.position, goal)) {
-        fly.status = "Building the 3D flight clearance grid.";
-      }
+    } else if (flightPlanRequested || activeFlightPlan.valid) {
+      invalidateFlightPlan();
     }
     if (fly.back || fly.state == FlightSubState::StuckRecover) {
-      Position escape = client.state.position;
-      flightPlanner.grid().ensureRegion(client.state.position,
-                                        client.state.position, 24.f, 16.f, 8);
-      if (flightPlanner.grid().snapFree(client.state.position, escape, 10)) {
-        fly.aim = escape;
-        fly.back = false;
-        fly.ascend = escape.z > client.state.position.z + 0.8f;
-        fly.descend = escape.z + 0.8f < client.state.position.z;
-        fly.forward = spatial::flightPlanHoriz(client.state.position, escape) > 1.5f;
-        fly.status = "Escaping to the nearest clear flight voxel.";
-        moveDiag.event(now, "flight", fly.status);
-        activeFlightPlan = {};
-      } else {
-        fly.forward = fly.descend = false;
-        fly.ascend = true;
-        fly.status = "No clear voxel nearby; climbing to open sky.";
-      }
+      // Preserve the controller's timed back-out, including its turn request.
+      fly.forward = false;
+      Position above{here.x, here.y, here.z + 4.f};
+      if (fly.ascend && !spatial::flightWorldClear(world, here, above))
+        fly.ascend = false;
     } else if (!avoided && fly.state == FlightSubState::Land &&
                client.state.flying) {
       fly.headingError = 0;
@@ -2146,7 +2177,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     } else {
       fly.headingError = flightHeadingError(client.state.position, fly.aim,
                                             client.state.facing);
-      fly.forward = cmd.moving && fly.state != FlightSubState::Ascend &&
+      fly.forward = !holdFlight && cmd.moving && fly.state != FlightSubState::Ascend &&
                     std::abs(fly.headingError) <= WasdSteering::kSharp;
     }
     headingError = fly.headingError;
@@ -2366,7 +2397,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (mouseSteering.blocksForward())
       forward = false;
   }
-  if (turnFallback == 2)
+  if (turnFallback == 2 && !flyingDrive && !lastMotionCmd.corridorBlocked)
     forward = true;
   const bool harvestHold = gatherStationaryPhase(cmd.phase) && !cmd.moving;
   if (harvestHold) {
