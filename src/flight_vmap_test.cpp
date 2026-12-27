@@ -2,6 +2,7 @@
 // before impact, climb or steer around it, and pick a clear drop-in point.
 #include "flight.h"
 #include "vmap_collision.h"
+#include "world.h"
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -209,6 +210,14 @@ int main() {
   Position drop = flightClearDropPoint(node, ring, clear, 9);
   assert(gatherHorizontal(drop, node) > 0.4f);
   assert(!vmaps.raycast({drop.x, drop.y, 80.f}, {drop.x, drop.y, 2.f}).hit);
+  spatial::World canopyWorld;
+  canopyWorld.bind(nullptr, &vmaps);
+  assert(canopyWorld.columnTop(node.x, node.y, node.z) > 30.f);
+  assert(!canopyWorld.landingColumnClear(node));
+  assert(canopyWorld.cruiseAltitude(node.x, node.y, node.z) > 40.f);
+  assert(!canopyWorld.cruiseSegmentClear({0.f, 0.f, 8.f}, {40.f, 0.f, 8.f}));
+  assert(!flightCanCommitLand(2.f, 97.f));
+  assert(flightCanCommitLand(2.f, 6.f));
 
   fs::remove_all(root);
   const fs::path sideDir = root / "side";

@@ -28,6 +28,15 @@ struct GroundInfo {
   TileStatus tile = TileStatus::Disabled;
 };
 
+struct ColumnBand {
+  bool known = false;
+  float terrain = 0;
+  float canopyBottom = 1e9f;
+  float canopyTop = -1e9f;
+  bool liquid = false;
+  bool underCanopy = false;
+};
+
 inline const char *queryStateName(QueryState state) {
   switch (state) {
   case QueryState::Hit:
@@ -174,12 +183,15 @@ public:
       known = true;
     }
     if (vmapsEnabled()) {
-      vmaps_->prepare({x, y, hintZ});
+      if (!vmaps_->covered({x, y, hintZ}))
+        vmaps_->prepare({x, y, hintZ});
       if (!vmaps_->covered({x, y, hintZ})) {
         if (!known)
           return -1e9f;
       } else {
-        const float sky = std::max(hintZ, known ? top : hintZ) + 80.f;
+        // Huge trees can rise well above a node-height hint. Start the
+        // canopy ray high enough to see the crown, not from inside it.
+        const float sky = std::max(hintZ, known ? top : hintZ) + 160.f;
         auto canopy = vmaps_->raycast({x, y, sky}, {x, y, (known ? top : hintZ) - 24.f});
         if (canopy.hit) {
           top = std::max(top, canopy.point.z);
@@ -196,6 +208,85 @@ public:
     if (top <= -1e8f)
       return -1e9f;
     return top + margin;
+  }
+
+  ColumnBand columnBand(float x, float y, float hintZ = 0) {
+    ColumnBand band;
+    const auto ground = groundAt(x, y);
+    if (ground.state != QueryState::Unknown && ground.terrain.known &&
+        !ground.terrain.hole) {
+      band.terrain = ground.terrain.z;
+      band.liquid = ground.terrain.liquid;
+      band.known = true;
+    } else if (!terrainEnabled()) {
+      band.terrain = hintZ;
+    }
+    if (vmapsEnabled()) {
+      if (!vmaps_->covered({x, y, hintZ}))
+        vmaps_->prepare({x, y, hintZ});
+      if (vmaps_->covered({x, y, hintZ})) {
+        const float base = band.known ? band.terrain : hintZ;
+        auto crown = vmaps_->raycast({x, y, base + 160.f}, {x, y, base - 4.f});
+        if (crown.hit) {
+          band.canopyTop = crown.point.z;
+          // Start below the surface so the ray enters trunks and crowns from
+          // outside instead of exiting through the top of a solid model.
+          auto underside =
+              vmaps_->raycast({x, y, base - 2.f}, {x, y, base + 160.f});
+          if (underside.hit && underside.point.z > base + 4.f)
+            band.canopyBottom = underside.point.z;
+          else
+            band.canopyBottom = base;
+          band.underCanopy = true;
+          band.known = true;
+        }
+      }
+    }
+    return band;
+  }
+
+  float cruiseAltitude(float x, float y, float hintZ = 0) {
+    const auto band = columnBand(x, y, hintZ);
+    if (!band.known)
+      return -1e9f;
+    float cruise = band.terrain + kFlightCruiseClearYards;
+    if (band.liquid)
+      cruise = std::max(cruise, band.terrain + kFlightCruiseClearYards);
+    if (band.underCanopy &&
+        band.canopyBottom < cruise + kFlightCanopyGapYards) {
+      // Trunk or low crown blocks the under-canopy lane. Prefer a lateral
+      // detour later; this ceiling is only the overfly fallback.
+      cruise = std::max(cruise, band.canopyTop + kFlightCruiseClearYards);
+    }
+    return cruise;
+  }
+
+  bool cruiseSegmentClear(Position from, Position to) {
+    const int samples = std::max(
+        1, int(std::ceil(std::hypot(from.x - to.x, from.y - to.y) / 4.f)));
+    for (int i = 0; i <= samples; ++i) {
+      const float t = float(i) / float(samples);
+      Position p{from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t,
+                 from.z + (to.z - from.z) * t};
+      const auto band = columnBand(p.x, p.y, p.z);
+      if (!band.known)
+        continue;
+      const float low = band.terrain + kFlightCruiseClearYards;
+      if (band.underCanopy &&
+          band.canopyBottom < low + kFlightCanopyGapYards)
+        return false;
+      p.z = low;
+      Position ahead = p;
+      if (i < samples) {
+        const float u = float(i + 1) / float(samples);
+        ahead.x = from.x + (to.x - from.x) * u;
+        ahead.y = from.y + (to.y - from.y) * u;
+        ahead.z = low;
+      }
+      if (i < samples && !segmentClear(p, ahead))
+        return false;
+    }
+    return true;
   }
 
   WorldHit raycast(Position from, Position to) {
@@ -263,7 +354,7 @@ public:
     const float surface = ground.terrain.known && !ground.terrain.hole
                               ? ground.terrain.z
                               : node.z;
-    Position sky{node.x, node.y, std::max(node.z, surface) + 80.f};
+    Position sky{node.x, node.y, std::max(node.z, surface) + 160.f};
     Position low{node.x, node.y, std::max(node.z, surface) + 2.f};
     const auto hit = raycast(sky, low);
     return hit.state == QueryState::Clear;

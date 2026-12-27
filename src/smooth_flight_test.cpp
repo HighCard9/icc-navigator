@@ -57,9 +57,27 @@ int main() {
   o.position.z = -120.f;
   Position aim{48, 0, -120};
   assert(c.takeoff(o, aim, 100, true).state == FlightSubState::Cruise);
+  FlightController turning;
+  FlightObservation yaw = o;
+  yaw.facing = 0;
+  Position sideAim{0, 40, -120};
+  for (uint64_t now = 100; now <= 1600; now += 50) {
+    auto turn = turning.steerToward(yaw, sideAim, now, true);
+    assert(!turn.back);
+    assert(turn.state != FlightSubState::StuckRecover);
+  }
   assert(c.steerToward(o, aim, 1400).back);
   o.position.z += 3;
   assert(c.steerToward(o, aim, 1550).back);
   assert(!c.steerToward(o, aim, 3100).back);
+  FlightController recovering;
+  FlightObservation stuck = o;
+  stuck.facing = 0;
+  recovering.takeoff(stuck, aim, 100, true);
+  assert(recovering.steerToward(stuck, aim, 1400).back);
+  stuck.facing = 1.2f;
+  auto keep = recovering.steerToward(stuck, {0, 40, -120}, 1500);
+  assert(keep.back);
+  assert(keep.state == FlightSubState::StuckRecover);
   std::cout << "PASS: smooth steering, inverted pitch, stale feedback, recovery and XY packets\n";
 }

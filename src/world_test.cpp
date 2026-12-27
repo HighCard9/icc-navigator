@@ -96,6 +96,8 @@ int main() {
   assert(std::abs(world.columnTop(open.x, open.y, 20.f) - 12.f) < 0.05f);
   assert(std::abs(world.flightFloor(open.x, open.y, 20.f) -
                   (12.f + kFlightSafeClearYards)) < 0.05f);
+  assert(std::abs(world.cruiseAltitude(open.x, open.y, 20.f) -
+                  (12.f + kFlightCruiseClearYards)) < 0.05f);
 
   auto down = world.raycast({open.x, open.y, 40.f}, {open.x, open.y, 0.f});
   assert(down.state == QueryState::Hit);

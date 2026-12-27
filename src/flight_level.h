@@ -139,8 +139,11 @@ inline FlightLevelResult levelFlyingRoute(const GathererProfile &input,
   std::vector<float> floor(n);
   for (int i = 0; i < n; ++i) {
     floor[i] = raw[i].z;
-    if (floorFn)
-      floor[i] = std::max(floor[i], floorFn(raw[i]));
+    if (floorFn) {
+      const float safe = floorFn(raw[i]);
+      if (std::isfinite(safe) && safe > -1e8f)
+        floor[i] = safe;
+    }
   }
   if (floorFn) {
     const int segs = loop ? n : n - 1;
@@ -275,4 +278,52 @@ inline FlightLevelResult levelFlyingRoute(const GathererProfile &input,
   result.profile.message = "Leveled flying GathererProfile.";
   result.summary = flightLevelSummary(stats);
   return result;
+}
+
+using FlightBlockedFn = std::function<bool(Position, Position)>;
+
+inline GathererProfile reshapeFlyingRoute(const GathererProfile &input,
+                                          const FlightBlockedFn &blocked,
+                                          float maxOffset = 18.f) {
+  GathererProfile out = input;
+  if (!blocked || input.waypoints.size() < 2)
+    return out;
+  const bool loop = !input.notLoop;
+  std::vector<GathererWaypoint> shaped;
+  const int n = int(input.waypoints.size());
+  const int segs = loop ? n : n - 1;
+  shaped.push_back(input.waypoints.front());
+  for (int i = 0; i < segs; ++i) {
+    const Position a = shaped.back().position;
+    const Position b = input.waypoints[(i + 1) % n].position;
+    if (!blocked(a, b)) {
+      if (i + 1 < n)
+        shaped.push_back(input.waypoints[i + 1]);
+      continue;
+    }
+    const float dx = b.x - a.x, dy = b.y - a.y;
+    const float len = std::hypot(dx, dy);
+    const float nx = len > 0.1f ? -dy / len : 0.f;
+    const float ny = len > 0.1f ? dx / len : 1.f;
+    bool placed = false;
+    for (float offset : {6.f, -6.f, 12.f, -12.f, maxOffset, -maxOffset}) {
+      Position via{(a.x + b.x) * 0.5f + nx * offset,
+                   (a.y + b.y) * 0.5f + ny * offset, std::max(a.z, b.z)};
+      if (!blocked(a, via) && !blocked(via, b)) {
+        GathererWaypoint mid = input.waypoints[i];
+        mid.position = via;
+        shaped.push_back(mid);
+        placed = true;
+        break;
+      }
+    }
+    if (i + 1 < n)
+      shaped.push_back(input.waypoints[i + 1]);
+    (void)placed;
+  }
+  if (!loop && shaped.back().position.x != input.waypoints.back().position.x)
+    shaped.push_back(input.waypoints.back());
+  out.waypoints = std::move(shaped);
+  out.message = "Reshaped flying GathererProfile around canopy.";
+  return out;
 }

@@ -2000,8 +2000,13 @@ int main() {
   assert(descendContest.targetGuid() == 604);
   descendScan.objects.push_back(otherPlayer(703, at(21, 0, 4), 1));
   obs.scan = descendScan;
-  descendContest.step(obs, 80, route, pick);
+  auto contestTick = descendContest.step(obs, 80, route, pick);
   assert(descendContest.targetGuid() != 604);
+  assert(descendContest.phase() == GatherPhase::Takeoff ||
+         descendContest.phase() == GatherPhase::Patrol);
+  assert(std::isfinite(contestTick.goal.x) && std::isfinite(contestTick.goal.y));
+  assert(gatherHorizontal(player.position, contestTick.goal) < 200.f);
+  assert(std::hypot(contestTick.goal.x, contestTick.goal.y) > 1.f);
 
   // Close node combat exits Flight Form before startattack.
   GatherController formFight;

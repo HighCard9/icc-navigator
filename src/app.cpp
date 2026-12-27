@@ -1323,25 +1323,20 @@ void snapPatrolToMesh() {
   gather.setLoop(patrol);
 }
 float flyingObstacleFloor(Position point) {
-  float floor = point.z;
   world.ensure(point, 250);
-  const float spatialFloor = world.flightFloor(point.x, point.y, point.z);
-  if (spatialFloor > -1e8f)
-    floor = std::max(floor, spatialFloor);
+  const float cruise = world.cruiseAltitude(point.x, point.y, point.z);
+  if (cruise > -1e8f)
+    return cruise;
+  float floor = point.z;
   nav.prepare(point, 250.f);
   Position ground{};
   if (nav.pick(point.x, point.y, point.z + 60.f, ground) ||
       nav.pick(point.x, point.y, point.z, ground))
-    floor = std::max(floor, ground.z + kFlightSafeClearYards);
-  if (vmaps.loaded()) {
-    vmaps.prepare(point);
-    auto canopy =
-        vmaps.raycast({point.x, point.y, point.z + 80.f},
-                      {point.x, point.y, point.z - 24.f});
-    if (canopy.hit)
-      floor = std::max(floor, canopy.point.z + kFlightSafeClearYards);
-  }
+    floor = std::max(floor, ground.z + kFlightCruiseClearYards);
   return floor;
+}
+bool flyingSegmentBlocked(Position a, Position b) {
+  return !world.cruiseSegmentClear(a, b);
 }
 bool applyFlyingProfile(const GathererProfile &profile, std::wstring &status) {
   rawFlyingProfile = profile;
@@ -1353,6 +1348,10 @@ bool applyFlyingProfile(const GathererProfile &profile, std::wstring &status) {
       floor = flyingObstacleFloor;
     auto leveled = levelFlyingRoute(profile, floor);
     use = leveled.profile;
+    if (terrain.enabled() || vmaps.loaded())
+      use = reshapeFlyingRoute(use, flyingSegmentBlocked);
+    if (floor)
+      use = levelFlyingRoute(use, floor).profile;
     summary = leveled.summary;
     log(widen("Leveled flight Z: " + summary));
     navigatorLog().write("flight", "leveled " + summary);
@@ -1697,9 +1696,19 @@ void gatherTick(WowClient &client, uint64_t now) {
     gatherHasGoal = false;
     FlightCommand fly;
     fly.aim = cmd.goal;
-    fly.dist3d = gatherDistance3d(client.state.position, cmd.goal);
+    if (!std::isfinite(fly.aim.x) || !std::isfinite(fly.aim.y) ||
+        !std::isfinite(fly.aim.z) ||
+        gatherHorizontal(client.state.position, fly.aim) > 250.f) {
+      fly.aim = gather.patrolGoal();
+      if (!std::isfinite(fly.aim.x) ||
+          gatherHorizontal(client.state.position, fly.aim) > 250.f) {
+        fly.aim = client.state.position;
+        fly.aim.z += 8.f;
+      }
+    }
+    fly.dist3d = gatherDistance3d(client.state.position, fly.aim);
     fly.headingError =
-        flightHeadingError(client.state.position, cmd.goal, client.state.facing);
+        flightHeadingError(client.state.position, fly.aim, client.state.facing);
     fly.forward = cmd.moving;
     fly.ascend = cmd.ascend;
     fly.descend = cmd.descend;
@@ -1712,7 +1721,9 @@ void gatherTick(WowClient &client, uint64_t now) {
     lastCorridor = {};
     nav.prepare(client.state.position, 400.f);
     world.prewarm(client.state.position);
-    world.prewarm(fly.aim);
+    if (gatherHorizontal(client.state.position, fly.aim) <= 250.f)
+      world.prewarm(fly.aim);
+    refreshHarvestHeartbeat();
     const float takeoffFloor =
         world.flightFloor(client.state.position.x, client.state.position.y,
                           client.state.position.z);
@@ -1730,14 +1741,26 @@ void gatherTick(WowClient &client, uint64_t now) {
     };
     if (vmaps.loaded())
       vmaps.prepare(client.state.position);
+    Position sampleAim = fly.aim;
+    const float sampleSpan =
+        gatherHorizontal(client.state.position, sampleAim);
+    if (sampleSpan > kFlightLookaheadYards) {
+      const float scale = kFlightLookaheadYards / sampleSpan;
+      sampleAim.x = client.state.position.x +
+                    (sampleAim.x - client.state.position.x) * scale;
+      sampleAim.y = client.state.position.y +
+                    (sampleAim.y - client.state.position.y) * scale;
+    }
     for (int s = 1; s <= 8; ++s) {
+      if ((s & 1) == 0)
+        refreshHarvestHeartbeat();
       const float t = float(s) / 8.f;
       const float cx =
-          client.state.position.x + (fly.aim.x - client.state.position.x) * t;
+          client.state.position.x + (sampleAim.x - client.state.position.x) * t;
       const float cy =
-          client.state.position.y + (fly.aim.y - client.state.position.y) * t;
-      const float sideX = -(fly.aim.y - client.state.position.y);
-      const float sideY = fly.aim.x - client.state.position.x;
+          client.state.position.y + (sampleAim.y - client.state.position.y) * t;
+      const float sideX = -(sampleAim.y - client.state.position.y);
+      const float sideY = sampleAim.x - client.state.position.x;
       const float sideLen = std::sqrt(sideX * sideX + sideY * sideY);
       const float ox = sideLen > 0.1f ? 8.f * sideX / sideLen : 0.f;
       const float oy = sideLen > 0.1f ? 8.f * sideY / sideLen : 0.f;
@@ -1747,20 +1770,20 @@ void gatherTick(WowClient &client, uint64_t now) {
         if (nav.pick(xy[0], xy[1], client.state.position.z + 40.f, ground) ||
             nav.pick(xy[0], xy[1], client.state.position.z, ground))
           noteCorridor(ground.z);
-        const float top = world.columnTop(xy[0], xy[1], client.state.position.z);
-        if (top > -1e8f)
-          noteCorridor(top);
-        if (vmaps.loaded()) {
-          Position sky{xy[0], xy[1], client.state.position.z + 70.f};
-          Position low{xy[0], xy[1], client.state.position.z - 12.f};
-          auto canopy = vmaps.raycast(sky, low);
-          if (canopy.hit)
-            noteCorridor(canopy.point.z);
+        const float cruise =
+            world.cruiseAltitude(xy[0], xy[1], client.state.position.z);
+        if (cruise > -1e8f)
+          noteCorridor(cruise - kFlightCruiseClearYards);
+        else {
+          const float top =
+              world.columnTop(xy[0], xy[1], client.state.position.z);
+          if (top > -1e8f)
+            noteCorridor(top);
         }
       }
     }
     if (haveCorridor && nodeHoriz > kFlightApproachHorizYards) {
-      const float transit = corridorTop + kFlightSafeClearYards;
+      const float transit = corridorTop + kFlightCruiseClearYards;
       if (fly.aim.z + 1.f < transit) {
         fly.aim.z = transit;
         fly.ascend = client.state.position.z + 1.5f < transit;
@@ -1834,7 +1857,7 @@ void gatherTick(WowClient &client, uint64_t now) {
         vmaps.rememberHit(none);
       }
     }
-    if (!avoided && !fly.back && client.state.flying &&
+    if (!fly.back && client.state.flying &&
         cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
         nodeHoriz <= kFlightApproachHorizYards) {
       Position node = gather.targetPosition();
@@ -1843,7 +1866,7 @@ void gatherTick(WowClient &client, uint64_t now) {
       ring[0] = node;
       clear[0] = true;
       if (vmaps.loaded()) {
-        Position sky{node.x, node.y, node.z + 80.f};
+        Position sky{node.x, node.y, node.z + 160.f};
         Position low{node.x, node.y, node.z + 2.0f};
         clear[0] = !vmaps.raycast(sky, low).hit;
       }
@@ -1855,7 +1878,7 @@ void gatherTick(WowClient &client, uint64_t now) {
                        node.z};
         clear[i + 1] = true;
         if (vmaps.loaded()) {
-          Position sky{ring[i + 1].x, ring[i + 1].y, ring[i + 1].z + 80.f};
+          Position sky{ring[i + 1].x, ring[i + 1].y, ring[i + 1].z + 160.f};
           Position low{ring[i + 1].x, ring[i + 1].y, ring[i + 1].z + 2.0f};
           clear[i + 1] = !vmaps.raycast(sky, low).hit;
         }
@@ -1871,18 +1894,26 @@ void gatherTick(WowClient &client, uint64_t now) {
       Position drop = flightClearDropPoint(node, ring, clear, 9);
       fly.aim.x = drop.x;
       fly.aim.y = drop.y;
+      const float dropFloor = world.flightFloor(drop.x, drop.y, node.z);
+      if (dropFloor > -1e8f)
+        fly.aim.z = std::max(fly.aim.z, dropFloor);
       // Align with the clear column before committing to a vertical drop.
       // A ring point is 3 yd off center, so keep the final error below 1 yd.
       const float error = gatherHorizontal(client.state.position, drop);
       const bool centered = error <= (clear[0] ? 2.5f : 1.f);
-      if (centered && nodeHoriz <= 4.f &&
+      const float dropDz = client.state.position.z - node.z;
+      if (centered && nodeHoriz <= 4.f && flightCanCommitLand(error, dropDz) &&
           client.state.position.z >= node.z - 1.f) {
         fly.state = FlightSubState::Land;
+        avoided = false;
       } else {
         fly.state = FlightSubState::Descend;
-        if (client.state.position.z < node.z + 2.f) {
+        if (client.state.position.z + 1.5f < fly.aim.z) {
           fly.ascend = true;
           fly.descend = false;
+        } else if (centered && dropDz > 8.f) {
+          fly.descend = true;
+          fly.ascend = false;
         }
       }
     }
@@ -1891,16 +1922,17 @@ void gatherTick(WowClient &client, uint64_t now) {
         fly.state != FlightSubState::Takeoff) {
       auto floorFn = [&](float x, float y) {
         const float spatialFloor =
-            world.flightFloor(x, y, client.state.position.z);
+            world.cruiseAltitude(x, y, client.state.position.z);
         if (spatialFloor > -1e8f)
           return spatialFloor;
         Position ground{};
         if (nav.pick(x, y, client.state.position.z + 40.f, ground) ||
             nav.pick(x, y, client.state.position.z, ground))
-          return ground.z + kFlightSafeClearYards;
+          return ground.z + kFlightCruiseClearYards;
         return -1e9f;
       };
       auto sweepFn = [&](Position a, Position b) {
+        refreshHarvestHeartbeat();
         auto hit = world.raycast(a, b);
         lastSpatialHit = hit;
         if (hit.state == spatial::QueryState::Hit) {
@@ -1930,6 +1962,15 @@ void gatherTick(WowClient &client, uint64_t now) {
       fly.forward = fly.descend = false;
       fly.ascend = true;
       fly.headingError = 0.8f;
+      if (vmaps.loaded()) {
+        Position up = client.state.position;
+        up.z += 12.f;
+        if (vmaps.raycast(client.state.position, up).hit) {
+          fly.ascend = false;
+          fly.descend = true;
+          fly.status = "Canopy overhead; backing out and easing down.";
+        }
+      }
     } else if (!avoided && fly.state == FlightSubState::Land &&
                client.state.flying) {
       fly.headingError = 0;
@@ -3989,6 +4030,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (nav.mesh() || vmaps.loaded() || terrain.enabled())
         floor = flyingObstacleFloor;
       auto leveled = levelFlyingRoute(rawFlyingProfile, floor);
+      if (floor && (terrain.enabled() || vmaps.loaded())) {
+        leveled.profile = reshapeFlyingRoute(leveled.profile, flyingSegmentBlocked);
+        leveled = levelFlyingRoute(leveled.profile, floor);
+      }
       wchar_t file[MAX_PATH] = L"leveled-flying.xml";
       OPENFILENAMEW of{};
       of.lStructSize = sizeof(of);

@@ -27,6 +27,8 @@ inline constexpr uint64_t kFlightVerticalHoldMs = 320;
 inline constexpr float kFlightTakeoffClearYards = 10.f;
 inline constexpr float kFlightLandClearYards = 5.5f;
 inline constexpr float kFlightSafeClearYards = 14.f;
+inline constexpr float kFlightCruiseClearYards = 8.f;
+inline constexpr float kFlightCanopyGapYards = 6.f;
 inline constexpr float kFlightApproachHorizYards = 22.f;
 inline constexpr float kFlightLandFarYards = 14.f;
 inline constexpr float kFlightObstacleLookYards = 28.f;
@@ -131,6 +133,10 @@ inline bool flightArrived3d(Position player, Position goal,
   return gatherDistance3d(player, goal) <= yards;
 }
 
+inline bool flightCanCommitLand(float horiz, float dz) {
+  return horiz <= 3.25f && dz <= 8.f && dz >= -1.f;
+}
+
 inline bool flightPassedWaypoint(Position player, Position waypoint,
                                  Position next, float arriveYards) {
   if (gatherDistance3d(player, waypoint) <= arriveYards)
@@ -231,6 +237,13 @@ class FlightController {
     if (!obs.flying && state_ != FlightSubState::Takeoff &&
         state_ != FlightSubState::Ascend) {
       recoverUntil_ = 0;
+      return false;
+    }
+    // Yaw-in-place does not move the character. That is not a stall.
+    // Keep an active escape running even if the heading is still off.
+    if (!recoverUntil_ && std::abs(cmd.headingError) > 0.45f) {
+      lastMoveAt_ = now;
+      lastPos_ = obs.position;
       return false;
     }
     if (recoverUntil_ && now >= recoverUntil_) {
@@ -426,14 +439,14 @@ public:
     }
     if (horiz > kFlightApproachHorizYards) {
       const float safeZ =
-          std::max(obs.position.z, node.z + kFlightSafeClearYards);
+          std::max(obs.position.z, node.z + kFlightCruiseClearYards);
       Position over{node.x, node.y, safeZ};
       state_ = FlightSubState::Descend;
       auto cmd = steerToward(obs, over, now, true);
       if (cmd.back)
         return cmd;
       cmd.descend = obs.position.z > safeZ + kFlightVerticalEnterYards;
-      cmd.ascend = obs.position.z + 1.5f < node.z + kFlightSafeClearYards;
+      cmd.ascend = obs.position.z + 1.5f < node.z + kFlightCruiseClearYards;
       cmd.status = "Flying over the node at cruise altitude.";
       lastEvent_ = "descent";
       cmd.event = "descent";

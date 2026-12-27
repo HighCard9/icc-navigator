@@ -25,12 +25,19 @@ int main(int argc, char **argv) {
     if (terrain.enabled()) {
       floor = [&](Position point) {
         world.ensure(point, 1500);
-        const float spatialFloor = world.flightFloor(point.x, point.y, point.z);
-        return spatialFloor > -1e8f ? spatialFloor : point.z;
+        const float cruise = world.cruiseAltitude(point.x, point.y, point.z);
+        return cruise > -1e8f ? cruise : point.z;
       };
     }
   }
   auto leveled = levelFlyingRoute(profile, floor);
+  if (floor) {
+    auto blocked = [&](Position a, Position b) {
+      return !world.cruiseSegmentClear(a, b);
+    };
+    leveled.profile = reshapeFlyingRoute(leveled.profile, blocked);
+    leveled = levelFlyingRoute(leveled.profile, floor);
+  }
   if (!saveGathererProfileFile(argv[2], leveled.profile)) {
     std::cerr << "Could not write " << argv[2] << "\n";
     return 1;

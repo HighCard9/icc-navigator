@@ -87,6 +87,22 @@ int main() {
   }
   assert(firstHigh >= 0 && firstHigh < 4);
 
+  GathererProfile high = bump;
+  for (auto &wp : high.waypoints)
+    wp.position.z = 80.f;
+  auto hugged = levelFlyingRoute(high, [](Position) { return 12.f; });
+  for (const auto &wp : hugged.profile.waypoints)
+    assert(wp.position.z <= 12.05f);
+
+  auto bent = reshapeFlyingRoute(bump, [](Position a, Position b) {
+    return a.x < 50.f && b.x > 50.f && std::abs(a.y) < 1.f && std::abs(b.y) < 1.f;
+  });
+  bool detoured = false;
+  for (const auto &wp : bent.waypoints)
+    detoured = detoured || std::abs(wp.position.y) > 1.f;
+  assert(detoured);
+  assert(bent.waypoints.size() > bump.waypoints.size());
+
   std::cout << "PASS: Sholazar flight Z leveling, flat plateaus, obstacle floor, "
                "prior climbs, and GathererProfile XML round-trip. "
             << leveled.summary << "\n";

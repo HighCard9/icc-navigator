@@ -976,7 +976,7 @@ public:
               "Not flying; taking off before the flying patrol.");
     }
 
-    if (phase_ == GatherPhase::Takeoff) {
+    auto applyTakeoff = [&]() {
       auto flightObs = flightObservationFrom(obs.player);
       flightObs.flying = obs.flying || obs.player.flying;
       auto fly = flight_.takeoff(flightObs, patrolGoal(), now, mountEnabled_);
@@ -1000,6 +1000,10 @@ public:
                           : "Airborne; cruising the flying loop.");
         cmd.phase = phase_;
       }
+    };
+
+    if (phase_ == GatherPhase::Takeoff) {
+      applyTakeoff();
     } else if (phase_ == GatherPhase::Descend) {
       if (targetGuid_ &&
           nodeContestedByPlayer(obs.scan, target_.position, obs.player.guid)) {
@@ -1007,12 +1011,14 @@ public:
         targetGuid_ = 0;
         enter(GatherPhase::Takeoff, now,
               "Another player is at the node; taking off to rejoin.");
+        applyTakeoff();
       } else if (targetGuid_ && !findNode(nodes, targetGuid_) && obs.scan.valid &&
           gatherHorizontal(obs.player.position, target_.position) <=
               kGatherScanHoldYards) {
         skipNode(targetGuid_, now);
         targetGuid_ = 0;
         enter(GatherPhase::Takeoff, now, "Node lost; taking off to rejoin.");
+        applyTakeoff();
       } else if (gatherAtNodeArrival(obs.player.position, target_.position,
                                      approach_) &&
                  !obs.flying && !obs.player.flying) {
