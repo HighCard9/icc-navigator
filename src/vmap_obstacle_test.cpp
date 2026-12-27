@@ -100,7 +100,7 @@ static void writeSpawnTile(const fs::path &dir, int mapId, const char *model,
   // Match VmapCollision::worldToTile for this spawn.
   int gx = int(32.0f - x / 533.33333333f);
   int gy = int(32.0f - y / 533.33333333f);
-  int tx = 63 - gx, ty = 63 - gy;
+  int tx = gy, ty = gx;
   std::snprintf(tile, sizeof(tile), "%03d_%02d_%02d.vmtile", mapId, tx, ty);
   {
     std::ofstream f(dir / tree, std::ios::binary);
