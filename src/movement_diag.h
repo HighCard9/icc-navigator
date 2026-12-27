@@ -100,7 +100,7 @@ class MovementDiag {
   }
 
 public:
-  static constexpr uint64_t kWindowMs = 60000;
+  static constexpr uint64_t kWindowMs = 300000;
 
   void reset(const std::string &mode) {
     ticks_.clear();
@@ -155,7 +155,7 @@ public:
       ++unsticks_;
     else if (kind == "harvest-done")
       ++harvests_;
-    else if (kind == "harvest-attempt" || kind == "harvest")
+    else if (kind == "harvest-attempt")
       ++harvestAttempts_;
     else if (kind == "jump") {
       ++jumps_;
@@ -198,7 +198,7 @@ public:
     }
     ticks_.push_back(s);
     while (!ticks_.empty() && now >= ticks_.front().t &&
-           now - ticks_.front().t > kWindowMs)
+           (now - ticks_.front().t > kWindowMs || ticks_.size() > 6000))
       ticks_.pop_front();
     return s;
   }
