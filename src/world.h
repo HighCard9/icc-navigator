@@ -104,12 +104,10 @@ class World {
     for (int i = 0; i <= samples; ++i) {
       const Position p = mix(from, to, float(i) / float(samples));
       const auto tile = terrain_->status(p.x, p.y);
-      if (tile == TileStatus::Loading || tile == TileStatus::Unknown) {
+      if (tile != TileStatus::Ready) {
         unknown = true;
         continue;
       }
-      if (tile != TileStatus::Ready)
-        continue;
       const auto sample = terrain_->sample(p.x, p.y);
       if (!sample.known)
         continue;
@@ -377,8 +375,10 @@ public:
     for (int i = 0; i <= samples; ++i) {
       const Position p = mix(from, to, float(i) / float(samples));
       const auto ground = groundAt(p.x, p.y);
-      if (ground.state == QueryState::Unknown)
-        return true;
+      if (ground.state == QueryState::Unknown) {
+        havePrevious = false;
+        continue;
+      }
       if (!ground.terrain.known || ground.terrain.hole)
         return false;
       if (havePrevious && std::abs(ground.terrain.z - previous) > 2.2f)
