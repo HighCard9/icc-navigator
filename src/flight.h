@@ -21,8 +21,15 @@ inline constexpr uint32_t kMoveFlagFlying = 0x02000000;
 inline constexpr float kFlightArriveYards = 12.f;
 inline constexpr float kFlightLookaheadYards = 48.f;
 inline constexpr float kFlightVerticalDeadband = 1.6f;
+inline constexpr float kFlightVerticalEnterYards = 4.2f;
+inline constexpr float kFlightVerticalExitYards = 1.1f;
+inline constexpr uint64_t kFlightVerticalHoldMs = 320;
 inline constexpr float kFlightTakeoffClearYards = 10.f;
 inline constexpr float kFlightLandClearYards = 5.5f;
+inline constexpr float kFlightSafeClearYards = 14.f;
+inline constexpr float kFlightApproachHorizYards = 22.f;
+inline constexpr float kFlightLandFarYards = 14.f;
+inline constexpr float kFlightObstacleLookYards = 28.f;
 inline constexpr float kFlightStuckYards = 1.4f;
 inline constexpr uint64_t kFlightStuckMs = 1200;
 inline constexpr uint64_t kFlightRecoverMs = 1600;
@@ -146,6 +153,43 @@ class FlightController {
   float takeoffZ_ = 0;
   bool haveLast_ = false;
   std::string lastEvent_;
+  int vertHold_ = 0;
+  uint64_t vertSince_ = 0;
+  float cruiseZ_ = 0;
+  bool haveCruiseZ_ = false;
+
+  void applyVertical(FlightCommand &cmd, float dz, uint64_t now) {
+    const bool holding = vertHold_ != 0 && vertSince_ && now >= vertSince_ &&
+                         now - vertSince_ < kFlightVerticalHoldMs;
+    if (vertHold_ > 0) {
+      if (dz > kFlightVerticalExitYards || holding) {
+        cmd.ascend = true;
+        cmd.descend = false;
+        return;
+      }
+      vertHold_ = 0;
+    } else if (vertHold_ < 0) {
+      if (dz < -kFlightVerticalExitYards || holding) {
+        cmd.descend = true;
+        cmd.ascend = false;
+        return;
+      }
+      vertHold_ = 0;
+    }
+    if (dz > kFlightVerticalEnterYards) {
+      vertHold_ = 1;
+      vertSince_ = now;
+      cmd.ascend = true;
+      cmd.descend = false;
+    } else if (dz < -kFlightVerticalEnterYards) {
+      vertHold_ = -1;
+      vertSince_ = now;
+      cmd.descend = true;
+      cmd.ascend = false;
+    } else {
+      cmd.ascend = cmd.descend = false;
+    }
+  }
 
   void noteMotion(Position pos, uint64_t now) {
     if (!haveLast_ || gatherDistance3d(pos, lastPos_) >= kFlightStuckYards) {
@@ -167,6 +211,10 @@ public:
     takeoffZ_ = 0;
     haveLast_ = false;
     lastEvent_.clear();
+    vertHold_ = 0;
+    vertSince_ = 0;
+    cruiseZ_ = 0;
+    haveCruiseZ_ = false;
   }
   FlightSubState state() const { return state_; }
   const std::string &lastEvent() const { return lastEvent_; }
@@ -177,9 +225,7 @@ public:
     cmd.aim = aim;
     cmd.dist3d = gatherDistance3d(obs.position, aim);
     cmd.headingError = flightHeadingError(obs.position, aim, obs.facing);
-    const float dz = aim.z - obs.position.z;
-    cmd.ascend = dz > kFlightVerticalDeadband;
-    cmd.descend = dz < -kFlightVerticalDeadband;
+    applyVertical(cmd, aim.z - obs.position.z, now);
     cmd.forward = allowForward && std::abs(cmd.headingError) <= WasdSteering::kSharp;
     noteMotion(obs.position, now);
     if (obs.flying && stalled(now) && state_ != FlightSubState::StuckRecover) {
@@ -272,6 +318,13 @@ public:
       return takeoff(obs, flightLookahead(loop, sProg), now, true);
     state_ = FlightSubState::Cruise;
     Position aim = flightLookahead(loop, sProg);
+    if (!haveCruiseZ_) {
+      cruiseZ_ = aim.z;
+      haveCruiseZ_ = true;
+    } else {
+      cruiseZ_ = cruiseZ_ * 0.86f + aim.z * 0.14f;
+    }
+    aim.z = cruiseZ_;
     auto cmd = steerToward(obs, aim, now, true);
     cmd.state = state_;
     cmd.arrived = flightArrived3d(obs.position, loop.pointAt(sProg),
@@ -284,19 +337,50 @@ public:
                           uint64_t now) {
     const float horiz = gatherHorizontal(obs.position, node);
     const float dz = obs.position.z - node.z;
-    const float hoverClear =
-        horiz < 18.f ? 2.4f : (horiz < 40.f ? 4.0f : kFlightLandClearYards);
-    Position hover{node.x, node.y, node.z + hoverClear};
     if (!obs.flying) {
+      if (horiz > kFlightLandFarYards ||
+          gatherDistance3d(obs.position, node) > 6.5f) {
+        state_ = FlightSubState::Takeoff;
+        FlightCommand cmd;
+        cmd.state = state_;
+        cmd.aim = {node.x, node.y,
+                   std::max(obs.position.z + 8.f, node.z + kFlightSafeClearYards)};
+        cmd.dist3d = gatherDistance3d(obs.position, node);
+        cmd.ascend = true;
+        cmd.descend = false;
+        cmd.forward = false;
+        cmd.status = "Grounded far from the node; taking off to climb clear.";
+        lastEvent_ = "takeoff";
+        cmd.event = "takeoff";
+        return cmd;
+      }
       state_ = FlightSubState::Land;
       FlightCommand cmd;
       cmd.state = state_;
       cmd.aim = node;
       cmd.dist3d = gatherDistance3d(obs.position, node);
       cmd.arrived = gatherDistance3d(obs.position, node) <= 4.5f;
+      cmd.descend = false;
       cmd.status = "Landed; approaching the node on the ground.";
       return cmd;
     }
+    if (horiz > kFlightApproachHorizYards) {
+      const float safeZ =
+          std::max(obs.position.z, node.z + kFlightSafeClearYards);
+      Position over{node.x, node.y, safeZ};
+      state_ = FlightSubState::Descend;
+      auto cmd = steerToward(obs, over, now, true);
+      cmd.state = state_;
+      cmd.descend = obs.position.z > safeZ + kFlightVerticalEnterYards;
+      cmd.ascend = obs.position.z + 1.5f < node.z + kFlightSafeClearYards;
+      cmd.status = "Flying over the node at cruise altitude.";
+      lastEvent_ = "descent";
+      cmd.event = "descent";
+      return cmd;
+    }
+    const float hoverClear =
+        horiz < 12.f ? 2.4f : (horiz < 18.f ? 4.0f : 7.5f);
+    Position hover{node.x, node.y, node.z + hoverClear};
     if (horiz <= 8.f && dz <= 8.f) {
       state_ = FlightSubState::Land;
       FlightCommand cmd;
@@ -314,11 +398,146 @@ public:
     state_ = FlightSubState::Descend;
     auto cmd = steerToward(obs, hover, now, horiz > 3.5f);
     cmd.state = state_;
-    cmd.descend = obs.position.z > hover.z + 0.35f;
-    cmd.ascend = obs.position.z + 1.6f < hover.z;
+    applyVertical(cmd, hover.z - obs.position.z, now);
     cmd.status = "Descending to the harvest node.";
     lastEvent_ = "descent";
     cmd.event = "descent";
     return cmd;
   }
 };
+
+inline void flightClimbOver(FlightCommand &cmd, float hitDistance,
+                            float obstacleTop,
+                            float clearYards = kFlightSafeClearYards) {
+  if (hitDistance > kFlightObstacleLookYards)
+    return;
+  cmd.aim.z = std::max(cmd.aim.z, obstacleTop + clearYards);
+  cmd.ascend = true;
+  cmd.descend = false;
+  cmd.status = "Climbing over a flight obstacle.";
+  cmd.event = "climb";
+}
+
+struct FlightProbeHit {
+  bool hit = false;
+  float distance = 1e9f;
+  float obstacleTop = 0;
+  float lateral = 0;
+  float vertical = 0;
+};
+
+struct FlightAvoidChoice {
+  bool blocked = false;
+  bool climb = false;
+  float yawBias = 0;
+  float clearZ = 0;
+  float hitDistance = 0;
+  float obstacleTop = 0;
+};
+
+inline FlightAvoidChoice chooseFlightClearance(Position player, Position aim,
+                                               float facing,
+                                               const FlightProbeHit *hits,
+                                               int count) {
+  FlightAvoidChoice out;
+  const FlightProbeHit *center = nullptr;
+  const FlightProbeHit *left = nullptr;
+  const FlightProbeHit *right = nullptr;
+  float nearest = 1e9f;
+  for (int i = 0; i < count; ++i) {
+    if (!hits[i].hit || hits[i].distance > kFlightObstacleLookYards + 8.f)
+      continue;
+    if (hits[i].distance < nearest) {
+      nearest = hits[i].distance;
+      out.hitDistance = hits[i].distance;
+      out.obstacleTop = hits[i].obstacleTop;
+    }
+    if (std::abs(hits[i].lateral) < 0.2f) {
+      if (!center || hits[i].distance < center->distance)
+        center = &hits[i];
+    } else if (hits[i].lateral > 0.2f) {
+      if (!left || hits[i].distance < left->distance)
+        left = &hits[i];
+    } else if (!right || hits[i].distance < right->distance) {
+      right = &hits[i];
+    }
+  }
+  if (nearest > kFlightObstacleLookYards)
+    return out;
+  out.blocked = true;
+  if (center)
+    out.obstacleTop = std::max(out.obstacleTop, center->obstacleTop);
+  out.clearZ = std::max(aim.z, out.obstacleTop + kFlightSafeClearYards);
+  const bool leftClear = !left || left->distance > nearest + 6.f;
+  const bool rightClear = !right || right->distance > nearest + 6.f;
+  if (leftClear && !rightClear)
+    out.yawBias = 0.55f;
+  else if (rightClear && !leftClear)
+    out.yawBias = -0.55f;
+  if (std::abs(out.yawBias) < 0.01f || out.obstacleTop > player.z + 6.f ||
+      (center && center->vertical >= 7.f))
+    out.climb = true;
+  (void)facing;
+  return out;
+}
+
+inline void applyFlightAvoidance(FlightCommand &cmd, Position player,
+                                 const FlightAvoidChoice &avoid) {
+  if (!avoid.blocked)
+    return;
+  cmd.aim.z = std::max(cmd.aim.z, avoid.clearZ);
+  if (avoid.climb) {
+    cmd.ascend = true;
+    cmd.descend = false;
+  }
+  if (std::abs(avoid.yawBias) > 0.01f) {
+    const float yaw =
+        std::atan2(cmd.aim.y - player.y, cmd.aim.x - player.x) + avoid.yawBias;
+    const float dist = std::max(12.f, gatherHorizontal(player, cmd.aim));
+    cmd.aim.x = player.x + dist * std::cos(yaw);
+    cmd.aim.y = player.y + dist * std::sin(yaw);
+    cmd.headingError = avoid.yawBias;
+  }
+  if (avoid.climb && std::abs(avoid.yawBias) > 0.01f)
+    cmd.status = "Climbing and steering around a flight obstacle.";
+  else
+    cmd.status = avoid.climb ? "Climbing over a flight obstacle."
+                             : "Steering around a flight obstacle.";
+  cmd.event = "avoid";
+}
+
+inline Position flightCanopySample(Position hit, Position from) {
+  const float dx = hit.x - from.x, dy = hit.y - from.y;
+  const float len = std::sqrt(dx * dx + dy * dy);
+  if (len > 0.05f) {
+    hit.x += 0.75f * dx / len;
+    hit.y += 0.75f * dy / len;
+  }
+  return hit;
+}
+
+inline float flightTransitAltitude(float currentZ, float nodeZ,
+                                   float corridorTop,
+                                   float margin = kFlightSafeClearYards) {
+  return std::max(currentZ, std::max(nodeZ + margin, corridorTop + margin));
+}
+
+inline Position flightClearDropPoint(Position node, const Position *points,
+                                     const bool *clear, int count) {
+  Position best = node;
+  float bestDist = 1e9f;
+  bool found = false;
+  for (int i = 0; i < count; ++i) {
+    if (!clear[i])
+      continue;
+    const float d = gatherHorizontal(points[i], node);
+    if (d > 4.6f)
+      continue;
+    if (d < bestDist) {
+      bestDist = d;
+      best = points[i];
+      found = true;
+    }
+  }
+  return found ? best : node;
+}

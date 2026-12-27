@@ -1,7 +1,7 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.19.1 experimental** treats Druid Flight Form as flight-ready, stops remount toggles, rejoins the nearest forward flying waypoint, and holds descend through landing.
+Version **0.19.2 experimental** smooths cruise altitude, flies over nodes before descending, probes VMaps and terrain so cruise and node approach climb or steer around trees, lands on a clear drop-in point, exits Flight Form before mining a vein while herbs stay in form, recovers if flight ends far from a node, and harvests through distant aggro instead of chasing it.
 
 ## Flying routes in 0.19.0
 

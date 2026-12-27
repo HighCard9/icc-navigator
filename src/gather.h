@@ -95,6 +95,7 @@ struct GatherCommand {
 
 using GatherRouteFn = std::function<RouteResult(Position, Position)>;
 using GatherPickFn = std::function<bool(Position, Position &)>;
+using GatherUndergroundFn = std::function<bool(Position)>;
 
 inline GameObjectView asGameObject(const NearbyObject &o) {
   GameObjectView v;
@@ -188,6 +189,7 @@ inline constexpr float kGatherHarvestYards = 5.5f;
 inline constexpr float kGatherApproachArriveYards = 1.35f;
 inline constexpr float kGatherScanHoldYards = 170.f;
 inline constexpr float kGatherMeleeYards = 5.0f;
+inline constexpr float kGatherCloseAggroYards = 10.0f;
 inline constexpr float kGatherApproachMinYards = 1.8f;
 inline constexpr float kGatherApproachMaxYards = 3.2f;
 inline constexpr float kGatherApproachFallbackMinYards = 3.4f;
@@ -288,6 +290,7 @@ class GatherController {
   int travelMountFails_ = 0;
   bool travelRemount_ = false;
   bool flyingRoute_ = false;
+  GatherUndergroundFn underground_;
   FlightController flight_;
   FlightSubState flightState_ = FlightSubState::Idle;
   float bestScore_ = 1e9f;
@@ -389,6 +392,18 @@ class GatherController {
     return obs.player.mounted || obs.player.canFly || obs.player.flying ||
            obs.flying;
   }
+  bool miningNeedsFormExit(const GatherObservation &obs) const {
+    if (target_.kind != NodeKind::Vein || !obs.player.gatherValid)
+      return false;
+    return obs.player.mounted || obs.player.canFly || obs.player.flying ||
+           obs.flying;
+  }
+  bool stillMountedOrMiningForm(const GatherObservation &obs) const {
+    if (obs.player.mounted)
+      return true;
+    return target_.kind == NodeKind::Vein &&
+           (obs.player.canFly || obs.player.flying || obs.flying);
+  }
   bool wantsRemount(const GatherObservation &obs) const {
     if (!mountEnabled_ || !obs.player.gatherValid || obs.player.inCombat)
       return false;
@@ -464,6 +479,9 @@ class GatherController {
       enter(GatherPhase::Descend, now, "Descending to harvest the node.");
     else if (mountEnabled_ && obs.player.gatherValid && obs.player.mounted)
       enter(GatherPhase::Dismount, now, "Mounted at the node; dismounting.");
+    else if (mountEnabled_ && miningNeedsFormExit(obs))
+      enter(GatherPhase::Dismount, now,
+            "Exiting Flight Form before mining the vein.");
     else
       enter(GatherPhase::Harvest, now, "In interact range; harvesting.");
   }
@@ -497,6 +515,8 @@ class GatherController {
       // outside the live object-manager scan window.
       if (gatherHorizontal(player, n.position) > scanRadius_)
         continue;
+      if (flyingRoute_ && underground_ && underground_(n.position))
+        continue;
       float score = scoreNode(n, player, route);
       if (score >= 1e7f)
         continue;
@@ -519,14 +539,23 @@ class GatherController {
     return best;
   }
   void updateProgress(Position player) {
-    auto proj = loop_.projectForward(player, sProg_, 40.f);
+    const float window = flyingRoute_ ? 120.f : 40.f;
+    auto proj = loop_.projectForward(player, sProg_, window);
     if (!proj.valid)
       proj = loop_.project(player);
     if (!proj.valid)
       return;
     float ahead = loop_.forwardDelta(sProg_, proj.s);
+    // Flying loops can wrap a long closing segment. If the projected point is
+    // near the character, accept that forward s even when it sits past the
+    // ground 40 yd window. The Sholazar seam otherwise stalls at s=7988.
+    if (flyingRoute_ && proj.dPerp <= 20.f && ahead > 0.05f &&
+        ahead < loop_.length() * 0.5f) {
+      sProg_ = proj.s;
+      return;
+    }
     // Monotonic: accept forward motion inside the search window only.
-    if (ahead > 0.05f && ahead <= 40.f)
+    if (ahead > 0.05f && ahead <= window)
       sProg_ = proj.s;
   }
 public:
@@ -589,6 +618,9 @@ public:
   void setMountEnabled(bool enabled) { mountEnabled_ = enabled; }
   bool mountEnabled() const { return mountEnabled_; }
   void setFlyingRoute(bool flying) { flyingRoute_ = flying; }
+  void setUndergroundFilter(GatherUndergroundFn filter) {
+    underground_ = std::move(filter);
+  }
   bool flyingRoute() const { return flyingRoute_; }
   FlightSubState flightState() const { return flightState_; }
   void setLoop(PatrolLoop loop) { loop_ = std::move(loop); }
@@ -710,14 +742,22 @@ public:
         (phase_ == GatherPhase::Remount && !travelRemount_) ||
         (phase_ == GatherPhase::GoToNode && targetGuid_ != 0 &&
          gatherHorizontal(obs.player.position, target_.position) <= 6.0f);
-    if (obs.player.gatherValid && obs.player.inCombat && atHarvestNode) {
+    const NearbyObject *closeAttacker =
+        findAttackingMob(obs.scan, obs.player.guid, obs.player.position);
+    const bool closeAggro =
+        closeAttacker &&
+        gatherDistance3d(obs.player.position, closeAttacker->position) <=
+            kGatherCloseAggroYards;
+    if (obs.player.gatherValid && obs.player.inCombat && atHarvestNode &&
+        closeAggro) {
       if (phase_ != GatherPhase::Combat) {
         resetHarvestFlags();
         enter(GatherPhase::Combat, now,
               "Combat at the harvest node; fighting the attacker.");
       }
     } else if (phase_ == GatherPhase::Combat &&
-               (!obs.player.gatherValid || !obs.player.inCombat)) {
+               (!obs.player.gatherValid || !obs.player.inCombat ||
+                !closeAggro)) {
       resetHarvestFlags();
       if (auto *live = targetGuid_ ? findNode(nodes, targetGuid_) : nullptr) {
         target_ = *live;
@@ -939,8 +979,23 @@ public:
                 kGatherArriveYards)
           arriveAtNode(now, obs);
         else if (!obs.flying && !obs.player.flying) {
-          cmd.goal = approach_.x || approach_.y ? approach_ : target_.position;
-          cmd.flying = false;
+          const float landFar =
+              gatherHorizontal(obs.player.position, target_.position);
+          if (landFar > kFlightLandFarYards) {
+            enter(GatherPhase::Takeoff, now,
+                  "Grounded far from the node; taking off to climb clear.");
+            cmd.phase = phase_;
+            cmd.ascend = true;
+            cmd.descend = false;
+            cmd.flying = false;
+            cmd.moving = true;
+            cmd.goal = {target_.position.x, target_.position.y,
+                        obs.player.position.z + 10.f};
+            cmd.status = "Grounded far from the node; taking off to climb clear.";
+          } else {
+            cmd.goal = approach_.x || approach_.y ? approach_ : target_.position;
+            cmd.flying = false;
+          }
         }
       }
     } else if (phase_ == GatherPhase::Patrol) {
@@ -1001,7 +1056,7 @@ public:
       cmd.interact = false;
       if (targetGuid_ && !findNode(nodes, targetGuid_)) {
         leaveNodeForTravel(now, obs, "Node lost; rejoining the loop.");
-      } else if (obs.player.gatherValid && !obs.player.mounted) {
+      } else if (obs.player.gatherValid && !stillMountedOrMiningForm(obs)) {
         enter(GatherPhase::Harvest, now, "Dismounted; harvesting.");
       } else if (now - phaseAt_ > kDismountTimeoutMs) {
         leaveNodeForTravel(now, obs, "Dismount timed out; rejoining the loop.");
@@ -1013,9 +1068,13 @@ public:
         cmd.mount = mountEnabled_;
         mountAt_ = now;
         ++mountTries_;
-        cmd.status = "Dismounting to harvest.";
+        cmd.status = target_.kind == NodeKind::Vein && !obs.player.mounted
+                         ? "Exiting Flight Form to mine."
+                         : "Dismounting to harvest.";
       } else {
-        cmd.status = "Waiting for dismount.";
+        cmd.status = target_.kind == NodeKind::Vein && !obs.player.mounted
+                         ? "Waiting for Flight Form to drop before mining."
+                         : "Waiting for dismount.";
       }
     }
 
@@ -1076,14 +1135,20 @@ public:
       // Face only after the stop gate. Turning before that keeps steering keys
       // down and the gather cast is cancelled by movement.
       cmd.faceNode = obs.harvestStopped;
-      if (obs.player.mounted) {
+      if (obs.player.mounted || miningNeedsFormExit(obs)) {
         if (mountEnabled_ && obs.player.gatherValid) {
-          enter(GatherPhase::Dismount, now, "Mounted at the node; dismounting.");
+          enter(GatherPhase::Dismount, now,
+                obs.player.mounted
+                    ? "Mounted at the node; dismounting."
+                    : "Exiting Flight Form before mining the vein.");
         } else if (now - phaseAt_ > kMountedWaitMs) {
           leaveNodeForTravel(now, obs,
                              "Still mounted; skipping the node and rejoining.");
         } else {
-          cmd.status = "Mounted; dismount to harvest.";
+          cmd.interact = false;
+          cmd.status = obs.player.mounted
+                           ? "Mounted; dismount to harvest."
+                           : "Flight Form; exit the form before mining.";
           cmd.phase = phase_;
           return cmd;
         }

@@ -1,3 +1,22 @@
+ICC Navigator 0.19.2 -- smooth cruise Z, fly-over approach, VMap climb, Land recovery
+
+CHANGES
+Cruise vertical control uses a 4.2 yd enter / 1.1 yd exit hysteresis and a
+short hold so Space/X no longer chatter. Node approach stays at
+max(currentZ, nodeZ+14) until within 22 yd horizontal. Flight raycasts loaded
+VMaps and climbs over hits. Grounded far-from-node Land takes off again.
+Flight ticks record the real 3D aim point. Distant aggro beyond 10 yd does
+not stop a node harvest; only a close attacker is fought. Flying progress
+wraps the closed-loop seam, and underground/cave nodes are skipped. Flight
+casts multi-ray VMap probes and samples terrain so cruise and node approach
+climb or steer around trees, then drop in on a clear landing point.
+Mining a vein exits Flight Form before the DLL harvest; herbs stay in
+Flight Form. After mining, Remount presses the form key once to take off.
+
+VERIFICATION
+Linux `bash check-linux.sh` is the regression gate for this version.
+Windows binaries are cross-compiled with Zig 0.13.0.
+
 ICC Navigator 0.19.1 -- Flight Form remount, nearest flying rejoin, held descend
 
 CHANGES

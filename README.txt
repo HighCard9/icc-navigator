@@ -1,3 +1,12 @@
+ICC NAVIGATOR 0.19.2 EXPERIMENTAL -- SMOOTH CRUISE AND SAFE NODE APPROACH
+Cruise uses vertical hysteresis instead of single-tick Space/X taps. Node
+approach stays at cruise altitude until close, climbs VMap obstacles, and
+takes off again if flight ends far from the node. Flight ticks log the real
+3D aim point. Distant aggro beyond 10 yards does not stop a node harvest.
+In-air pathing probes VMaps and terrain, climbs or sidesteps trees, and
+lands on a clear drop-in point. Mining a vein exits Flight Form first;
+herbs stay in Flight Form, then mining re-enters the form to take off.
+
 ICC NAVIGATOR 0.19.1 EXPERIMENTAL -- FLIGHT FORM AND FLYING REJOIN
 Flight Form counts as flight-ready even when mounted is false. Remount does
 not press the form key again. After harvest the navigator takes off toward

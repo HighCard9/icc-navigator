@@ -485,8 +485,9 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.pos = state.position;
   sample.facing = state.facing;
   sample.waypoint = lastMotionCmd.waypoint;
-  sample.aim = lastMotionCmd.aim;
-  sample.headingError = lastMotionCmd.headingError;
+  sample.aim = (gatherMode && flyingRoute) ? lastFlightCmd.aim : lastMotionCmd.aim;
+  sample.headingError = (gatherMode && flyingRoute) ? lastFlightCmd.headingError
+                                                    : lastMotionCmd.headingError;
   sample.forwardGate = lastMotionCmd.forwardGate;
   sample.unstickAttempts = lastMotionCmd.unstickAttempts;
   sample.stallMs = lastMotionCmd.stallMs;
@@ -494,6 +495,9 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.replanCount = moveDiag.replans();
   sample.replanReason = lastMotionCmd.replanReason;
   sample.vmapHit = lastMotionCmd.vmapHit;
+  if (gatherMode && flyingRoute && vmaps.lastHit().hit && sample.vmapHit.empty())
+    sample.vmapHit = vmaps.lastHit().model.empty() ? "flight obstacle"
+                                                   : vmaps.lastHit().model;
   sample.turnMethod = lastTurnMethod;
   sample.facingDelta = lastFacingDelta;
   sample.vmapJumpable = lastMotionCmd.vmapJumpable;
@@ -1416,6 +1420,25 @@ void gatherTick(WowClient &client, uint64_t now) {
   skills.mining = client.state.mining;
   skills.skinning = client.state.skinning;
   gather.setSkills(skills);
+  gather.setUndergroundFilter([&](Position node) {
+    if (!flyingRoute)
+      return false;
+    nav.prepare(node, 250.f);
+    Position ground{};
+    bool haveGround = nav.pick(node.x, node.y, node.z + 60.f, ground) ||
+                      nav.pick(node.x, node.y, node.z, ground);
+    if (haveGround && ground.z - node.z >= 8.f)
+      return true;
+    if (vmaps.loaded()) {
+      vmaps.prepare(node);
+      Position sky{node.x, node.y, node.z + 90.f};
+      Position nearNode{node.x, node.y, node.z + 1.2f};
+      auto hit = vmaps.raycast(sky, nearNode);
+      if (hit.hit && hit.point.z >= node.z + 6.f)
+        return true;
+    }
+    return false;
+  });
   refreshMobThreats(now);
   auto routeFn = [&](Position a, Position b) {
     refreshHarvestHeartbeat();
@@ -1518,10 +1541,10 @@ void gatherTick(WowClient &client, uint64_t now) {
     turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
   } else if (flyingRoute &&
              (client.state.flying || cmd.phase == GatherPhase::Takeoff ||
+              cmd.phase == GatherPhase::Descend ||
               ((cmd.phase == GatherPhase::Patrol ||
-                cmd.phase == GatherPhase::Rejoin ||
-                cmd.phase == GatherPhase::Descend) &&
-               (client.state.mounted || cmd.flying)))) {
+                cmd.phase == GatherPhase::Rejoin) &&
+               (client.state.mounted || client.state.canFly || cmd.flying)))) {
     motion.stop();
     gatherHasGoal = false;
     FlightCommand fly;
@@ -1530,22 +1553,162 @@ void gatherTick(WowClient &client, uint64_t now) {
     fly.headingError =
         flightHeadingError(client.state.position, cmd.goal, client.state.facing);
     fly.forward = cmd.moving && std::abs(fly.headingError) <= WasdSteering::kSharp;
-    if (gather.flightState() == FlightSubState::Land) {
-      fly.headingError = 0;
-      fly.forward = false;
-      fly.descend = client.state.flying || cmd.descend;
-    }
     fly.ascend = cmd.ascend;
-    fly.descend = gather.flightState() == FlightSubState::Land
-                      ? (client.state.flying || cmd.descend)
-                      : cmd.descend;
+    fly.descend = cmd.descend;
     fly.back = cmd.back;
     fly.mount = cmd.mount;
     fly.state = gather.flightState();
     fly.status = cmd.status;
+    lastMotionCmd.vmapHit.clear();
+    nav.prepare(client.state.position, 400.f);
+    float corridorTop = -1e9f;
+    bool haveCorridor = false;
+    const float nodeHoriz =
+        gather.targetGuid()
+            ? gatherHorizontal(client.state.position, gather.targetPosition())
+            : 1e9f;
+    auto noteCorridor = [&](float top) {
+      corridorTop = std::max(corridorTop, top);
+      haveCorridor = true;
+    };
+    if (vmaps.loaded())
+      vmaps.prepare(client.state.position);
+    for (int s = 1; s <= 8; ++s) {
+      const float t = float(s) / 8.f;
+      const float cx =
+          client.state.position.x + (fly.aim.x - client.state.position.x) * t;
+      const float cy =
+          client.state.position.y + (fly.aim.y - client.state.position.y) * t;
+      const float sideX = -(fly.aim.y - client.state.position.y);
+      const float sideY = fly.aim.x - client.state.position.x;
+      const float sideLen = std::sqrt(sideX * sideX + sideY * sideY);
+      const float ox = sideLen > 0.1f ? 8.f * sideX / sideLen : 0.f;
+      const float oy = sideLen > 0.1f ? 8.f * sideY / sideLen : 0.f;
+      const float samples[3][2] = {{cx, cy}, {cx + ox, cy + oy}, {cx - ox, cy - oy}};
+      for (const auto &xy : samples) {
+        Position ground{};
+        if (nav.pick(xy[0], xy[1], client.state.position.z + 40.f, ground) ||
+            nav.pick(xy[0], xy[1], client.state.position.z, ground))
+          noteCorridor(ground.z);
+        if (vmaps.loaded()) {
+          Position sky{xy[0], xy[1], client.state.position.z + 70.f};
+          Position low{xy[0], xy[1], client.state.position.z - 12.f};
+          auto canopy = vmaps.raycast(sky, low);
+          if (canopy.hit)
+            noteCorridor(canopy.point.z);
+        }
+      }
+    }
+    if (haveCorridor && nodeHoriz > kFlightApproachHorizYards) {
+      const float transit = corridorTop + kFlightSafeClearYards;
+      if (fly.aim.z + 1.f < transit) {
+        fly.aim.z = transit;
+        fly.ascend = client.state.position.z + 1.5f < transit;
+        fly.descend = false;
+      }
+    }
+    FlightProbeHit probes[18]{};
+    int probeCount = 0;
+    bool avoided = false;
+    if (vmaps.loaded()) {
+      const float aimYaw =
+          std::atan2(fly.aim.y - client.state.position.y,
+                     fly.aim.x - client.state.position.x);
+      const float yaws[] = {aimYaw, client.state.facing};
+      const float laterals[] = {0.f, 0.50f, -0.50f};
+      const float heights[] = {2.0f, 8.0f, 14.0f};
+      VmapHit nearestHit{};
+      for (float yaw : yaws) {
+        for (float lateral : laterals) {
+          for (float height : heights) {
+            if (probeCount >= 18)
+              break;
+            Position from = client.state.position;
+            from.z += height;
+            Position ahead{from.x + 34.f * std::cos(yaw + lateral),
+                           from.y + 34.f * std::sin(yaw + lateral), from.z};
+            auto hit = vmaps.raycast(from, ahead);
+            FlightProbeHit probe;
+            probe.hit = hit.hit;
+            probe.distance = hit.hit ? hit.distance : 1e9f;
+            probe.obstacleTop = hit.obstacleTop;
+            probe.lateral = lateral;
+            probe.vertical = height;
+            if (hit.hit) {
+              Position sample = flightCanopySample(hit.point, from);
+              Position sky{sample.x, sample.y, hit.point.z + 70.f};
+              Position low{sample.x, sample.y, hit.point.z - 4.f};
+              auto top = vmaps.raycast(sky, low);
+              if (top.hit)
+                probe.obstacleTop = std::max(probe.obstacleTop, top.point.z);
+              if (!nearestHit.hit || hit.distance < nearestHit.distance)
+                nearestHit = hit;
+            }
+            probes[probeCount++] = probe;
+          }
+        }
+      }
+      auto avoid = chooseFlightClearance(client.state.position, fly.aim,
+                                         client.state.facing, probes, probeCount);
+      if (avoid.blocked) {
+        avoided = true;
+        if (nearestHit.hit) {
+          nearestHit.obstacleTop = avoid.obstacleTop;
+          vmaps.rememberHit(nearestHit);
+        }
+        applyFlightAvoidance(fly, client.state.position, avoid);
+        lastMotionCmd.vmapHit = nearestHit.model.empty() ? "flight obstacle"
+                                                         : nearestHit.model;
+        moveDiag.event(now, "flight", fly.status);
+      } else {
+        VmapHit none{};
+        vmaps.rememberHit(none);
+      }
+    }
+    if (cmd.phase == GatherPhase::Descend && gather.targetGuid() &&
+        nodeHoriz <= kFlightApproachHorizYards) {
+      Position node = gather.targetPosition();
+      Position ring[9];
+      bool clear[9];
+      ring[0] = node;
+      clear[0] = true;
+      if (vmaps.loaded()) {
+        Position sky{node.x, node.y, node.z + 80.f};
+        Position low{node.x, node.y, node.z + 2.0f};
+        clear[0] = !vmaps.raycast(sky, low).hit;
+      }
+      for (int i = 0; i < 8; ++i) {
+        const float a = float(i) * 0.78539816f;
+        ring[i + 1] = {node.x + 3.0f * std::cos(a), node.y + 3.0f * std::sin(a),
+                       node.z};
+        clear[i + 1] = true;
+        if (vmaps.loaded()) {
+          Position sky{ring[i + 1].x, ring[i + 1].y, ring[i + 1].z + 80.f};
+          Position low{ring[i + 1].x, ring[i + 1].y, ring[i + 1].z + 2.0f};
+          clear[i + 1] = !vmaps.raycast(sky, low).hit;
+        }
+      }
+      Position drop = flightClearDropPoint(node, ring, clear, 9);
+      fly.aim.x = drop.x;
+      fly.aim.y = drop.y;
+    }
+    if (!avoided && gather.flightState() == FlightSubState::Land &&
+        client.state.flying) {
+      fly.headingError = 0;
+      fly.forward = false;
+      fly.descend = true;
+      fly.ascend = false;
+    } else {
+      fly.headingError = flightHeadingError(client.state.position, fly.aim,
+                                            client.state.facing);
+      fly.forward =
+          cmd.moving && std::abs(fly.headingError) <= WasdSteering::kSharp;
+    }
     headingError = fly.headingError;
     forward = fly.forward;
     lastFlightCmd = fly;
+    lastMotionCmd.aim = fly.aim;
+    lastMotionCmd.headingError = fly.headingError;
     commandFlightSteer(fly, client.state.facing, now);
     if (fly.mount)
       pulseMount();
@@ -1761,10 +1924,11 @@ void gatherTick(WowClient &client, uint64_t now) {
   }
   const bool flyingDrive =
       flyingRoute && (client.state.flying || cmd.phase == GatherPhase::Takeoff ||
+                      cmd.phase == GatherPhase::Descend ||
                       ((cmd.phase == GatherPhase::Patrol ||
-                        cmd.phase == GatherPhase::Rejoin ||
-                        cmd.phase == GatherPhase::Descend) &&
-                       (client.state.mounted || cmd.flying)));
+                        cmd.phase == GatherPhase::Rejoin) &&
+                       (client.state.mounted || client.state.canFly ||
+                        cmd.flying)));
   if (flyingDrive && !harvestHold) {
     // Flight keys were already posted above.
   } else if (!postSteer() && turnFallback > 0 && !harvestHold)

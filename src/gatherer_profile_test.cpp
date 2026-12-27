@@ -146,6 +146,85 @@ int main() {
   auto land = flight.descendTo(obs, {22, 0, 12}, 5200);
   assert(land.state == FlightSubState::Land && land.descend && !land.forward);
 
+  FlightController smooth;
+  FlightObservation cruiseObs;
+  cruiseObs.valid = true;
+  cruiseObs.flying = true;
+  cruiseObs.canFly = true;
+  cruiseObs.mounted = false;
+  cruiseObs.facing = 0;
+  int chatter = 0;
+  bool prevAsc = false, prevDsc = false;
+  for (int i = 0; i < 40; ++i) {
+    cruiseObs.position = {float(i), 0.f, 30.f + ((i % 2) ? 1.4f : -1.4f)};
+    auto step = smooth.steerToward(cruiseObs, {80.f, 0.f, 30.f}, 1000 + i * 50,
+                                   true);
+    if ((step.ascend && !prevAsc) || (step.descend && !prevDsc))
+      ++chatter;
+    prevAsc = step.ascend;
+    prevDsc = step.descend;
+  }
+  assert(chatter <= 2);
+
+  FlightObservation farObs = cruiseObs;
+  farObs.position = {0, 0, 40};
+  auto flyOver = smooth.descendTo(farObs, {180, 0, -20}, 4000);
+  assert(flyOver.state == FlightSubState::Descend);
+  assert(!flyOver.descend);
+  assert(flyOver.aim.z >= 40.f - 0.1f);
+
+  FlightCommand climb;
+  climb.aim = {40, 0, 20};
+  flightClimbOver(climb, 12.f, 28.f);
+  assert(climb.ascend && !climb.descend && climb.aim.z >= 42.f);
+
+  FlightObservation grounded = farObs;
+  grounded.flying = false;
+  grounded.position = {10, 0, -60};
+  auto recover = smooth.descendTo(grounded, {160, 0, -70}, 5000);
+  assert(recover.state == FlightSubState::Takeoff);
+  assert(recover.ascend && !recover.descend);
+
+  FlightProbeHit probes[3]{};
+  probes[0].hit = true;
+  probes[0].distance = 11.f;
+  probes[0].obstacleTop = 36.f;
+  probes[0].lateral = 0.f;
+  probes[1].hit = true;
+  probes[1].distance = 12.f;
+  probes[1].obstacleTop = 34.f;
+  probes[1].lateral = 0.5f;
+  probes[2].hit = false;
+  probes[2].distance = 1e9f;
+  probes[2].lateral = -0.5f;
+  auto avoid = chooseFlightClearance({0, 0, 22}, {40, 0, 22}, 0, probes, 3);
+  assert(avoid.blocked);
+  assert(avoid.yawBias < -0.1f);
+  FlightCommand steered;
+  steered.aim = {40, 0, 22};
+  applyFlightAvoidance(steered, {0, 0, 22}, avoid);
+  assert(steered.aim.y < -1.f);
+  assert(steered.ascend || std::abs(avoid.yawBias) > 0.1f);
+  FlightProbeHit cruiseHit[3]{};
+  cruiseHit[0].hit = true;
+  cruiseHit[0].distance = 14.f;
+  cruiseHit[0].obstacleTop = 18.f;
+  cruiseHit[0].lateral = 0.f;
+  cruiseHit[1].hit = true;
+  cruiseHit[1].distance = 15.f;
+  cruiseHit[1].obstacleTop = 18.f;
+  cruiseHit[1].lateral = 0.5f;
+  cruiseHit[2].hit = false;
+  cruiseHit[2].lateral = -0.5f;
+  auto cruiseAvoid =
+      chooseFlightClearance({0, 0, 20}, {60, 0, 20}, 0, cruiseHit, 3);
+  assert(cruiseAvoid.blocked && cruiseAvoid.yawBias < -0.1f);
+  assert(flightTransitAltitude(20.f, 4.f, 28.f) >= 42.f);
+  Position ring[2] = {{10, 0, 4}, {13, 0, 4}};
+  bool clearDrop[2] = {false, true};
+  auto drop = flightClearDropPoint({10, 0, 4}, ring, clearDrop, 2);
+  assert(std::abs(drop.x - 13.f) < 0.01f);
+
   std::cout << "PASS: GathererProfile XML, Sholazar flying route, 12340 flight "
                "flags, takeoff/cruise/arrival/stuck/descend\n";
 }

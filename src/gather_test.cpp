@@ -6,6 +6,7 @@
 #include "gather_nodes.h"
 #include "movement_diag.h"
 #include "nearby_objects.h"
+#include "gatherer_profile.h"
 #include "patrol_loop.h"
 #include "routed_patrol.h"
 #include <cassert>
@@ -324,7 +325,8 @@ int main() {
   nearFight.setProfession(GatherProfession::Herbalism);
   NearbySnapshot nearScan;
   nearScan.valid = true;
-  nearScan.objects = {herb(33, 1617, at(10, 0))};
+  nearScan.objects = {herb(33, 1617, at(10, 0)),
+                      hostile(93, at(5.2f, 0.4f), 1)};
   player.position = at(4.5f, 0);
   player.inCombat = false;
   player.health = 100;
@@ -353,7 +355,8 @@ int main() {
   goneNode.setProfession(GatherProfession::Herbalism);
   NearbySnapshot goneScan;
   goneScan.valid = true;
-  goneScan.objects = {herb(34, 1617, at(4, 0))};
+  goneScan.objects = {herb(34, 1617, at(4, 0)),
+                      hostile(94, at(3.4f, 0.3f), 1)};
   player.position = at(3, 0);
   player.inCombat = false;
   obs = {player, goneScan};
@@ -1720,6 +1723,215 @@ int main() {
   auto goal = rejoinGather.patrolGoal();
   assert(gatherDistance3d(player.position, goal) < 80.f);
 
+  // Distant aggro at a harvest node is ignored: keep the DLL harvest and leave.
+  GatherController farAggro;
+  farAggro.setLoop(loop);
+  farAggro.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot farAggroScan;
+  farAggroScan.valid = true;
+  farAggroScan.objects = {herb(301, 1617, at(4, 0)),
+                          hostile(95, at(20, 0), 1)};
+  player.position = at(3, 0);
+  player.guid = 1;
+  player.inCombat = true;
+  player.mounted = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.gatherValid = true;
+  obs = {player, farAggroScan};
+  obs.harvestStopped = true;
+  farAggro.start(0, player.position);
+  farAggro.step(obs, 10, route, pick);
+  auto distantTick = farAggro.step(obs, 40, route, pick);
+  assert(farAggro.phase() == GatherPhase::Harvest);
+  assert(!distantTick.attack);
+  player.facing = std::atan2(0.f - player.position.y, 4.f - player.position.x);
+  obs.player = player;
+  distantTick = farAggro.step(obs, 80, route, pick);
+  assert(farAggro.phase() == GatherPhase::Harvest);
+  assert(distantTick.interact || distantTick.faceNode);
+
+  // Close aggro on top of the player still fights.
+  GatherController closeAggro;
+  closeAggro.setLoop(loop);
+  closeAggro.setProfession(GatherProfession::Herbalism);
+  NearbySnapshot closeAggroScan;
+  closeAggroScan.valid = true;
+  closeAggroScan.objects = {herb(302, 1617, at(4, 0)),
+                            hostile(96, at(4.2f, 0.5f), 1)};
+  player.position = at(3, 0);
+  player.inCombat = true;
+  obs = {player, closeAggroScan};
+  obs.harvestStopped = true;
+  closeAggro.start(0, player.position);
+  closeAggro.step(obs, 10, route, pick);
+  auto closeAggroTick = closeAggro.step(obs, 40, route, pick);
+  assert(closeAggro.phase() == GatherPhase::Combat);
+  assert(closeAggroTick.attack && closeAggroTick.attackGuid == 96);
+  player.inCombat = false;
+
+  // Flying progress must wrap the Sholazar seam instead of orbiting wp1.
+  GatherController seam;
+  auto sholazarProfile = loadGathererProfileFile("data/routes/sholazar_flying.xml");
+  PatrolLoop sholazar;
+  assert(applyGathererProfile(sholazarProfile, sholazar));
+  seam.setLoop(sholazar);
+  seam.setFlyingRoute(true);
+  seam.setMountEnabled(true);
+  player.position = {4718.56f, 4339.783f, 41.7f};
+  player.flying = true;
+  player.canFly = true;
+  player.mounted = false;
+  player.inCombat = false;
+  obs = {player, {}};
+  obs.scan.valid = true;
+  obs.flying = true;
+  seam.start(0, player.position);
+  seam.step(obs, 10, route, pick);
+  player.position = {4821.723f, 4173.634f, 7.2f};
+  obs.player = player;
+  seam.step(obs, 80, route, pick);
+  assert(seam.progress() < 80.f);
+  auto seamGoal = seam.patrolGoal();
+  assert(gatherHorizontal(player.position, seamGoal) > 8.f);
+  player.position = {4804.31f, 4196.179f, 9.8f};
+  obs.player = player;
+  seam.step(obs, 140, route, pick);
+  assert(seam.progress() > 20.f);
+
+  // Underground / cave nodes are ignored on flying routes.
+  GatherController cave;
+  cave.setLoop(flyLoop);
+  cave.setFlyingRoute(true);
+  cave.setProfession(GatherProfession::Mining);
+  cave.setUndergroundFilter([](Position node) { return node.z < -40.f; });
+  NearbySnapshot caveScan;
+  caveScan.valid = true;
+  caveScan.objects = {herb(401, 1731, at(20, 0, -80)),
+                      herb(402, 1731, at(24, 0, 4))};
+  caveScan.objects[0].goType = 3;
+  caveScan.objects[1].goType = 3;
+  player.position = at(8, 0, 30);
+  player.flying = true;
+  player.canFly = true;
+  obs = {player, caveScan};
+  obs.flying = true;
+  cave.start(0, player.position);
+  cave.step(obs, 10, route, pick);
+  cave.step(obs, 40, route, pick);
+  assert(cave.targetGuid() == 402);
+
+  // Flight Form must drop before mining, stay on for herbs, then re-enter.
+  GatherController mineForm;
+  mineForm.setLoop(flyLoop);
+  mineForm.setFlyingRoute(true);
+  mineForm.setProfession(GatherProfession::Mining);
+  mineForm.setMountEnabled(true);
+  NearbySnapshot mineFormScan;
+  mineFormScan.valid = true;
+  mineFormScan.objects = {herb(501, 1731, at(20, 0, 4))};
+  mineFormScan.objects[0].goType = 3;
+  player.position = at(20, 0, 4);
+  player.facing = 0;
+  player.mounted = false;
+  player.canFly = true;
+  player.flying = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.inCombat = false;
+  player.gatherValid = true;
+  obs = {player, mineFormScan};
+  obs.harvestStopped = true;
+  obs.flying = false;
+  mineForm.start(0, player.position);
+  auto mineTick = mineForm.step(obs, 10, route, pick);
+  if (mineForm.phase() == GatherPhase::Takeoff ||
+      mineForm.phase() == GatherPhase::Descend ||
+      mineForm.phase() == GatherPhase::GoToNode) {
+    mineTick = mineForm.step(obs, 40, route, pick);
+  }
+  assert(mineForm.phase() == GatherPhase::Dismount);
+  assert(mineTick.mount);
+  assert(!mineTick.interact);
+  player.canFly = false;
+  obs.player = player;
+  mineTick = mineForm.step(obs, 80, route, pick);
+  assert(mineForm.phase() == GatherPhase::Harvest);
+  assert(!mineTick.mount);
+  player.facing = std::atan2(0.f - player.position.y, 20.f - player.position.x);
+  obs.player = player;
+  mineTick = mineForm.step(obs, 120, route, pick);
+  if (!mineTick.interact)
+    mineTick = mineForm.step(obs, 150, route, pick);
+  assert(mineTick.interact || mineForm.harvestAttempted());
+  player.castingSpellId = 2575;
+  obs.player = player;
+  mineForm.step(obs, 180, route, pick);
+  player.castingSpellId = 0;
+  player.lootOpen = true;
+  obs.player = player;
+  mineForm.step(obs, 220, route, pick);
+  player.lootOpen = false;
+  mineFormScan.objects.clear();
+  obs.scan = mineFormScan;
+  obs.player = player;
+  mineTick = mineForm.step(obs, 280, route, pick);
+  assert(mineForm.phase() == GatherPhase::Remount);
+  assert(mineTick.mount);
+  player.canFly = true;
+  obs.player = player;
+  mineTick = mineForm.step(obs, 340, route, pick);
+  assert(mineForm.phase() == GatherPhase::Takeoff ||
+         mineForm.phase() == GatherPhase::Patrol);
+  assert(!mineTick.mount);
+
+  GatherController herbForm;
+  herbForm.setLoop(flyLoop);
+  herbForm.setFlyingRoute(true);
+  herbForm.setProfession(GatherProfession::Herbalism);
+  herbForm.setMountEnabled(true);
+  NearbySnapshot herbFormScan;
+  herbFormScan.valid = true;
+  herbFormScan.objects = {herb(502, 1618, at(20, 0, 4))};
+  player.position = at(20, 0, 4);
+  player.mounted = false;
+  player.canFly = true;
+  player.flying = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  obs = {player, herbFormScan};
+  obs.harvestStopped = true;
+  obs.flying = false;
+  herbForm.start(0, player.position);
+  auto herbTick = herbForm.step(obs, 10, route, pick);
+  if (herbForm.phase() != GatherPhase::Harvest)
+    herbTick = herbForm.step(obs, 40, route, pick);
+  assert(herbForm.phase() == GatherPhase::Harvest);
+  assert(!herbTick.mount);
+  player.facing = std::atan2(0.f - player.position.y, 20.f - player.position.x);
+  obs.player = player;
+  herbTick = herbForm.step(obs, 80, route, pick);
+  if (!herbTick.interact)
+    herbTick = herbForm.step(obs, 110, route, pick);
+  assert(herbTick.interact || herbForm.harvestAttempted());
+  assert(player.canFly);
+  player.castingSpellId = 2366;
+  obs.player = player;
+  herbForm.step(obs, 140, route, pick);
+  player.castingSpellId = 0;
+  player.lootOpen = true;
+  obs.player = player;
+  herbForm.step(obs, 180, route, pick);
+  player.lootOpen = false;
+  herbFormScan.objects.clear();
+  obs.scan = herbFormScan;
+  obs.player = player;
+  herbTick = herbForm.step(obs, 240, route, pick);
+  assert(herbForm.phase() != GatherPhase::Remount);
+  assert(!herbTick.mount);
+  assert(herbForm.phase() == GatherPhase::Takeoff ||
+         herbForm.phase() == GatherPhase::Patrol);
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
@@ -1730,5 +1942,7 @@ int main() {
                "harvest despawn completion, far patrol join, travel "
                "remount backoff, 3D harvest range, out-of-range step-closer, "
                "DLL retry backoff, airborne route hold, tick-gap heartbeat, "
-               "and flying takeoff/descend/remount transitions\n";
+               "flying takeoff/descend/remount transitions, and ignoring "
+               "distant aggro during node harvest, Sholazar seam wrap, "
+               "underground node filtering, and Flight Form exit before mining\n";
 }

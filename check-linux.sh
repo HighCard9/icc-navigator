@@ -77,5 +77,7 @@ g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collisio
 .checks/gather_loop_nav_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collision.cpp src/vmap_obstacle_test.cpp vendor/Detour/Source/*.cpp -o .checks/vmap_obstacle_test
 .checks/vmap_obstacle_test
+g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collision.cpp src/flight_vmap_test.cpp vendor/Detour/Source/*.cpp -o .checks/flight_vmap_test
+.checks/flight_vmap_test
 g++ -std=c++17 -O2 -I vendor/Detour/Include src/navigation.cpp src/vmap_collision.cpp src/mob_avoid_test.cpp vendor/Detour/Source/*.cpp -o .checks/mob_avoid_test
 .checks/mob_avoid_test
