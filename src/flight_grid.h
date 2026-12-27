@@ -111,22 +111,23 @@ class FlightGrid {
         if (vmaps->raycast(probe[0], probe[1]).hit)
           return FlightOccupied;
       }
-      // Hollow WMO boxes are empty at the center. Odd ray parity to +X
-      // marks the interior so a path cannot shortcut through the volume.
-      int crossings = 0;
-      Position from = center;
-      const Position farPoint{center.x + 220.f, center.y, center.z};
-      for (int hop = 0; hop < 8; ++hop) {
-        const auto hit = vmaps->raycast(from, farPoint);
-        if (!hit.hit)
-          break;
-        ++crossings;
-        from = hit.point;
-        from.x += 0.2f;
-        if (from.x >= farPoint.x)
-          break;
-      }
-      if (crossings % 2 == 1)
+      // A lone wall or fence has odd parity on just one side. Require
+      // evidence of an enclosed volume on both sides of this cell.
+      auto oddCrossings = [&](float direction) {
+        Position from = center;
+        const Position end{center.x + direction * 220.f, center.y, center.z};
+        for (int hop = 0; hop < 8; ++hop) {
+          const auto hit = vmaps->raycast(from, end);
+          if (!hit.hit)
+            return hop % 2 != 0;
+          from = hit.point;
+          from.x += direction * 0.2f;
+          if (direction * (end.x - from.x) <= 0)
+            return (hop + 1) % 2 != 0;
+        }
+        return false;
+      };
+      if (oddCrossings(1.f) && oddCrossings(-1.f))
         return FlightOccupied;
     }
     return unknown ? FlightUnknown : FlightFree;
