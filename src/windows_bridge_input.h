@@ -1,6 +1,7 @@
 #pragma once
 #include "windows_client.h"
 #include "bridge_protocol.h"
+#include "bridge_safety.h"
 #include "harvest_bridge.h"
 #include "harvest_attach.h"
 #include "windows_right_click.h"
@@ -298,13 +299,33 @@ public:
     harvestOnlyPending_ = false;
     return ok;
   }
-  void command(bool forward, int dx) {
+  bool mouseReady() const {
+    return shared_ && bridgeRead(shared_->run) &&
+           bridgeRead(shared_->mouseTotal) == bridgeRead(shared_->appliedMouse);
+  }
+  bool forwardRequested() const {
+    return shared_ && (bridgeRead(shared_->forward) & MoveW);
+  }
+  void command(bool forward, int dx, int dy = 0, bool up = false,
+               bool down = false, bool back = false) {
     if (!shared_ || !bridgeRead(shared_->run))
       return;
-    InterlockedExchange(&shared_->forward, forward);
-    if (dx)
-      InterlockedExchangeAdd(&shared_->mouseTotal, dx);
+    LONG keys = back ? MoveBack : forward ? MoveW : 0;
+    if (up != down)
+      keys |= up ? MoveUp : MoveDown;
+    InterlockedExchange(&shared_->forward, keys);
+    if ((dx || dy) && mouseReady()) {
+      const auto packet = bridgeMousePacket(bridgeRead(shared_->mouseTotal), dx, dy);
+      InterlockedExchange(&shared_->mouseTotal, LONG(packet));
+    }
     InterlockedExchange(&shared_->heartbeat, GetTickCount());
+  }
+  void pulseKey(int vk) {
+    if (!shared_ || !bridgeRead(shared_->run) || vk <= 0 || vk >= 256 ||
+        bridgeRead(shared_->interactPulse) != bridgeRead(shared_->interactApplied))
+      return;
+    setInteractVk(vk);
+    pulseInteract();
   }
   void setInteractVk(int vk) {
     if (!shared_)
@@ -452,7 +473,7 @@ public:
            L" fault=" + std::to_wstring(bridgeRead(shared_->fault)) +
            L" win32_error=" + std::to_wstring(bridgeRead(shared_->winError)) +
            L" queued=" + std::to_wstring(bridgeRead(shared_->queued)) +
-           L" mouse_total=" +
+           L" mouse_packet=" +
            std::to_wstring(bridgeRead(shared_->appliedMouse)) +
            L" control_bits=" +
            std::to_wstring(bridgeRead(shared_->controlBits)) + L" mouse_mode=" +
