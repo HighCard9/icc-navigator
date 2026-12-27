@@ -545,12 +545,20 @@ inline FlightAvoidChoice chooseFlightClearance(Position player, Position aim,
   out.clearZ = std::max(aim.z, out.obstacleTop + kFlightSafeClearYards);
   const bool leftClear = !left || left->distance > nearest + 6.f;
   const bool rightClear = !right || right->distance > nearest + 6.f;
+  const float leftDist = left ? left->distance : 1e9f;
+  const float rightDist = right ? right->distance : 1e9f;
+  // A Sholazar crown sits far above cruise. Climbing into it stalls; steer
+  // around the trunk unless the hit is a low ridge that can be hopped.
+  const bool tallCanopy = out.obstacleTop > player.z + 8.f;
   if (leftClear && !rightClear)
     out.yawBias = 0.55f;
   else if (rightClear && !leftClear)
     out.yawBias = -0.55f;
-  if (std::abs(out.yawBias) < 0.01f || out.obstacleTop > player.z + 6.f ||
-      (center && center->vertical >= 7.f))
+  else if (tallCanopy)
+    out.yawBias = leftDist >= rightDist ? 0.55f : -0.55f;
+  if (!tallCanopy &&
+      (std::abs(out.yawBias) < 0.01f || out.obstacleTop > player.z + 2.f ||
+       (center && center->vertical >= 7.f)))
     out.climb = true;
   (void)facing;
   return out;
@@ -560,8 +568,8 @@ inline void applyFlightAvoidance(FlightCommand &cmd, Position player,
                                  const FlightAvoidChoice &avoid) {
   if (!avoid.blocked)
     return;
-  cmd.aim.z = std::max(cmd.aim.z, avoid.clearZ);
   if (avoid.climb) {
+    cmd.aim.z = std::max(cmd.aim.z, avoid.clearZ);
     cmd.ascend = true;
     cmd.descend = false;
   }

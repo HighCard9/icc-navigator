@@ -177,8 +177,11 @@ int main() {
   FlightCommand approach;
   approach.aim = {55.f, 0.f, 18.f};
   applyFlightAvoidance(approach, player, avoid);
-  assert(approach.ascend || std::abs(avoid.yawBias) > 0.1f);
-  assert(approach.aim.z >= 52.f || std::abs(approach.aim.y) > 1.f);
+  assert(!avoid.climb);
+  assert(std::abs(avoid.yawBias) > 0.1f);
+  assert(!approach.ascend);
+  assert(std::abs(approach.aim.y) > 1.f);
+  assert(approach.aim.z < 30.f);
 
   Position cruisePlayer{0.f, 0.f, 20.f};
   FlightProbeHit cruiseProbes[9]{};
@@ -189,7 +192,9 @@ int main() {
   FlightCommand cruise;
   cruise.aim = {60.f, 0.f, 20.f};
   applyFlightAvoidance(cruise, cruisePlayer, cruiseAvoid);
-  assert(cruise.ascend || std::abs(cruise.aim.y) > 1.f);
+  assert(!cruiseAvoid.climb);
+  assert(std::abs(cruise.aim.y) > 1.f);
+  assert(cruise.aim.z < 32.f);
 
   Position node{20.f, 0.f, 0.f};
   Position ring[9];
@@ -215,6 +220,8 @@ int main() {
   assert(canopyWorld.columnTop(node.x, node.y, node.z) > 30.f);
   assert(!canopyWorld.landingColumnClear(node));
   assert(canopyWorld.cruiseAltitude(node.x, node.y, node.z) > 40.f);
+  assert(std::abs(canopyWorld.lowCruiseAltitude(node.x, node.y, node.z) -
+                  kFlightCruiseClearYards) < 0.2f);
   assert(!canopyWorld.cruiseSegmentClear({0.f, 0.f, 8.f}, {40.f, 0.f, 8.f}));
   assert(!flightCanCommitLand(2.f, 97.f));
   assert(flightCanCommitLand(2.f, 6.f));

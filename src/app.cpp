@@ -493,7 +493,7 @@ int currentFault() {
   return backgroundMouse ? backgroundInput.fault() : wasdInput.fault();
 }
 void refreshHarvestHeartbeat() {
-  if (gatherMode)
+  if (gatherMode || backgroundMouse)
     backgroundInput.heartbeat();
 }
 void refreshWasdHeartbeat() {
@@ -1758,6 +1758,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     lastSpatialHit = {};
     lastCorridor = {};
     nav.prepare(client.state.position, 400.f);
+    refreshHarvestHeartbeat();
     world.prewarm(client.state.position);
     if (gatherHorizontal(client.state.position, fly.aim) <= 250.f)
       world.prewarm(fly.aim);
@@ -1777,8 +1778,10 @@ void gatherTick(WowClient &client, uint64_t now) {
       corridorTop = std::max(corridorTop, top);
       haveCorridor = true;
     };
-    if (vmaps.loaded())
+    if (vmaps.loaded()) {
       vmaps.prepare(client.state.position);
+      refreshHarvestHeartbeat();
+    }
     Position sampleAim = fly.aim;
     const float sampleSpan =
         gatherHorizontal(client.state.position, sampleAim);
@@ -1790,8 +1793,7 @@ void gatherTick(WowClient &client, uint64_t now) {
                     (sampleAim.y - client.state.position.y) * scale;
     }
     for (int s = 1; s <= 8; ++s) {
-      if ((s & 1) == 0)
-        refreshHarvestHeartbeat();
+      refreshHarvestHeartbeat();
       const float t = float(s) / 8.f;
       const float cx =
           client.state.position.x + (sampleAim.x - client.state.position.x) * t;
@@ -1809,7 +1811,7 @@ void gatherTick(WowClient &client, uint64_t now) {
             nav.pick(xy[0], xy[1], client.state.position.z, ground))
           noteCorridor(ground.z);
         const float cruise =
-            world.cruiseAltitude(xy[0], xy[1], client.state.position.z);
+            world.lowCruiseAltitude(xy[0], xy[1], client.state.position.z);
         if (cruise > -1e8f)
           noteCorridor(cruise - kFlightCruiseClearYards);
         else {
@@ -1821,11 +1823,17 @@ void gatherTick(WowClient &client, uint64_t now) {
       }
     }
     if (haveCorridor && nodeHoriz > kFlightApproachHorizYards) {
+      // Keep the approach on the low cruise lane. Raising transit to a
+      // canopy crown sent Descend climbing into Sholazarhugecanopy_Tree03.
       const float transit = corridorTop + kFlightCruiseClearYards;
-      if (fly.aim.z + 1.f < transit) {
+      if (fly.aim.z + 1.f < transit &&
+          transit <= client.state.position.z + 6.f) {
         fly.aim.z = transit;
         fly.ascend = client.state.position.z + 1.5f < transit;
         fly.descend = false;
+      } else if (fly.aim.z > client.state.position.z + 6.f) {
+        fly.aim.z = client.state.position.z;
+        fly.ascend = false;
       }
     }
     FlightProbeHit probes[18]{};
@@ -1970,8 +1978,9 @@ void gatherTick(WowClient &client, uint64_t now) {
         fly.state != FlightSubState::Land &&
         fly.state != FlightSubState::Takeoff) {
       auto floorFn = [&](float x, float y) {
+        refreshHarvestHeartbeat();
         const float spatialFloor =
-            world.cruiseAltitude(x, y, client.state.position.z);
+            world.lowCruiseAltitude(x, y, client.state.position.z);
         if (spatialFloor > -1e8f)
           return spatialFloor;
         Position ground{};
@@ -2011,14 +2020,26 @@ void gatherTick(WowClient &client, uint64_t now) {
       fly.forward = fly.descend = false;
       fly.ascend = true;
       fly.headingError = 0.8f;
+      bool canopySnag = !lastMotionCmd.vmapHit.empty();
       if (vmaps.loaded()) {
         Position up = client.state.position;
-        up.z += 12.f;
-        if (vmaps.raycast(client.state.position, up).hit) {
-          fly.ascend = false;
-          fly.descend = true;
-          fly.status = "Canopy overhead; backing out and easing down.";
-        }
+        up.z += 16.f;
+        canopySnag = canopySnag || vmaps.raycast(client.state.position, up).hit;
+        const auto band =
+            world.columnBand(client.state.position.x, client.state.position.y,
+                             client.state.position.z);
+        canopySnag = canopySnag || (band.underCanopy &&
+                                   client.state.position.z + 4.f < band.canopyTop);
+      }
+      if (canopySnag) {
+        fly.ascend = false;
+        const float low =
+            world.lowCruiseAltitude(client.state.position.x,
+                                    client.state.position.y,
+                                    client.state.position.z);
+        fly.descend = low < -1e8f || client.state.position.z > low + 2.f;
+        fly.status = "Canopy snag; backing out under the crown.";
+        moveDiag.event(now, "flight", fly.status);
       }
     } else if (!avoided && fly.state == FlightSubState::Land &&
                client.state.flying) {
@@ -2548,7 +2569,7 @@ void movementTick() {
     }
   }
   client->poll();
-  if (gatherMode)
+  if (gatherMode || backgroundMouse)
     refreshHarvestHeartbeat();
   if (gatherMode) {
     if (client->state.valid && !client->state.health) {
@@ -2733,6 +2754,7 @@ void movementTick() {
     }
     log(L"Turn response observed. Starting route and checking "
         L"forward progress.");
+    refreshHarvestHeartbeat();
   }
   if (!followerStarted) {
     if (RouteFollower::horizontal(client->state.position, warmupPosition) >
@@ -2753,6 +2775,7 @@ void movementTick() {
           stopMovement(L"Flying patrol loop is missing.");
           return;
         }
+        refreshHarvestHeartbeat();
         moveDiag.event(now, "state", "gather started on flying loop");
       } else {
         if (!routedPatrol.complete)

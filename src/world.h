@@ -245,6 +245,13 @@ public:
     return band;
   }
 
+  float lowCruiseAltitude(float x, float y, float hintZ = 0) {
+    const auto band = columnBand(x, y, hintZ);
+    if (!band.known)
+      return -1e9f;
+    return band.terrain + kFlightCruiseClearYards;
+  }
+
   float cruiseAltitude(float x, float y, float hintZ = 0) {
     const auto band = columnBand(x, y, hintZ);
     if (!band.known)

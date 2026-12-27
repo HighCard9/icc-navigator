@@ -222,11 +222,13 @@ int main() {
   auto avoid = chooseFlightClearance({0, 0, 22}, {40, 0, 22}, 0, probes, 3);
   assert(avoid.blocked);
   assert(avoid.yawBias < -0.1f);
+  assert(!avoid.climb);
   FlightCommand steered;
   steered.aim = {40, 0, 22};
   applyFlightAvoidance(steered, {0, 0, 22}, avoid);
   assert(steered.aim.y < -1.f);
-  assert(steered.ascend || std::abs(avoid.yawBias) > 0.1f);
+  assert(!steered.ascend);
+  assert(steered.aim.z < 30.f);
   FlightProbeHit cruiseHit[3]{};
   cruiseHit[0].hit = true;
   cruiseHit[0].distance = 14.f;
