@@ -75,13 +75,14 @@ static void writeBoxModel(const fs::path &path, float sx, float sy, float sz,
 
 static void writeSpawnTile(const fs::path &dir, int mapId, const char *model,
                            float x, float y, float z, float x0, float y0,
-                           float z0, float x1, float y1, float z1) {
+                           float z0, float x1, float y1, float z1,
+                           float yaw = 0, float scale = 1) {
   fs::create_directories(dir);
   char tree[32], tile[40];
   std::snprintf(tree, sizeof(tree), "%03d.vmtree", mapId);
   int gx = int(32.0f - x / 533.33333333f);
   int gy = int(32.0f - y / 533.33333333f);
-  int tx = 63 - gx, ty = 63 - gy;
+  int tx = gy, ty = gx;
   std::snprintf(tile, sizeof(tile), "%03d_%02d_%02d.vmtile", mapId, tx, ty);
   {
     std::ofstream f(dir / tree, std::ios::binary);
@@ -95,7 +96,7 @@ static void writeSpawnTile(const fs::path &dir, int mapId, const char *model,
            node = 0;
   uint16_t adt = 0;
   float pos[3] = {kHalf - x, kHalf - y, z};
-  float rot[3] = {0, 0, 0}, scale = 1;
+  float rot[3] = {0, yaw, 0};
   float bmin[3] = {kHalf - x1, kHalf - y1, z0};
   float bmax[3] = {kHalf - x0, kHalf - y0, z1};
   f.write(reinterpret_cast<char *>(&n), 4);
@@ -229,6 +230,21 @@ int main() {
   applyFlightAvoidance(steered, player, sideAvoid);
   assert(steered.aim.y < -1.f);
 
+  // Off-diagonal Northrend tile. Test axis order, rotation and scale.
+  const fs::path ridge = root / "ridge";
+  writeBoxModel(ridge / "stone.vmo", 0,0,0,-1,-3,0,1,3,4);
+  writeSpawnTile(ridge,571,"stone",4900,4100,-90,0,0,0,0,0,0,90,2);
+  VmapCollision rotated;
+  assert(rotated.load(ridge,571,error));
+  Position center{4900,4100,-86};
+  rotated.prepare(center);
+  assert(rotated.covered(center));
+  auto face = rotated.raycast({4880,4100,-86},center);
+  assert(face.hit && std::abs(face.distance - 14.f) < .01f);
+  for (int i=0; i<25; ++i) rotated.prepare({float(-9000+i*550),200,0});
+  assert(rotated.loadedTiles() <= 25 && !rotated.covered(center));
+  rotated.prepare(center);
+  assert(rotated.raycast({4880,4100,-86},center).hit);
   fs::remove_all(root);
   std::cout << "PASS: VMap tree/canopy avoidance on node approach and cruise, "
                "lateral steer, and clear-sky drop-in\n";
