@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "camera_steps.h"
 #include <initializer_list>
 #include "windows_right_click.h"
 
@@ -15,7 +16,7 @@ class ForegroundInput {
   ULONGLONG heartbeat_ = 0;
   unsigned desired_ = 0, held_ = 0;
   int heldTurn_ = 0;
-  int pendingMouse_ = 0;
+  CameraSteps camera_;
   int turnKey_ = 0;
   int interactVk_ = 'G', interactPhase_ = 0, jumpPhase_ = 0;
   int mountVk_ = 0, mountPhase_ = 0;
@@ -27,9 +28,10 @@ class ForegroundInput {
   }
   static bool key(unsigned bit, bool down) {
     INPUT input{};
-    if (bit == 1) {
+    if (bit != 2) {
       input.type = INPUT_KEYBOARD;
-      input.ki.wScan = 0x11; // Physical W, with no dependency on text input.
+      // Physical W, Space, X and S.
+      input.ki.wScan = bit == 1 ? 0x11 : bit == 4 ? 0x39 : bit == 8 ? 0x2d : 0x1f;
       input.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP);
     } else {
       input.type = INPUT_MOUSE;
@@ -39,7 +41,7 @@ class ForegroundInput {
   }
   bool apply(unsigned want) {
     bool ok = true;
-    for (unsigned bit : {1u, 2u})
+    for (unsigned bit : {1u, 4u, 8u, 16u, 2u})
       if ((held_ & bit) && !(want & bit)) {
         if (key(bit, false))
           held_ &= ~bit;
@@ -48,7 +50,7 @@ class ForegroundInput {
       }
     if (!ok)
       return false;
-    for (unsigned bit : {2u, 1u})
+    for (unsigned bit : {2u, 1u, 4u, 8u, 16u})
       if ((want & bit) && !(held_ & bit)) {
         if (key(bit, true))
           held_ |= bit;
@@ -59,7 +61,7 @@ class ForegroundInput {
   }
   void worker() {
     for (;;) {
-      WaitForSingleObject(wake_, 20);
+      WaitForSingleObject(wake_, 12);
       AcquireSRWLockExclusive(&lock_);
       if (shuttingDown_) {
         apply(0);
@@ -73,7 +75,10 @@ class ForegroundInput {
           fault_ = 3;
         else if (foreground != pid_)
           fault_ = 1;
-        else if (GetTickCount64() - heartbeat_ > 250)
+        else if (GetTickCount64() - heartbeat_ >
+                 ((desired_ == 2 && held_ == 2 && !camera_.left &&
+                   !turnKey_ && !heldTurn_ && !mountPhase_ && !interactPhase_ &&
+                   !clickPhase_ && !jumpPhase_) ? 1200u : 250u))
           fault_ = 2;
         else if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU) |
                   GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_LWIN) |
@@ -106,20 +111,23 @@ class ForegroundInput {
           sendTurn(wantTurn > 0 ? VK_LEFT : VK_RIGHT, true);
         heldTurn_ = wantTurn;
       }
-      if (enabled_ && pendingMouse_ && (held_ & 2)) {
+      if (enabled_ && camera_.left && (held_ & 2)) {
+        int dx = 0, dy = 0;
         INPUT input{};
         input.type = INPUT_MOUSE;
-        input.mi.dx = pendingMouse_;
         input.mi.dwFlags = MOUSEEVENTF_MOVE;
-        if (SendInput(1, &input, sizeof(input)) != 1) {
-          fault_ = 4;
-          enabled_ = false;
-          apply(0);
+        if (camera_.next(dx, dy)) {
+          input.mi.dx = dx;
+          input.mi.dy = dy;
+          if (SendInput(1, &input, sizeof(input)) != 1) {
+            fault_ = 4;
+            enabled_ = false;
+            apply(0);
+          }
         }
-        pendingMouse_ = 0;
-      } else if (!enabled_ || !pendingMouse_) {
-        pendingMouse_ = 0;
       }
+      if (!enabled_)
+        camera_ = {};
       if (enabled_ && clickPhase_ == 1) {
         const bool resumeRight = (desired_ & 2) != 0;
         if (held_ & 2) {
@@ -222,7 +230,8 @@ public:
   }
   bool begin(DWORD pid) {
     if (!thread_ || !foregroundIs(pid) ||
-        ((GetAsyncKeyState('W') | GetAsyncKeyState(VK_LBUTTON) |
+        ((GetAsyncKeyState('W') | GetAsyncKeyState('S') | GetAsyncKeyState('X') |
+          GetAsyncKeyState(VK_SPACE) | GetAsyncKeyState(VK_LBUTTON) |
           GetAsyncKeyState(VK_RBUTTON)) &
          0x8000))
       return false;
@@ -240,7 +249,7 @@ public:
       window_ = window;
       fault_ = 0;
       desired_ = 2; // Hold right mouse before enabling forward movement.
-      pendingMouse_ = 0;
+      camera_ = {};
       interactPhase_ = jumpPhase_ = mountPhase_ = clickPhase_ = 0;
       heartbeat_ = GetTickCount64();
       enabled_ = true;
@@ -248,10 +257,24 @@ public:
     ReleaseSRWLockExclusive(&lock_);
     return ready;
   }
-  void command(bool forward, int mousePixels) {
+  bool forwardRequested() {
+    AcquireSRWLockShared(&lock_);
+    bool forward = enabled_ && (desired_ & 1);
+    ReleaseSRWLockShared(&lock_);
+    return forward;
+  }
+  bool mouseReady() {
+    AcquireSRWLockShared(&lock_);
+    bool ready = enabled_ && !camera_.left;
+    ReleaseSRWLockShared(&lock_);
+    return ready;
+  }
+  void command(bool forward, int mousePixels, int dy = 0, bool up = false,
+               bool down = false, bool back = false) {
     AcquireSRWLockExclusive(&lock_);
-    desired_ = (forward ? 1 : 0) | 2;
-    pendingMouse_ = mousePixels;
+    desired_ = 2 | (back ? 16 : forward ? 1 : 0) | (up ? 4 : down ? 8 : 0);
+    if (mousePixels || dy)
+      camera_.start(mousePixels, dy);
     heartbeat_ = GetTickCount64();
     ReleaseSRWLockExclusive(&lock_);
     SetEvent(wake_);
@@ -260,7 +283,7 @@ public:
     AcquireSRWLockExclusive(&lock_);
     desired_ = (forward ? 1 : 0) | 2;
     turnKey_ = turn;
-    pendingMouse_ = 0;
+    camera_ = {};
     heartbeat_ = GetTickCount64();
     ReleaseSRWLockExclusive(&lock_);
     SetEvent(wake_);
@@ -351,7 +374,7 @@ public:
     AcquireSRWLockExclusive(&lock_);
     enabled_ = false;
     desired_ = 0;
-    pendingMouse_ = 0;
+    camera_ = {};
     turnKey_ = 0;
     if (heldTurn_) {
       INPUT input{};
