@@ -139,11 +139,16 @@ int main() {
   obs.position = {20, 0, 40};
   obs.flying = true;
   obs.mounted = true;
-  auto descend = flight.descendTo(obs, {22, 0, 12}, 5000);
+  // Changing the requested phase must not cancel a timed recovery.
+  auto during = flight.descendTo(obs, {22, 0, 12}, 5000);
+  assert(during.state == FlightSubState::StuckRecover && during.back &&
+         during.ascend && !during.descend);
+  const auto resumeAt = 4300 + kFlightRecoverMs;
+  auto descend = flight.descendTo(obs, {22, 0, 12}, resumeAt);
   assert(descend.state == FlightSubState::Descend && descend.descend);
 
   obs.position = {22, 0, 16};
-  auto land = flight.descendTo(obs, {22, 0, 12}, 5200);
+  auto land = flight.descendTo(obs, {22, 0, 12}, resumeAt + 200);
   assert(land.state == FlightSubState::Land && land.descend && !land.forward);
 
   FlightController smooth;
