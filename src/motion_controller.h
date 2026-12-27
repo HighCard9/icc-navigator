@@ -6,6 +6,7 @@
 #include "outdoor_recovery.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -49,9 +50,40 @@ class MotionController {
   bool wantProgress_ = false;
   float lastHeading_ = 0;
   bool haveHeading_ = false;
-  OutdoorUnstick unstick_;
-  Position unstickAnchor_{};
-  bool haveUnstickAnchor_ = false;
+  std::function<bool(Position, Position)> terrainClear_;
+  struct Recovery {
+    enum Stage { Track, Escape, Hop } stage = Track;
+    Position anchor{}, escape{};
+    uint64_t since = 0, until = 0, nextJump = 0, focusUntil = 0;
+    bool sampling = false;
+    int attempts = 0;
+  } recovery_;
+  bool clearChord(Navigation &nav, Position a, Position b, float margin) const {
+    return (!terrainClear_ || terrainClear_(a, b)) &&
+           nav.walkableSegment(a, b, margin);
+  }
+  static Position aheadOf(Position p, float yaw, float dist) {
+    return {p.x + dist * std::cos(yaw), p.y + dist * std::sin(yaw), p.z};
+  }
+  bool landingClear(Navigation *nav, VmapCollision *vmaps,
+                    const ClientState &s) const {
+    if (!nav || !vmaps || !vmaps->loaded() || s.falling || s.flying ||
+        s.swimming || swimming_ || snapLeg_)
+      return false;
+    Position end = aheadOf(s.position, s.facing, 3.2f);
+    Position landing;
+    if (!nav->pick(end.x, end.y, end.z, landing) ||
+        std::abs(landing.z - s.position.z) > .85f || nav->waterAt(landing) ||
+        !clearChord(*nav, s.position, landing, .32f))
+      return false;
+    // Check both head clearance across the arc and the landing column.
+    Position top = landing;
+    top.z += 3.f;
+    Position feet = landing;
+    feet.z += .1f;
+    return vmaps->segmentClear(s.position, landing, 2.7f) &&
+           !vmaps->raycast(top, feet).hit;
+  }
   bool haveDetour_ = false;
   float detourYaw_ = 0;
   bool swimming_ = false;
@@ -130,7 +162,7 @@ class MotionController {
     float h2 = std::atan2(c.y - b.y, c.x - b.x);
     return std::abs(RouteFollower::angle(h2 - h1));
   }
-  Position lookahead(Position from, const Proj &pr) const {
+  Position lookahead(Position from, const Proj &pr, float cap = 1e9f) const {
     if (points_.empty())
       return from;
     if (next_ >= points_.size())
@@ -145,8 +177,17 @@ class MotionController {
     // A 4.5-6 yd outdoor carrot cut 90-degree bends into trunks and walls.
     if (bend > 0.55f && distCorner < 5.5f)
       look = std::min(look, std::max(1.15f, distCorner * 0.50f));
-    if (remain < look)
-      look = remain;
+    // Dense polylines may hide a sharp turn behind several short straight
+    // edges. Stop at the first such corner rather than crossing its inside.
+    for (size_t k = pr.seg + 1; k + 1 < points_.size() &&
+         prefix_[k] < pr.s + look; ++k) {
+      const float ahead = prefix_[k] - pr.s;
+      if (ahead > 1.15f && bendAt(k) > .72f) {
+        look = ahead;
+        break;
+      }
+    }
+    look = std::min({look, remain, cap});
     float left = look;
     Position cursor = pr.point;
     size_t i = pr.seg;
@@ -188,7 +229,13 @@ class MotionController {
 
 public:
   void setOutdoor(bool outdoor) { outdoor_ = outdoor; }
-  void noteFocusChange(uint64_t now) { unstick_.noteFocusChange(now); }
+  void setTerrainClear(std::function<bool(Position, Position)> fn) {
+    terrainClear_ = std::move(fn);
+  }
+  void noteFocusChange(uint64_t now) {
+    recovery_.focusUntil = now + 500;
+    recovery_.sampling = false;
+  }
   bool swimming() const { return swimming_; }
   void setSnapLeg(bool snap) { snapLeg_ = snap; }
   void setStartSnap(float snap) { startSnap_ = std::max(0.f, snap); }
@@ -203,7 +250,7 @@ public:
     if (reason == lastReplanCause_ && reasonWindowAt_ && now >= reasonWindowAt_ &&
         now - reasonWindowAt_ < 10000) {
       if (reasonCount_ >= 3) {
-        unstick_.kick(now);
+        recovery_.sampling = false;
         return false;
       }
       ++reasonCount_;
@@ -223,7 +270,7 @@ public:
   void stop() {
     active_ = false;
     wantProgress_ = false;
-    unstick_.reset();
+    recovery_ = {};
   }
   float distanceToRoute(Position p) const { return project(p).dist; }
   Position pursuitTarget(Position from) const {
@@ -241,8 +288,8 @@ public:
     bestAlong_ = -1e9f;
     active_ = !points.empty();
     wantProgress_ = false;
-    unstick_.reset();
-    haveUnstickAnchor_ = false;
+    recovery_ = {};
+    haveDetour_ = false;
     haveHeading_ = false;
     snapLeg_ = false;
     offRouteSince_ = 0;
@@ -269,7 +316,10 @@ public:
     haveProgressPos_ = true;
     lastReplanAt_ = now;
     active_ = !points.empty();
-    unstick_.suppressJumpUntil(now + 1000);
+    haveHeading_ = haveDetour_ = false;
+    recovery_.stage = Recovery::Track;
+    recovery_.sampling = false;
+    recovery_.nextJump = std::max(recovery_.nextJump, now + 1000);
     if (active_)
       skipBehindAlongTrack(s.position);
   }
@@ -352,37 +402,61 @@ public:
     if (snapLeg_ && next_ > 1)
       snapLeg_ = false;
 
-    // Unstick owns the tick while a jump/sidestep is running.
-    float unstickError = 0;
-    bool unstickForward = false;
-    swimming_ = outdoor_ && nav && nav->waterAt(s.position);
+    swimming_ = outdoor_ && (s.swimming || (nav && nav->waterAt(s.position)));
     d.swimming = swimming_;
-    if (unstick_.active()) {
-      unstick_.step(s.position, s.facing, true, 0.f, now, unstickError,
-                    unstickForward, swimming_);
-      d.headingError = unstickError;
-      d.forward = unstickForward;
-      d.turn = std::abs(d.headingError) > 0.04f
-                   ? (d.headingError > 0 ? 1 : -1)
-                   : 0;
-      d.jump = unstick_.consumeJump();
-      d.unstickAttempts = unstick_.attempts();
-      d.stallMs = unstick_.lastStallMs();
-      d.stallDisp = unstick_.lastStallDisp();
-      d.forwardGate = "unstick maneuver";
-      wantProgress_ = d.forward;
-      if (!points_.empty()) {
-        d.aim = lookahead(s.position, pr);
+    auto &r = recovery_;
+    if (outdoor_ && r.stage != Recovery::Track) {
+      d.unstickAttempts = r.attempts;
+      if (r.stage == Recovery::Hop) {
+        if (now < r.until) {
+          d.aim = r.escape;
+          d.aimSet = d.forward = wantProgress_ = true;
+          d.forwardGate = "clearing low obstacle";
+          return d;
+        }
+        r.stage = Recovery::Track;
+        progressTime_ = now;
+      } else {
+        d.aim = r.escape;
         d.aimSet = true;
+        if (now >= r.until || RouteFollower::horizontal(s.position, r.escape) < .55f ||
+            !nav || !clearChord(*nav, s.position, r.escape, 0)) {
+          r.stage = Recovery::Track;
+          d.forwardGate = "blocked ground corridor";
+          return recover("Unstick maneuver finished; rebuild the route.");
+        }
+        const float yaw = std::atan2(r.escape.y - s.position.y, r.escape.x - s.position.x);
+        d.headingError = RouteFollower::angle(yaw - s.facing);
+        d.turn = std::abs(d.headingError) > .04f ? (d.headingError > 0 ? 1 : -1) : 0;
+        d.forward = std::abs(d.headingError) < .25f;
+        wantProgress_ = d.forward;
+        d.forwardGate = "cleared side exit";
+        return d;
       }
-      if (unstick_.consumeFinished()) {
-        d.replan = outdoor_;
-        d.replanReason = "Unstick maneuver finished; rebuild the route.";
-      }
-      return d;
     }
 
     Position pursuit = lookahead(s.position, pr);
+    if (outdoor_ && nav && !swimming_ && !snapLeg_ && !s.falling) {
+      // Prefer clearance but preserve valid narrow paths. Re-sample along
+      // the polyline, never by shortening a chord through a blocked bend.
+      bool visible = false;
+      for (float margin : {.30f, 0.f}) {
+        for (float cap : {3.3f, 2.f, 1.15f, .65f}) {
+          Position candidate = lookahead(s.position, pr, cap);
+          if (clearChord(*nav, s.position, candidate, margin)) {
+            pursuit = candidate;
+            visible = true;
+            break;
+          }
+        }
+        if (visible) break;
+      }
+      if (!visible) {
+        d.forwardGate = "blocked ground corridor";
+        wantProgress_ = false;
+        return recover("No visible ground route ahead.");
+      }
+    }
     d.aim = pursuit;
     d.aimSet = true;
     float rawHeading =
@@ -451,7 +525,7 @@ public:
       VmapHit hit = waist.hit ? waist : (pathWaist.hit ? pathWaist : knee);
       if (hit.hit) {
         auto high = probe(s.facing, look, VmapCollision::kJumpClearYards);
-        hit.jumpable = knee.hit && !waist.hit && !high.hit;
+        hit.jumpable = knee.hit && !waist.hit && !pathWaist.hit && !high.hit;
         hit.obstacleTop = hit.jumpable ? knee.point.z : hit.point.z;
         vmaps->rememberHit(hit);
         d.vmapHit = hit.model;
@@ -468,7 +542,9 @@ public:
           d.headingError = RouteFollower::angle(detourYaw_ - s.facing);
           d.turn = d.headingError > 0 ? 1 : -1;
           auto stepClear = probe(detourYaw_, 1.4f, VmapCollision::kWaistYards);
-          d.forward = std::abs(d.headingError) < 0.28f && !stepClear.hit;
+          d.forward = std::abs(d.headingError) < 0.28f && !stepClear.hit &&
+                      nav && clearChord(*nav, s.position,
+                          aheadOf(s.position, detourYaw_, 1.4f), 0);
           d.forwardGate = "vmap obstacle: steer around";
         } else {
           haveDetour_ = false;
@@ -479,53 +555,60 @@ public:
       }
     }
 
-    // Jump/unstick only after W was actually allowed and the character is
-    // aligned. Mesh-edge or lookahead blocks alone must not hop.
+    // Only count aligned, commanded movement. A failed turn, a focus
+    // transition and a snap leg must never trigger a blind jump.
     if (outdoor_) {
-      float dummyErr = d.headingError;
-      bool dummyFwd = d.forward;
-      if (unstick_.step(s.position, s.facing, d.forward, d.headingError, now,
-                        dummyErr, dummyFwd, swimming_)) {
-        d.headingError = dummyErr;
-        d.forward = dummyFwd;
-        d.turn = std::abs(d.headingError) > 0.04f
-                     ? (d.headingError > 0 ? 1 : -1)
-                     : 0;
-        d.jump = unstick_.consumeJump();
-        if (d.jump && (tallVmap || swimming_)) {
-          d.jump = false;
-          d.jumpReason.clear();
-        }
-        if (swimming_) {
-          d.forwardGate = "swimming; surface heading";
-          d.jump = false;
-        }
-        if (d.jump)
-          d.jumpReason = unstick_.lastJumpReason();
-        d.unstickAttempts = unstick_.attempts();
-        d.stallMs = unstick_.lastStallMs();
-        d.stallDisp = unstick_.lastStallDisp();
-        d.forwardGate = d.jump ? "unstick jump" : "unstick sidestep";
-        wantProgress_ = d.forward;
-        haveUnstickAnchor_ = true;
-        unstickAnchor_ = s.position;
-        if (!d.aimSet && !points_.empty()) {
-          d.aim = pursuit;
-          d.aimSet = true;
-        }
-        return d;
+      const bool tracking = d.forward && !s.falling && !swimming_ &&
+          !snapLeg_ && now >= r.focusUntil && std::abs(d.headingError) < .35f;
+      if (!tracking || !r.sampling ||
+          RouteFollower::horizontal(s.position, r.anchor) >= .5f) {
+        if (pr.s > bestAlong_ + .18f) r.attempts = 0;
+        r.sampling = tracking;
+        r.since = now;
+        r.anchor = s.position;
       }
-      d.unstickAttempts = unstick_.attempts();
-      d.stallMs = unstick_.lastStallMs();
-      d.stallDisp = unstick_.lastStallDisp();
-    } else if (!outdoor_) {
-      // Indoor keeps the original hard mesh stop via the caller.
-    }
-
-    if (haveUnstickAnchor_ &&
-        RouteFollower::horizontal(s.position, unstickAnchor_) > 2.2f) {
-      unstick_.reset();
-      haveUnstickAnchor_ = false;
+      d.stallMs = float(now - r.since);
+      d.stallDisp = RouteFollower::horizontal(s.position, r.anchor);
+      d.unstickAttempts = r.attempts;
+      if (tracking && d.stallMs >= 550 && !tallVmap) {
+        haveHeading_ = false;
+        d.forwardGate = "stall: re-aiming along route";
+      }
+      if (tracking && d.stallMs >= 900) {
+        r.sampling = false;
+        d.unstickAttempts = ++r.attempts;
+        if (d.vmapJumpable && now >= r.nextJump && landingClear(nav, vmaps, s)) {
+          r.stage = Recovery::Hop;
+          r.escape = aheadOf(s.position, s.facing, 3.2f);
+          r.until = now + 450;
+          r.nextJump = now + 2500;
+          d.jump = true;
+          d.jumpReason = "confirmed low obstacle and clear landing";
+          d.forwardGate = "jump";
+          return d;
+        }
+        d.forward = wantProgress_ = false;
+        d.forwardGate = "blocked ground corridor";
+        // Positive / negative angles alternate on repeated attempts.
+        if (nav && r.attempts <= 3) {
+          for (float offset : {1.1f, -1.1f, 2.1f, -2.1f}) {
+            const float turn = r.attempts % 2 ? offset : -offset;
+            Position end = aheadOf(s.position, s.facing + turn, 2.f), exit;
+            if (!nav->pick(end.x, end.y, end.z, exit) ||
+                std::abs(exit.z - s.position.z) > 1.5f || nav->waterAt(exit) ||
+                !clearChord(*nav, s.position, exit, .25f))
+              continue;
+            r.stage = Recovery::Escape;
+            r.until = now + 1050;
+            r.escape = d.aim = exit;
+            d.headingError = turn;
+            d.turn = turn > 0 ? 1 : -1;
+            d.forwardGate = "unstick sidestep";
+            return d;
+          }
+        }
+        return recover("Unstick: no safe side exit; rebuild the route.");
+      }
     }
 
     if (pr.s > bestAlong_ + 0.18f) {
@@ -543,7 +626,7 @@ public:
     if (swimming_ && d.forward)
       d.forwardGate = "swimming; surface heading";
     if (wasSwimming_ && !swimming_)
-      unstick_.suppressJumpUntil(now + 700);
+      r.nextJump = std::max(r.nextJump, now + 700);
     wasSwimming_ = swimming_;
 
     const uint64_t progressLimit =
