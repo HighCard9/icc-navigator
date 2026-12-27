@@ -13,6 +13,7 @@ class PostMessageWasdInput {
   DWORD pid_ = 0, lastError_ = 0;
   bool shutdown_ = false, enabled_ = false;
   bool wantW_ = false, wantA_ = false, wantD_ = false;
+  bool wantSpace_ = false, wantDescend_ = false, wantBack_ = false;
   int interactPhase_ = 0, jumpPhase_ = 0, mountPhase_ = 0, fault_ = 0;
   uint64_t heartbeat_ = 0, sent_ = 0;
   bool haveFocus_ = false, focused_ = false;
@@ -75,6 +76,7 @@ class PostMessageWasdInput {
   bool release() {
     enabled_ = false;
     wantW_ = wantA_ = wantD_ = false;
+    wantSpace_ = wantDescend_ = wantBack_ = false;
     interactPhase_ = jumpPhase_ = mountPhase_ = 0;
     if (!sameTarget()) {
       keys_.reset();
@@ -125,7 +127,9 @@ class PostMessageWasdInput {
           }
           haveFocus_ = true;
           focused_ = focused;
-          if (!fault_ && !keys_.apply(post, wantW_, wantA_, wantD_)) {
+          if (!fault_ && !keys_.applyFlight(post, wantW_, wantA_, wantD_,
+                                            wantSpace_, wantDescend_,
+                                            wantBack_)) {
             fault_ = 4;
             release();
           } else if (!fault_ && interactPhase_ == 1) {
@@ -204,6 +208,7 @@ public:
     lastError_ = 0;
     sent_ = 0;
     wantW_ = wantA_ = wantD_ = false;
+    wantSpace_ = wantDescend_ = wantBack_ = false;
     interactPhase_ = jumpPhase_ = mountPhase_ = 0;
     heartbeat_ = GetTickCount64();
     haveFocus_ = false;
@@ -236,11 +241,18 @@ public:
     ReleaseSRWLockExclusive(&lock_);
   }
   void command(bool w, bool a, bool d) {
+    commandFlight(w, a, d, false, false, false);
+  }
+  void commandFlight(bool w, bool a, bool d, bool space, bool descend,
+                     bool back) {
     AcquireSRWLockExclusive(&lock_);
     if (enabled_) {
       wantW_ = w;
       wantA_ = a && !d;
       wantD_ = d && !a;
+      wantSpace_ = space && !descend;
+      wantDescend_ = descend && !space;
+      wantBack_ = back;
       heartbeat_ = GetTickCount64();
     }
     ReleaseSRWLockExclusive(&lock_);
@@ -370,7 +382,9 @@ public:
              std::to_wstring(lastError_) + L" fault=" + std::to_wstring(fault_) +
              L" w=" + std::to_wstring(keys_.wHeld()) + L" a=" +
              std::to_wstring(keys_.aHeld()) + L" d=" +
-             std::to_wstring(keys_.dHeld()) + L" release_pending=" +
+             std::to_wstring(keys_.dHeld()) + L" space=" +
+             std::to_wstring(keys_.spaceHeld()) + L" descend=" +
+             std::to_wstring(keys_.descendHeld()) + L" release_pending=" +
              std::to_wstring(keys_.held());
     ReleaseSRWLockShared(&lock_);
     return s;

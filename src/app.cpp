@@ -15,6 +15,8 @@
 #include "marrowgar.h"
 #include "windows_overlay.h"
 #include "gather.h"
+#include "gatherer_profile.h"
+#include "flight.h"
 #include "harvest_bridge.h"
 #include "harvest_attach.h"
 #include "harvest_retry.h"
@@ -59,7 +61,7 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               SHOW_NAVMESH = 148, HARVEST_DLL = 149, ADVANCED = 150,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
               TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
-              MOUNT_KEY = 157;
+              MOUNT_KEY = 157, SHOLAZAR = 158;
 constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
@@ -110,6 +112,8 @@ MotionController motion;
 MotionCommand lastMotionCmd;
 GatherController gather;
 PatrolLoop patrol;
+bool flyingRoute = false;
+FlightCommand lastFlightCmd;
 RoutedPatrolLoop routedPatrol;
 MovementDiag moveDiag;
 uint64_t unreachableSince = 0;
@@ -192,6 +196,18 @@ void commandSteer(bool forward, int mousePixels, float facing, float headingErro
     backgroundInput.command(forward, mousePixels);
   else
     keyboard.command(forward, mousePixels);
+}
+void commandFlightSteer(const FlightCommand &fly, float facing, uint64_t now) {
+  lastFlightCmd = fly;
+  if (postSteer()) {
+    auto keys =
+        wasdSteering.step(facing, fly.headingError, fly.forward, false, now);
+    wasdInput.commandFlight(keys.w, keys.a, keys.d, fly.ascend, fly.descend,
+                            fly.back);
+  } else if (backgroundMouse)
+    backgroundInput.command(fly.forward, 0);
+  else
+    keyboard.command(fly.forward, 0);
 }
 void log(const std::wstring &s);
 void pulseInteract() {
@@ -492,6 +508,16 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.lateralOffset = lastMotionCmd.lateralOffset;
   sample.rightClick = rightClick;
   sample.mounted = state.mounted;
+  sample.flying = state.flying;
+  sample.canFly = state.canFly;
+  sample.falling = state.falling;
+  sample.pitch = state.pitch;
+  sample.flightState = gatherMode && flyingRoute
+                           ? flightSubStateName(gather.flightState())
+                           : "";
+  sample.dist3d = lastFlightCmd.dist3d;
+  sample.ascend = lastFlightCmd.ascend;
+  sample.descend = lastFlightCmd.descend;
   sample.casting = state.castingSpellId != 0;
   sample.channeling = state.channelSpellId != 0;
   sample.lootOpen = state.lootOpen;
@@ -532,7 +558,11 @@ void recordMovementTick(uint64_t now, const ClientState &state,
        << " channeling=" << (sample.channeling ? 1 : 0)
        << " loot_open=" << (sample.lootOpen ? 1 : 0)
        << " target_present=" << (sample.targetPresent ? 1 : 0)
-       << " saw_cast=" << (sample.sawCast ? 1 : 0);
+       << " saw_cast=" << (sample.sawCast ? 1 : 0)
+       << " flying=" << (sample.flying ? 1 : 0)
+       << " pitch=" << sample.pitch
+       << " flight=" << sample.flightState
+       << " dist3d=" << sample.dist3d;
   navigatorLog().write("tick", line.str());
 }
 HWND child(const wchar_t *type, const wchar_t *text, int id, DWORD style = 0) {
@@ -908,7 +938,8 @@ void movementControls() {
   for (int id :
        {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH, EXPORT,
         ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305,
-        LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, PROFESSION,
+        LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, SHOLAZAR,
+        PROFESSION,
         INTERACT_KEY, MOUNT_KEY, HARVEST_DLL, TOGGLE_HERBS, TOGGLE_MINING,
         TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
@@ -1190,7 +1221,7 @@ bool maybeReplanForMobs(WowClient &client, Position dest, uint64_t now) {
   return applyLiveRoute(client, dest, now, true);
 }
 void snapPatrolToMesh() {
-  if (!nav.mesh())
+  if (flyingRoute || !nav.mesh())
     return;
   std::vector<Position> snapped;
   for (auto p : patrol.points()) {
@@ -1253,6 +1284,45 @@ void startGather() {
     return;
   }
   applyGatherToggles();
+  gather.setFlyingRoute(flyingRoute);
+  if (flyingRoute) {
+    interactVk = readInteractVk();
+    mountVk = readMountVk();
+    if (mountVk <= 0) {
+      stopMovement(L"Flying routes need a mount key bound to a flying mount.");
+      return;
+    }
+    gather.setLoop(patrol);
+    gather.setMountEnabled(true);
+    keyboard.setInteractVk(interactVk);
+    wasdInput.setInteractVk(interactVk);
+    backgroundInput.setInteractVk(interactVk);
+    keyboard.setMountVk(mountVk);
+    wasdInput.setMountVk(mountVk);
+    backgroundInput.setMountVk(mountVk);
+    gatherMode = true;
+    dpsMode = false;
+    movementPid = client.pid;
+    movementGuid = client.state.guid;
+    harvestViaDll = true;
+    harvestAttachAt = 0;
+    harvestAttachFails = 0;
+    ensureHarvestBridge(client, GetTickCount64());
+    countdownUntil = GetTickCount64() + 5000;
+    armed = true;
+    gatherHasGoal = false;
+    lastFlightCmd = {};
+    movementControls();
+    movementStatus =
+        L"Flying gather starts in 5 seconds. Bind a flying mount to the mount "
+        L"key, keep X as Sit/Descend, and Space as Jump/Ascend. F8 stops.";
+    SetWindowTextW(movementLabel, movementStatus.c_str());
+    log(movementStatus);
+    moveDiag.reset(movementModeName());
+    moveDiag.event(GetTickCount64(), "flight",
+                   "flying gather route armed; ground navmesh skipped");
+    return;
+  }
   snapPatrolToMesh();
   routedPatrol = planRoutedPatrol(nav, patrol);
   if (!routedPatrol.drawn.points().empty())
@@ -1322,12 +1392,17 @@ void gatherTick(WowClient &client, uint64_t now) {
   obs.player = client.state;
   if (scan)
     obs.scan = *scan;
-  obs.swimming = nav.waterAt(client.state.position);
+  obs.swimming = client.state.movementValid ? client.state.swimming
+                                            : nav.waterAt(client.state.position);
   static Position lastGatherPos{};
   static uint64_t lastGatherPosAt = 0;
-  obs.falling = lastGatherPosAt && now > lastGatherPosAt &&
-                now - lastGatherPosAt <= 400 &&
-                lastGatherPos.z - client.state.position.z >= 1.2f;
+  obs.falling = client.state.movementValid
+                    ? client.state.falling
+                    : (lastGatherPosAt && now > lastGatherPosAt &&
+                       now - lastGatherPosAt <= 400 &&
+                       lastGatherPos.z - client.state.position.z >= 1.2f);
+  obs.flying = client.state.flying;
+  obs.pitch = client.state.pitch;
   obs.dllHarvestResult = dllHarvestResult;
   obs.dllHarvestGuid = dllHarvestGuid;
   dllHarvestGate.noteTarget(gather.targetGuid());
@@ -1441,6 +1516,32 @@ void gatherTick(WowClient &client, uint64_t now) {
                    cmd.face.x - client.state.position.x) -
         client.state.facing);
     turn = std::abs(headingError) > 0.04f ? (headingError > 0 ? 1 : -1) : 0;
+  } else if (flyingRoute &&
+             (client.state.flying || cmd.phase == GatherPhase::Takeoff ||
+              ((cmd.phase == GatherPhase::Patrol ||
+                cmd.phase == GatherPhase::Rejoin ||
+                cmd.phase == GatherPhase::Descend) &&
+               (client.state.mounted || cmd.flying)))) {
+    motion.stop();
+    gatherHasGoal = false;
+    FlightCommand fly;
+    fly.aim = cmd.goal;
+    fly.dist3d = gatherDistance3d(client.state.position, cmd.goal);
+    fly.headingError =
+        flightHeadingError(client.state.position, cmd.goal, client.state.facing);
+    fly.forward = cmd.moving && std::abs(fly.headingError) <= WasdSteering::kSharp;
+    fly.ascend = cmd.ascend;
+    fly.descend = cmd.descend;
+    fly.back = cmd.back;
+    fly.mount = cmd.mount;
+    fly.state = gather.flightState();
+    fly.status = cmd.status;
+    headingError = fly.headingError;
+    forward = fly.forward;
+    lastFlightCmd = fly;
+    commandFlightSteer(fly, client.state.facing, now);
+    if (fly.mount)
+      pulseMount();
   } else if (cmd.moving) {
     if (cmd.phase == GatherPhase::Patrol) {
       const bool airborne =
@@ -1596,7 +1697,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   static Position stallMark{};
   static Position stallAnchor{};
   static uint64_t stallAnchorAt = 0;
-  const bool stalled = lastMotionCmd.stallMs >= 900.f &&
+  const bool stalled = !flyingRoute && lastMotionCmd.stallMs >= 900.f &&
                        lastMotionCmd.stallDisp < 0.5f &&
                        std::abs(headingError) < 0.35f &&
                        lastMotionCmd.vmapHit.empty() &&
@@ -1651,7 +1752,15 @@ void gatherTick(WowClient &client, uint64_t now) {
     if (!cmd.faceNode)
       headingError = 0;
   }
-  if (!postSteer() && turnFallback > 0 && !harvestHold)
+  const bool flyingDrive =
+      flyingRoute && (client.state.flying || cmd.phase == GatherPhase::Takeoff ||
+                      ((cmd.phase == GatherPhase::Patrol ||
+                        cmd.phase == GatherPhase::Rejoin ||
+                        cmd.phase == GatherPhase::Descend) &&
+                       (client.state.mounted || cmd.flying)));
+  if (flyingDrive && !harvestHold) {
+    // Flight keys were already posted above.
+  } else if (!postSteer() && turnFallback > 0 && !harvestHold)
     keyboard.commandTurn(forward, headingError > 0 ? 1 : -1);
   else
     commandSteer(forward, dx, client.state.facing, headingError, now,
@@ -2083,16 +2192,26 @@ void movementTick() {
       dpsDriver.begin(client->state, now);
     else if (gatherMode) {
       refreshHarvestHeartbeat();
-      if (!routedPatrol.complete)
-        routedPatrol = planRoutedPatrol(nav, patrol);
-      refreshHarvestHeartbeat();
-      if (!routedPatrol.complete ||
-          !gather.start(now, client->state.position)) {
-        stopMovement(L"Closed routed patrol loop is missing.");
-        return;
+      if (flyingRoute) {
+        gather.setFlyingRoute(true);
+        gather.setLoop(patrol);
+        if (!gather.start(now, client->state.position)) {
+          stopMovement(L"Flying patrol loop is missing.");
+          return;
+        }
+        moveDiag.event(now, "state", "gather started on flying loop");
+      } else {
+        if (!routedPatrol.complete)
+          routedPatrol = planRoutedPatrol(nav, patrol);
+        refreshHarvestHeartbeat();
+        if (!routedPatrol.complete ||
+            !gather.start(now, client->state.position)) {
+          stopMovement(L"Closed routed patrol loop is missing.");
+          return;
+        }
+        gather.setLoop(routedPatrol.routed);
+        moveDiag.event(now, "state", "gather started on routed loop");
       }
-      gather.setLoop(routedPatrol.routed);
-      moveDiag.event(now, "state", "gather started on routed loop");
     } else {
       motion.begin(route.points, client->state, now);
       motion.setOutdoor(outdoorLiveReroute());
@@ -2107,7 +2226,9 @@ void movementTick() {
     outdoorUnstick.reset();
     followerStarted = true;
   }
-  if (now - lastGroundCheck >= 250) {
+  if (now - lastGroundCheck >= 250 &&
+      !(gatherMode && flyingRoute &&
+        (client->state.flying || client->state.mounted))) {
     auto position = client->state.position;
     refreshWasdHeartbeat();
     nav.prepare(position, 900.f);
@@ -2971,7 +3092,8 @@ void layout() {
   place(LOOP_LOAD, 150, 200, 126, 28);
   place(LOOP_SAVE, 16, 236, 126, 28);
   place(LOOP_CLEAR, 150, 236, 126, 28);
-  place(HILLSBRAD, 16, 272, side - 32, 28);
+  place(HILLSBRAD, 16, 272, 126, 28);
+  place(SHOLAZAR, 150, 272, 126, 28);
   place(HARVEST_DLL, 16, 310, side - 32, 22);
   place(AVOID_MOBS, 16, 332, side - 32, 20);
   place(GATHER, 16, 354, 126, 32);
@@ -3059,6 +3181,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     child(L"BUTTON", L"Save loop", LOOP_SAVE, WS_TABSTOP);
     child(L"BUTTON", L"Load loop", LOOP_LOAD, WS_TABSTOP);
     child(L"BUTTON", L"Hillsbrad loop", HILLSBRAD, WS_TABSTOP);
+    child(L"BUTTON", L"Sholazar fly", SHOLAZAR, WS_TABSTOP);
     child(L"BUTTON", L"Start gathering", GATHER, WS_TABSTOP);
     child(L"BUTTON", L"Harvest via DLL", HARVEST_DLL,
           BS_AUTOCHECKBOX | WS_TABSTOP);
@@ -3272,6 +3395,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       stopMovement(L"Stopped by user.");
       break;
     case LOOP_DRAW:
+      flyingRoute = false;
+      gather.setFlyingRoute(false);
       drawingLoop = !drawingLoop;
       SetWindowTextW(GetDlgItem(h, LOOP_DRAW),
                      drawingLoop ? L"Drawing loop" : L"Draw loop");
@@ -3282,6 +3407,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case LOOP_CLEAR:
       patrol.clear();
+      flyingRoute = false;
+      gather.setFlyingRoute(false);
       gather.setLoop(patrol);
       drawingLoop = false;
       SetWindowTextW(GetDlgItem(h, LOOP_DRAW), L"Draw loop");
@@ -3312,12 +3439,20 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       OPENFILENAMEW of{};
       of.lStructSize = sizeof(of);
       of.hwndOwner = mainWindow;
-      of.lpstrFilter = L"Patrol loop\0*.txt\0\0";
+      of.lpstrFilter =
+          L"Gather routes\0*.txt;*.xml\0GathererProfile XML\0*.xml\0Patrol loop\0*.txt\0\0";
       of.lpstrFile = file;
       of.nMaxFile = MAX_PATH;
       of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
       int mapId = mapProfiles[selectedMap].id;
-      if (GetOpenFileNameW(&of) && loadPatrolLoop(narrow(file), mapId, patrol)) {
+      bool loadedFlying = false;
+      if (GetOpenFileNameW(&of) &&
+          loadPatrolOrGathererProfile(narrow(file), mapId, patrol,
+                                      loadedFlying)) {
+        flyingRoute = loadedFlying;
+        gather.setFlyingRoute(flyingRoute);
+        if (flyingRoute)
+          mapId = 571;
         int idx = mapProfileIndex(mapId);
         if (idx >= 0 && idx != selectedMap) {
           selectedMap = idx;
@@ -3325,10 +3460,14 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           loadMap();
         }
         snapPatrolToMesh();
+        gather.setLoop(patrol);
         framePatrol();
-        routeStatus = L"Patrol loop loaded.";
+        routeStatus = flyingRoute
+                          ? L"Flying GathererProfile loaded. Set a flying mount "
+                            L"key, then Start gathering."
+                          : L"Patrol loop loaded.";
       } else
-        routeStatus = L"Could not load a closed patrol loop.";
+        routeStatus = L"Could not load a closed patrol loop or flying XML.";
       showRouteStatus();
       movementControls();
       break;
@@ -3340,12 +3479,40 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
         loadMap();
       }
+      flyingRoute = false;
+      gather.setFlyingRoute(false);
       patrol = hillsbradPreset();
       snapPatrolToMesh();
       gather.setLoop(patrol);
       framePatrol();
       routeStatus = L"Hillsbrad Foothills closed loop loaded. Start gathering "
                     L"when the character is attached.";
+      showRouteStatus();
+      movementControls();
+      break;
+    }
+    case SHOLAZAR: {
+      int idx = mapProfileIndex(571);
+      if (idx >= 0 && idx != selectedMap) {
+        selectedMap = idx;
+        SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
+        loadMap();
+      }
+      fs::path routePath = appDir / L"data" / L"routes" / L"sholazar_flying.xml";
+      if (!fs::exists(routePath))
+        routePath = fs::path(L"data") / L"routes" / L"sholazar_flying.xml";
+      auto profile = loadGathererProfileFile(narrow(routePath.wstring()));
+      if (!applyGathererProfile(profile, patrol)) {
+        routeStatus = L"Could not load data/routes/sholazar_flying.xml.";
+      } else {
+        flyingRoute = true;
+        gather.setFlyingRoute(true);
+        gather.setLoop(patrol);
+        framePatrol();
+        routeStatus =
+            L"Sholazar Basin flying gather route loaded. Set a flying mount "
+            L"key, then Start gathering.";
+      }
       showRouteStatus();
       movementControls();
       break;

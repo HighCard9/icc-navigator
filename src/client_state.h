@@ -15,10 +15,13 @@ struct ClientState {
   uint32_t health = 0, maxHealth = 0, level = 0;
   uint64_t guid = 0, transportGuid = 0;
   uint32_t castingSpellId = 0, channelSpellId = 0, unitFlags = 0,
-           mountDisplayId = 0;
+           mountDisplayId = 0, movementFlags = 0;
+  float pitch = 0;
   int mapId = -1;
   bool mapIdValid = false, gatherValid = false, inCombat = false,
        mounted = false, lootReadable = false, lootOpen = false;
+  bool flying = false, canFly = false, falling = false, swimming = false,
+       ascending = false, descending = false, movementValid = false;
   bool skillsReadable = false;
   int herbalism = 0, mining = 0, skinning = 0;
   uint64_t targetGuid = 0;
@@ -107,6 +110,22 @@ inline ClientState readClientState(const MemoryRead &read, uint32_t imageBase,
     s.message =
         "Character values failed validation; no live start is available.";
     return s;
+  }
+  // 12340 CMovement sits at unit+0x788. Pitch is +0x7AC, flags +0x7CC.
+  // Optional: a failed read never invalidates walking or gathering.
+  float pitch = 0;
+  uint32_t movementFlags = 0;
+  if (get(object + 0x7ac, pitch) && std::isfinite(pitch) &&
+      std::abs(pitch) <= 1.7f && get(object + 0x7cc, movementFlags)) {
+    s.pitch = pitch;
+    s.movementFlags = movementFlags;
+    s.falling = (movementFlags & 0x00001000u) != 0;
+    s.swimming = (movementFlags & 0x00200000u) != 0;
+    s.ascending = (movementFlags & 0x00400000u) != 0;
+    s.descending = (movementFlags & 0x00800000u) != 0;
+    s.canFly = (movementFlags & 0x01000000u) != 0;
+    s.flying = (movementFlags & 0x02000000u) != 0;
+    s.movementValid = true;
   }
   uint64_t finalTransport = 0;
   if (!get(object + 0x790, finalTransport) ||

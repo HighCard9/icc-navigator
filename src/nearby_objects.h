@@ -240,8 +240,15 @@ inline NearbySnapshot readNearbyObjects(const MemoryRead &read, uint32_t base,
       continue;
     }
     const float range = o.type == 5 ? 180.f : 150.f;
-    if (o.positioned && o.entry != 36612 &&
-        objectDistanceSquared(o.position, player.position) > range * range) {
+    // GameObjects use horizontal range so a flying gatherer still sees nodes
+    // on the ground under the cruise path. Units keep the 3D cutoff.
+    const float distSq =
+        o.type == 5 ? ((o.position.x - player.position.x) *
+                           (o.position.x - player.position.x) +
+                       (o.position.y - player.position.y) *
+                           (o.position.y - player.position.y))
+                    : objectDistanceSquared(o.position, player.position);
+    if (o.positioned && o.entry != 36612 && distSq > range * range) {
       ++s.outOfRange;
       continue;
     }

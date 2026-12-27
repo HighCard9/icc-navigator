@@ -22,6 +22,8 @@ inline unsigned scanCodeForVk(int vk) {
     return 0x1F;
   case 'W':
     return 0x11;
+  case 'X':
+    return 0x2D;
   case 0x20: // VK_SPACE
     return 0x39;
   default:
@@ -52,8 +54,9 @@ inline uint32_t keyMessageLParam(unsigned scan, bool down, bool repeat = false) 
 }
 
 class PostMessageKeys {
-  bool w_ = false, a_ = false, d_ = false, interactHeld_ = false,
-       jumpHeld_ = false, mountHeld_ = false;
+  bool w_ = false, a_ = false, d_ = false, s_ = false, space_ = false,
+       descend_ = false, interactHeld_ = false, jumpHeld_ = false,
+       mountHeld_ = false;
   int interactVk_ = 'G';
   unsigned interactScan_ = 0x22;
   int mountVk_ = 0;
@@ -76,11 +79,15 @@ public:
   bool wHeld() const { return w_; }
   bool aHeld() const { return a_; }
   bool dHeld() const { return d_; }
+  bool sHeld() const { return s_; }
+  bool spaceHeld() const { return space_; }
+  bool descendHeld() const { return descend_; }
   bool interactHeld() const { return interactHeld_; }
   bool jumpHeld() const { return jumpHeld_; }
   bool mountHeld() const { return mountHeld_; }
   bool held() const {
-    return w_ || a_ || d_ || interactHeld_ || jumpHeld_ || mountHeld_;
+    return w_ || a_ || d_ || s_ || space_ || descend_ || interactHeld_ ||
+           jumpHeld_ || mountHeld_;
   }
   int interactVk() const { return interactVk_; }
   int mountVk() const { return mountVk_; }
@@ -95,7 +102,8 @@ public:
     mountScan_ = mountVk_ ? (scan ? scan : scanCodeForVk(mountVk_)) : 0;
   }
   void reset() {
-    w_ = a_ = d_ = interactHeld_ = jumpHeld_ = mountHeld_ = false;
+    w_ = a_ = d_ = s_ = space_ = descend_ = interactHeld_ = jumpHeld_ =
+        mountHeld_ = false;
   }
 
   template <typename Emit> bool stop(Emit emit) {
@@ -109,6 +117,12 @@ public:
     if (a_ && !setKey(emit, a_, 'A', 0x1E, false))
       ok = false;
     if (d_ && !setKey(emit, d_, 'D', 0x20, false))
+      ok = false;
+    if (s_ && !setKey(emit, s_, 'S', 0x1F, false))
+      ok = false;
+    if (space_ && !setKey(emit, space_, 0x20, 0x39, false))
+      ok = false;
+    if (descend_ && !setKey(emit, descend_, 'X', 0x2D, false))
       ok = false;
     if (jumpHeld_ && !setKey(emit, jumpHeld_, 0x20, 0x39, false))
       ok = false;
@@ -126,7 +140,9 @@ public:
         return false;
       return emit(keyDown, uint32_t(vk), keyMessageLParam(scan, true));
     };
-    return one(w_, 'W', 0x11) && one(a_, 'A', 0x1E) && one(d_, 'D', 0x20);
+    return one(w_, 'W', 0x11) && one(a_, 'A', 0x1E) && one(d_, 'D', 0x20) &&
+           one(s_, 'S', 0x1F) && one(space_, 0x20, 0x39) &&
+           one(descend_, 'X', 0x2D);
   }
 
   template <typename Emit> bool repeatHeld(Emit emit) {
@@ -135,7 +151,9 @@ public:
         return true;
       return emit(keyDown, uint32_t(vk), keyMessageLParam(scan, true, true));
     };
-    return one(w_, 'W', 0x11) && one(a_, 'A', 0x1E) && one(d_, 'D', 0x20);
+    return one(w_, 'W', 0x11) && one(a_, 'A', 0x1E) && one(d_, 'D', 0x20) &&
+           one(s_, 'S', 0x1F) && one(space_, 0x20, 0x39) &&
+           one(descend_, 'X', 0x2D);
   }
 
   template <typename Emit> bool apply(Emit emit, bool w, bool a, bool d) {
@@ -159,6 +177,22 @@ public:
       return false;
     }
     if (d && !setKey(emit, d_, 'D', 0x20, true)) {
+      stop(emit);
+      return false;
+    }
+    return true;
+  }
+
+  template <typename Emit>
+  bool applyFlight(Emit emit, bool w, bool a, bool d, bool space, bool descend,
+                   bool back) {
+    if (!apply(emit, w, a, d))
+      return false;
+    if (space && descend)
+      space = descend = false;
+    if (!setKey(emit, space_, 0x20, 0x39, space) ||
+        !setKey(emit, descend_, 'X', 0x2D, descend) ||
+        !setKey(emit, s_, 'S', 0x1F, back)) {
       stop(emit);
       return false;
     }

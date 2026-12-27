@@ -1,4 +1,5 @@
 #include "background_messages.h"
+#include "postmessage_keys.h"
 #include <cassert>
 #include <iostream>
 #include <vector>
@@ -108,6 +109,18 @@ int main() {
   assert(!probe.step(state, 99).error.empty());
   state.valid = false;
   assert(!probe.step(state, 200).error.empty());
+  PostMessageKeys keys;
+  std::vector<PostedKey> posted;
+  auto emitKey = [&](unsigned m, uint32_t w, uint32_t l) {
+    posted.push_back({m, w, l});
+    return true;
+  };
+  assert(keys.applyFlight(emitKey, true, false, false, true, false, false));
+  assert(keys.wHeld() && keys.spaceHeld() && !keys.descendHeld());
+  assert(keys.applyFlight(emitKey, true, false, false, false, true, false));
+  assert(!keys.spaceHeld() && keys.descendHeld());
+  assert(keys.stop(emitKey) && !keys.held());
+
   std::cout << "PASS: background message coordinates/key bits, acquisition "
                "failures, release retry, no repeat flood, bounds, "
                "bidirectional mouse probe, ignored/wrong/unsafe feedback\n";

@@ -1,7 +1,11 @@
 # ICC Navigator
 
 Windows navigation prototype for WoW 3.3.5a build 12340.
-Version **0.18.0 experimental** harvests from 3D interact range, steps closer after an out-of-range DLL result, stops per-tick harvest retries, and records movement-loop tick gaps.
+Version **0.19.0 experimental** adds flying GathererProfile routes, 3D flight steering, and flying gather descent/remount on top of the 0.18.0 harvest fixes.
+
+## Flying routes in 0.19.0
+
+Load a WRobot `<GathererProfile>` XML file, or click **Sholazar fly** for the bundled Northrend loop in `data/routes/sholazar_flying.xml`. Waypoints tagged `Flying` or `CanFlyTo` switch gathering into flight mode and keep the original XYZ path instead of snapping it onto the ground mesh. Bind a flying mount to the mount key. Space is Jump/Ascend and X is Sit/Descend. The navigator mounts, takes off, climbs clear of trees, then yaws and ascends/descends toward lookahead waypoints. Ground Detour replans, airborne jump holds, and jump-unstick loops stay off while flying. A snag backs off and climbs, then resumes. Nodes under the cruise path are scanned by horizontal range. Gathering descends to a safe hover, lands, harvests through the DLL, remounts, takes off, and rejoins the forward flying loop. Diagnostics record `flying`, pitch, flight sub-state, 3D waypoint distance, and takeoff/descent/stuck events.
 
 ## Gathering in 0.18.0
 

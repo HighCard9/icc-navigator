@@ -1,3 +1,9 @@
+ICC NAVIGATOR 0.19.0 EXPERIMENTAL -- FLYING GATHER ROUTES
+Load a GathererProfile XML flying route or click Sholazar fly. Bind a flying
+mount to the mount key. Space ascends and X descends. Flying gather takes
+off, cruises the 3D loop, descends to harvest through the DLL, then remounts
+and rejoins. Ground routes are unchanged.
+
 ICC NAVIGATOR 0.18.0 EXPERIMENTAL -- 3D HARVEST RANGE AND RETRY BACKOFF
 Harvest arrival uses 3D distance and approach points sit 2.0-3.0 yards from
 the node. An out-of-range DLL harvest steps closer instead of standing still.

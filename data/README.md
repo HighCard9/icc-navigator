@@ -1,5 +1,8 @@
 # Local map setup
 
+`data/routes/sholazar_flying.xml` is the bundled Sholazar Basin flying gather
+route. Load it with **Sholazar fly** or **Load loop**.
+
 Copy the complete `data/mmaps` folder from the working Navigator package here.
 Expected bundled content: `000.mmap`, `631.mmap`, 30 Stormwind regional `.mmtile` files
 and 70 ICC `.mmtile` files. Do not mix newer mesh packs with this legacy dataset.

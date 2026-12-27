@@ -1,3 +1,19 @@
+ICC Navigator 0.19.0 -- flying GathererProfile routes and 3D gather flight
+
+CHANGES
+GathererProfile XML import keeps Flying/CanFlyTo XYZ waypoints and NotLoop.
+The bundled Sholazar Basin loop loads from data/routes/sholazar_flying.xml.
+Flight reads 12340 pitch at unit+0x7AC and movement flags at unit+0x7CC.
+Takeoff mounts, jumps, and climbs before cruise. WASD yaw plus Space/X
+tracks 3D waypoints. Flying skips ground Detour replans and jump unstick.
+A snag climbs clear, then resumes. Nodes under the flight path use
+horizontal scan range. Harvest still uses the DLL after landing. Diagnostics
+record flying, pitch, flight state, and 3D distance.
+
+VERIFICATION
+Linux `bash check-linux.sh` is the regression gate for this version.
+Windows binaries are cross-compiled with Zig 0.13.0.
+
 ICC Navigator 0.18.0 -- 3D harvest range, retry backoff, tick-gap heartbeat
 
 CHANGES

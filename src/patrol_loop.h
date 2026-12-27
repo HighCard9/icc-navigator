@@ -26,6 +26,7 @@ class PatrolLoop {
   std::vector<Position> points_;
   std::vector<float> prefix_;
   float length_ = 0;
+  bool looping_ = true;
 
   static float horiz(Position a, Position b) {
     return std::hypot(a.x - b.x, a.y - b.y);
@@ -34,17 +35,28 @@ class PatrolLoop {
     return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
             a.z + (b.z - a.z) * t};
   }
+  size_t segmentCount() const {
+    if (points_.size() < 2)
+      return 0;
+    return looping_ ? points_.size() : points_.size() - 1;
+  }
+  Position segmentEnd(size_t i) const {
+    if (looping_)
+      return points_[(i + 1) % points_.size()];
+    return points_[i + 1];
+  }
   void rebuild() {
     prefix_.assign(points_.size() + 1, 0);
     length_ = 0;
     if (points_.size() < 2)
       return;
-    for (size_t i = 0; i < points_.size(); ++i) {
-      Position a = points_[i];
-      Position b = points_[(i + 1) % points_.size()];
-      length_ += horiz(a, b);
+    const size_t segs = segmentCount();
+    for (size_t i = 0; i < segs; ++i) {
+      length_ += horiz(points_[i], segmentEnd(i));
       prefix_[i + 1] = length_;
     }
+    for (size_t i = segs + 1; i < prefix_.size(); ++i)
+      prefix_[i] = length_;
   }
 
 public:
@@ -52,7 +64,13 @@ public:
     points_.clear();
     prefix_.clear();
     length_ = 0;
+    looping_ = true;
   }
+  void setLooping(bool looping) {
+    looping_ = looping;
+    rebuild();
+  }
+  bool looping() const { return looping_; }
   void setPoints(std::vector<Position> points) {
     points_ = std::move(points);
     rebuild();
@@ -71,10 +89,16 @@ public:
   float vertexS(size_t i) const {
     return i < prefix_.size() ? prefix_[i] : 0.f;
   }
-  bool closed() const { return points_.size() >= 3 && length_ > 8.f; }
+  bool closed() const {
+    if (looping_)
+      return points_.size() >= 3 && length_ > 8.f;
+    return points_.size() >= 2 && length_ > 8.f;
+  }
   float wrap(float s) const {
     if (length_ <= 0)
       return 0;
+    if (!looping_)
+      return std::clamp(s, 0.f, length_);
     float m = std::fmod(s, length_);
     return m < 0 ? m + length_ : m;
   }
@@ -88,15 +112,16 @@ public:
     if (points_.size() == 1 || length_ <= 0)
       return points_.front();
     s = wrap(s);
-    for (size_t i = 0; i < points_.size(); ++i) {
+    const size_t segs = segmentCount();
+    for (size_t i = 0; i < segs; ++i) {
       float a = prefix_[i], b = prefix_[i + 1];
-      if (s <= b || i + 1 == points_.size()) {
+      if (s <= b || i + 1 == segs) {
         float span = std::max(0.0001f, b - a);
         float t = std::clamp((s - a) / span, 0.f, 1.f);
-        return mix(points_[i], points_[(i + 1) % points_.size()], t);
+        return mix(points_[i], segmentEnd(i), t);
       }
     }
-    return points_.front();
+    return points_.back();
   }
   LoopProjection projectForward(Position p, float sProg,
                                float windowYards = 40.f) const {
@@ -107,8 +132,9 @@ public:
     const float start = wrap(sProg);
     const float window = std::max(4.f, windowYards);
     float best = 1e9f;
-    for (size_t i = 0; i < points_.size(); ++i) {
-      Position a = points_[i], b = points_[(i + 1) % points_.size()];
+    const size_t segs = segmentCount();
+    for (size_t i = 0; i < segs; ++i) {
+      Position a = points_[i], b = segmentEnd(i);
       float dx = b.x - a.x, dy = b.y - a.y;
       float len2 = dx * dx + dy * dy;
       float t = len2 > 1e-6f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) /
@@ -116,8 +142,10 @@ public:
                                           0.f, 1.f)
                              : 0.f;
       const float s = prefix_[i] + t * horiz(a, b);
-      const float ahead = forwardDelta(start, s);
+      const float ahead = looping_ ? forwardDelta(start, s) : (s - start);
       if (ahead > window)
+        continue;
+      if (!looping_ && ahead < -1.f)
         continue;
       Position q = mix(a, b, t);
       float d = horiz(p, q);
@@ -140,8 +168,9 @@ public:
     if (!closed())
       return out;
     float best = 1e9f;
-    for (size_t i = 0; i < points_.size(); ++i) {
-      Position a = points_[i], b = points_[(i + 1) % points_.size()];
+    const size_t segs = segmentCount();
+    for (size_t i = 0; i < segs; ++i) {
+      Position a = points_[i], b = segmentEnd(i);
       float dx = b.x - a.x, dy = b.y - a.y;
       float len2 = dx * dx + dy * dy;
       float t = len2 > 1e-6f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) /
@@ -240,6 +269,7 @@ inline bool loadPatrolLoop(const std::string &path, int &mapId,
   Position p;
   while (f >> p.x >> p.y >> p.z)
     points.push_back(p);
+  loop.setLooping(true);
   loop.setPoints(std::move(points));
   return loop.closed();
 }

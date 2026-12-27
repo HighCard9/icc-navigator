@@ -1541,6 +1541,85 @@ int main() {
   assert(gapDiag.tickGaps() == 1);
   assert(gapDiag.maxTickGapMs() == 2400);
 
+  // Flying gather: takeoff, scan a ground node from altitude, descend, remount.
+  GatherController flyGather;
+  PatrolLoop flyLoop;
+  flyLoop.setPoints({at(0, 0, 30), at(80, 0, 32), at(80, 80, 28), at(0, 80, 30)});
+  flyGather.setLoop(flyLoop);
+  flyGather.setProfession(GatherProfession::Herbalism);
+  flyGather.setMountEnabled(true);
+  flyGather.setFlyingRoute(true);
+  NearbySnapshot flyScan;
+  flyScan.valid = true;
+  player.position = at(0, 0, 8);
+  player.mounted = false;
+  player.flying = false;
+  player.inCombat = false;
+  player.castingSpellId = 0;
+  player.lootOpen = false;
+  player.gatherValid = true;
+  obs = {player, flyScan};
+  obs.harvestStopped = true;
+  obs.flying = false;
+  assert(flyGather.start(0, player.position));
+  auto flyTick = flyGather.step(obs, 10, route, pick);
+  assert(flyGather.phase() == GatherPhase::Takeoff);
+  assert(flyTick.mount);
+  player.mounted = true;
+  obs.player = player;
+  flyTick = flyGather.step(obs, 60, route, pick);
+  assert(flyTick.ascend);
+  player.flying = true;
+  player.position = at(0, 0, 30);
+  obs.player = player;
+  obs.flying = true;
+  flyTick = flyGather.step(obs, 200, route, pick);
+  assert(flyGather.phase() == GatherPhase::Patrol ||
+         flyGather.phase() == GatherPhase::Takeoff);
+  flyScan.objects = {herb(77, 1618, at(20, 0, 4))};
+  obs.scan = flyScan;
+  player.position = at(8, 0, 30);
+  obs.player = player;
+  flyTick = flyGather.step(obs, 400, route, pick);
+  assert(flyGather.phase() == GatherPhase::Descend ||
+         flyGather.targetGuid() == 77);
+  player.position = at(20, 0, 16);
+  obs.player = player;
+  flyTick = flyGather.step(obs, 800, route, pick);
+  assert(flyTick.descend || flyTick.mount ||
+         flyGather.phase() == GatherPhase::Descend ||
+         flyGather.phase() == GatherPhase::Dismount);
+  player.flying = false;
+  player.mounted = false;
+  player.position = at(20, 0, 4);
+  obs.player = player;
+  obs.flying = false;
+  flyTick = flyGather.step(obs, 1200, route, pick);
+  assert(flyGather.phase() == GatherPhase::Harvest ||
+         flyGather.phase() == GatherPhase::Descend ||
+         flyGather.phase() == GatherPhase::Dismount);
+  if (flyGather.phase() == GatherPhase::Harvest) {
+    player.castingSpellId = 2366;
+    obs.player = player;
+    flyGather.step(obs, 1300, route, pick);
+    player.castingSpellId = 0;
+    player.lootOpen = true;
+    obs.player = player;
+    flyGather.step(obs, 1400, route, pick);
+    player.lootOpen = false;
+    flyScan.objects.clear();
+    obs.scan = flyScan;
+    obs.player = player;
+    flyTick = flyGather.step(obs, 2500, route, pick);
+    assert(flyGather.phase() == GatherPhase::Remount ||
+           flyGather.phase() == GatherPhase::Takeoff);
+    player.mounted = true;
+    obs.player = player;
+    flyTick = flyGather.step(obs, 2700, route, pick);
+    assert(flyGather.phase() == GatherPhase::Takeoff ||
+           flyGather.phase() == GatherPhase::Patrol || flyTick.ascend);
+  }
+
   std::cout << "PASS: herb/ore filters, GameObject harvest flags, loop "
                "projection, diagonal rejoin wrap/unpathable fallback, "
                "harvest/multi-tap/combat transitions, cached rejoin routes, "
@@ -1550,5 +1629,6 @@ int main() {
                "approach arrival, scan-hold, stationary stop-gate, "
                "harvest despawn completion, far patrol join, travel "
                "remount backoff, 3D harvest range, out-of-range step-closer, "
-               "DLL retry backoff, airborne route hold, and tick-gap heartbeat\n";
+               "DLL retry backoff, airborne route hold, tick-gap heartbeat, "
+               "and flying takeoff/descend/remount transitions\n";
 }

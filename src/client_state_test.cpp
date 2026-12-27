@@ -32,6 +32,8 @@ int main() {
   put(0x400790, uint64_t(0));
   put(0x400798, Position{-400, 2211, 42});
   put(0x4007a8, 1.0f);
+  put(0x4007ac, 0.1f);
+  put(0x4007cc, uint32_t(0x02000000u | 0x01000000u));
   put(0x400008, uint32_t(0x500000));
   put(0x500060, uint32_t(17000));
   put(0x500080, uint32_t(21000));
@@ -40,6 +42,7 @@ int main() {
   auto s = readClientState(read, 0x400000, cached);
   assert(s.valid && s.position.x == -400 && s.health == 17000 &&
          cached == 0x400000);
+  assert(s.movementValid && s.flying && s.canFly && s.pitch > 0.09f);
   // Regression: a spiked/passenger character's local (0,0,4) is not world XYZ.
   put(0x400790, uint64_t(0xf130000000000123ull));
   put(0x400798, Position{0, 0, 4});

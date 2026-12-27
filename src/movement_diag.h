@@ -39,6 +39,11 @@ struct MovementTickSample {
   float lateralOffset = 0;
   bool mounted = false, casting = false, channeling = false, lootOpen = false;
   bool targetPresent = false, sawCast = false;
+  bool flying = false, canFly = false, falling = false, ascend = false,
+       descend = false;
+  float pitch = 0;
+  float dist3d = 0;
+  std::string flightState;
 };
 
 struct MovementEvent {
@@ -320,7 +325,15 @@ public:
         << ",\"channeling\":" << (s.channeling ? "true" : "false")
         << ",\"loot_open\":" << (s.lootOpen ? "true" : "false")
         << ",\"target_present\":" << (s.targetPresent ? "true" : "false")
-        << ",\"saw_cast\":" << (s.sawCast ? "true" : "false") << "}";
+        << ",\"saw_cast\":" << (s.sawCast ? "true" : "false")
+        << ",\"flying\":" << (s.flying ? "true" : "false")
+        << ",\"can_fly\":" << (s.canFly ? "true" : "false")
+        << ",\"falling\":" << (s.falling ? "true" : "false")
+        << ",\"pitch\":" << s.pitch
+        << ",\"flight_state\":\"" << esc(s.flightState) << "\""
+        << ",\"dist3d\":" << s.dist3d
+        << ",\"ascend\":" << (s.ascend ? "true" : "false")
+        << ",\"descend\":" << (s.descend ? "true" : "false") << "}";
     }
     if (!ticks_.empty())
       f << '\n' << "  ";
