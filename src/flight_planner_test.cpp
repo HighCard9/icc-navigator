@@ -311,16 +311,23 @@ int main() {
   assert(flightPlanHoriz(land, node) < 6.f);
 
   service.startWorker();
-  service.prepare({0.f, 0.f, 12.f}, {80.f, 0.f, 12.f}, 96);
+  service.request({0.f, 0.f, 12.f}, {40.f, 28.f, 12.f});
+  service.reset();
+  assert(!service.latest().valid);
+  assert(!flightWorldClear(wmoWorld, {0.f, 0.f, 12.f}, trapped));
   service.request({0.f, 0.f, 12.f}, {80.f, 0.f, 12.f});
   FlightPlan asyncPlan;
-  for (int i = 0; i < 200; ++i) {
-    asyncPlan = service.latest();
-    if (asyncPlan.valid)
+  for (int i = 0; i < 2000; ++i) {
+    if (service.takeLatest(asyncPlan))
       break;
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
+  assert(!service.takeLatest(asyncPlan));
+  assert(asyncPlan.goal.x == 80.f);
+  assert(service.grid().cachedChunks() == 0);
   service.stop();
+  auto solid = service.planNow({0.f, 0.f, 12.f}, trapped);
+  assert(!solid.valid || (solid.partial && flightPlanDist(solid.points.back(), trapped) > 1.f));
   assert(asyncPlan.valid);
   assert(asyncPlan.points.size() >= 2);
 
