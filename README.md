@@ -1,6 +1,6 @@
-# ICC Navigator
+# ICC Navigator — WoW 3.3.5a Gathering Bot
 
-ICC Navigator follows gathering loops, steers around terrain and resumes gathering after combat. RouteForge 2 generates Northrend loops from local herb and ore locations.
+ICC Navigator automates Mining and Herbalism in World of Warcraft: Wrath of the Lich King (WotLK 3.3.5a). It follows gathering routes, steers around terrain and resumes gathering after combat. The included RouteForge 2 tool builds Northrend routes from local herb and ore locations.
 
 [Join the support Discord](https://discord.gg/Jph6ENRXs) · [RouteForge guide](RouteForge/README.md) · [MIT license](LICENSE)
 
