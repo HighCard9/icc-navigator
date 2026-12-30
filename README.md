@@ -1,0 +1,35 @@
+# ICC Navigator
+
+ICC Navigator follows gathering loops, steers around terrain and resumes gathering after combat. RouteForge 2 generates Northrend loops from local herb and ore locations.
+
+[Join the support Discord](https://discord.gg/Jph6ENRXs) · [RouteForge guide](RouteForge/README.md) · [MIT license](LICENSE)
+
+## Intended use
+
+Use this project to test route planning and automated gathering on a private or local server where you have permission. Navigator reads client memory and can load a 32-bit input DLL into the game. It targets the Windows 3.3.5a client, build 12340. Other builds may fail verification.
+
+## Build on Windows
+
+Install [Zig 0.13.0](https://ziglang.org/download/#release-0.13.0) for 64-bit Windows and add its folder to PATH. Open PowerShell in the repository root and run
+
+```powershell
+.\build.ps1
+```
+
+If Zig isn't on PATH, run `.\build.ps1 -Zig "C:\Tools\zig\zig.exe"` with your own path. The script runs offline checks and builds the programs in `bin`. Keep `ICCNavigator.exe`, `ICCInputHost32.exe` and `ICCInput32.dll` together.
+
+## First run
+
+1. Copy your compatible navigation data into `bin/data/`. Keep the `maps`, `vmaps` and `mmaps` subfolders and their model files together. If you already have a working Navigator installation, copy its **data** folder here. Game data is excluded from this repository.
+2. Log in to your character. Bind **2** to Wrath or your attack, **3** to a self-heal and a separate key to your flying mount. Close chat.
+3. Open `bin/ICCNavigator.exe`, click **Refresh**, select the client and click **Attach**.
+4. Open **Gather**, match the mount key and profession filters to your character, then draw a short loop or click **Load loop** to open a route for your current map.
+5. Click **Start gathering** and watch the first loop. **Press F8 to stop.**
+
+## Notes
+
+- Navigator waits for casting to finish before tapping **3** once after combat. Check your bindings if no cast starts.
+- For map artwork, run `.\bin\ExtractWowMaps.exe "C:\Games\WoW\Data"` with your local client path. This writes `bin/data/worldmaps`. Flight planning still needs terrain and collision files.
+- For help, share your build, zone and steps to reproduce in [Discord](https://discord.gg/Jph6ENRXs). Remove character names, account details and personal paths from logs first.
+
+Original code is released under [MIT](LICENSE). See [third-party notices](SOURCES.md) for dependencies and external data.

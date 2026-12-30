@@ -1,0 +1,111 @@
+ICC Navigator 0.12.1 -- outdoor WASD reliability, unstick, multi-instance F8
+
+CHANGES
+Outdoor live reroute waits for a real off-route, Z-drop, stall or forward-guard
+event, with a 1.5 s cooldown and a 3.5 s stuck window. Route replace skips
+behind/near waypoints. WASD settle/deadband/lead times are longer, and a single
+>90 degree reverse sample cannot flip A/D. Outdoor off-mesh positions snap to
+nearby ground for up to 5 s. Snags tap jump, then sidestep. Extra Navigator
+instances keep movement enabled and poll F8.
+
+VERIFICATION
+Linux `bash check-linux.sh` passed, including replace, stuck-window, settle,
+F8 fallback, jump-then-detour, lookahead and off-mesh grace tests, plus the
+0.12.0 world-map checks.
+Windows x64 GUI, extractor, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW test is available here.
+
+BUILD OUTPUTS (0.12.1)
+ICCNavigator.exe: 1100288 bytes; SHA256 0a0296c5f088a4d717f9c969f362f8ec62a202adb195d98d8a754d2d2dedfd02
+ICCInputHost32.exe: 202752 bytes; SHA256 e90a98987bfd0856446ad450b7c37e4535cabee5f839084bde9b0e14852a5a5d
+ICCInput32.dll: 373760 bytes; SHA256 af51c780730539698be549f899c2dfca88de26e5088de8a62226ad56b390966e
+ExtractWowMaps.exe: 752128 bytes; SHA256 1cf2342123ac4e99799b12ff6b9a80bec449aeab54e4ee5d984c2bd09a3eedd8
+
+ICC Navigator 0.12.0 -- WoW world and zone map artwork
+
+CHANGES
+ExtractWowMaps.exe reads a 3.3.5a MPQ patch chain, parses WorldMapArea.dbc,
+decodes BLP2 tiles, and writes data/worldmaps. The outdoor canvas draws the
+continent map, then zone maps when zoomed in, using the existing north-up /
+west-right transform. Missing artwork falls back to the navmesh canvas.
+
+VERIFICATION
+Linux `bash check-linux.sh` includes WorldMapArea WDBC parsing, landmark
+world-to-UV/screen alignment for Stormwind, Redridge, Three Corners, Tarren
+Mill, Orgrimmar, Shattrath and Dalaran, BLP2 DXT1/DXT3/DXT5/palette decode,
+4x3 stitching, worldmaps.json load/fallback, and a synthetic MPQ round-trip.
+Windows x64 GUI, extractor, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW test is available here.
+
+BUILD OUTPUTS (0.12.0)
+ICCNavigator.exe: 1093632 bytes; SHA256 5ad13c8f827c3b2dbb6f9e1ce67aa50dd54475618ed807eaa79842d31f65ef5a
+ICCInputHost32.exe: 202752 bytes; SHA256 0220e55f459c98bfa855ea57c7e0814093942d0bd9df4b6280b8eddbbff4bb3f
+ICCInput32.dll: 373760 bytes; SHA256 53cc9c42b0d0fb3ba5794e9ec33f4ab1137e8f3e62cdd3f5f72786957dbd8ce1
+ExtractWowMaps.exe: 752128 bytes; SHA256 f41935263afd878c239717bdcb4140069b90c749837942112bacd5f727621863
+
+ICC Navigator 0.11.0 -- Background WASD, live outdoor reroute, destination snap
+
+CHANGES
+Background WASD (PostMessage) posts W/A/D and the gather interact key to the
+selected WoW HWND without SetForegroundWindow or SendInput. WasdSteering
+calibrates turn rate, uses hysteresis and timed pulses, and holds W on curves.
+Outdoor click-to-marker and gather legs replan from the live position after
+slips. Outdoor destination snaps search up to 20 yards after loading tiles.
+
+VERIFICATION
+Linux `bash check-linux.sh` passed, including WASD calibration/deadband/pulse/release,
+live replan recovery, and outdoor destination snap.
+Windows x64 GUI, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW test is available here.
+
+BUILD OUTPUTS (0.11.0)
+ICCNavigator.exe: 1022976 bytes; SHA256 9da33bd060d3f9794594f42a092e8b44286ea5e1684dc523038bc41a41b7a974
+ICCInputHost32.exe: 202752 bytes; SHA256 25a61dcfee64b430b0d7c5d52f62143ed0faaec50042f8ad476f95608bbc3000
+ICCInput32.dll: 373760 bytes; SHA256 306af13008ffd8bc6475c8e3e40d8847d38bb2bd4564f18dbed5f23ae1e10c76
+
+ICC Navigator 0.10.0 -- outdoor herb and ore gathering
+
+CHANGES
+Type 5 GameObject scanning, herb/ore entry filters, keybind interaction,
+closed patrol loops, continuous node scanning, and diagonal forward rejoin
+are added on top of outdoor continent navigation. Click-to-Move is unused.
+W + right-mouse steering and the removed 90-second trip cap remain.
+
+VERIFICATION
+See the 0.9.0 notes below for the outdoor navigation checks. Gathering
+adds Linux unit tests for entry-ID filtering, GameObject harvest flags,
+loop projection, wrap-around/unpathable rejoin, and multi-tap mining.
+
+ICC Navigator 0.9.0 -- outdoor continent navigation
+
+CHANGES
+Maps 0, 1, 530, 571 and 631 share the same live canvas, player tracking,
+route planning and W + right-mouse movement. Click the map to place a
+destination. Outdoor tiles load around the player, view and route.
+The 90-second trip cap is removed. Stall, off-route, F8 and mesh checks remain.
+Lookahead steering holds W through gentle bends; mouse pulses stay
+rate-limited with a deadband and adaptive gain.
+
+VERIFICATION
+Windows x64 GUI, 32-bit helper and DLL cross-compiled using Zig 0.13.
+Linux checks passed for outdoor profile resolution, coordinate conversion,
+lazy/eager tile loading and synthetic routes on maps 0/1/530/571/631,
+105 steering simulations, stall/no-progress after a long trip, and
+wall-clearance driving. Bundled ICC/Stormwind mesh files were not present
+in this checkout, so those original mesh samples were skipped.
+No live Windows/WoW testing is available here.
+
+BUILD OUTPUTS (0.10.0 gathering + outdoor live-test fixes)
+ICCNavigator.exe: 996864 bytes; SHA256 df9dca680b8504b19706abe4535c002b31c8cda3e4c695e7b1668f4ccd5f9382
+ICCInputHost32.exe: 202752 bytes; SHA256 70a5e55b770b6d3916a689b2cb94f82a23e296b72f8feb8fbe8efa0d4f229ecf
+ICCInput32.dll: 373248 bytes; SHA256 425969d7b1c18d913d75f8c287d67c1d8cbde0934665e136a1a5031e8e9ee76f
+
+Linux `bash check-linux.sh` passed, including gather tests and outdoor hill-pick,
+slope lookahead, clearance fallback, and forward-guard checks.
+Windows x64 GUI, 32-bit helper and DLL cross-compiled with Zig 0.13.0.
+No live Windows/WoW gathering test is available here.
+
+BUILD OUTPUTS (0.9.0)
+ICCNavigator.exe: 934912 bytes; SHA256 9c50f23a464af92e5fe80ae115122f87d02f57733b7501d693da577cb4636dea
+ICCInputHost32.exe: 202752 bytes; SHA256 f3c5936bbedbd16daa6c45fa8a997f05df827209c538b942f19fefb7d7c7c38a
+ICCInput32.dll: 372224 bytes; SHA256 5d3e51146b67dbc30118d2f1cc11ee08770b8fc9f69807c50cc1cee5a3228ffc

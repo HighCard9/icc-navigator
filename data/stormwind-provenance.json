@@ -1,0 +1,194 @@
+{
+  "repository": "https://github.com/Torrer/TrinityCore-3.3.5-data",
+  "commit": "ac753a9b849e578ce2295d15125c8eb17e1b22c0",
+  "map_id": 0,
+  "selection": "Tile first index 46..50, second index 28..33; Stormwind area only, not all Eastern Kingdoms",
+  "files": [
+    {
+      "file": "mmaps/000.mmap",
+      "size": 28,
+      "sha256": "5bfae4cd801172511a7cb76fe64fed4df7814afa4bf97c6e3d214e2da1152609",
+      "git_blob_sha1": "a86fc362209e69e93d544c5753d5a1079f381183"
+    },
+    {
+      "file": "mmaps/0004628.mmtile",
+      "size": 286676,
+      "sha256": "584c22f8c2fb329ecda7039d3597ace4d667968086c81eafd984174c9d72f7f1",
+      "git_blob_sha1": "20fcd7ed03707d4a775f52609155f04c72baae36"
+    },
+    {
+      "file": "mmaps/0004629.mmtile",
+      "size": 251476,
+      "sha256": "b1eaf1b169e9db6892c85dd5c5b839fea64ca6857fd9a6913fb76e2a67c36fa2",
+      "git_blob_sha1": "5275c6d1b31cf6c19461c3bdc046f769af510835"
+    },
+    {
+      "file": "mmaps/0004630.mmtile",
+      "size": 116552,
+      "sha256": "bdeaf91901c8886f08be27c9fb322dff13983c5d4c41c2cc947d590731cf6865",
+      "git_blob_sha1": "0ebbdf0067d4374ba4efd1ef5282ebb0db85fcc1"
+    },
+    {
+      "file": "mmaps/0004631.mmtile",
+      "size": 104216,
+      "sha256": "6c108ff71949d9560b72bb273d70529982b8ffcf517f8f176c4ae10829b06726",
+      "git_blob_sha1": "35e06b591df6760d3d4fa3a1874826d4fd636c5c"
+    },
+    {
+      "file": "mmaps/0004632.mmtile",
+      "size": 307164,
+      "sha256": "efde1982a6e5ca627f3e47d1a9db3709a70e9422ecb5bb6878984658414510b1",
+      "git_blob_sha1": "bd556dba965732b322902b155a50bb762397eb96"
+    },
+    {
+      "file": "mmaps/0004633.mmtile",
+      "size": 793844,
+      "sha256": "4185b95878a74985dc8c4ddea397ea38ec2338b86c919b26a97d3b40f7711872",
+      "git_blob_sha1": "3ddc8d564d958d42c536b6d09def7dbda9485727"
+    },
+    {
+      "file": "mmaps/0004728.mmtile",
+      "size": 299028,
+      "sha256": "a3b19a36a8192f8d4abb3e8c33006248fcfdd0df5974139910c89da6b37d0dd1",
+      "git_blob_sha1": "9aa16793e560f62df240720a0e42f363444df525"
+    },
+    {
+      "file": "mmaps/0004729.mmtile",
+      "size": 1231508,
+      "sha256": "350a26c8bf94a3be8b2bdf667623dfacfdffb47b9e6ed2337bd48f78f00d6afc",
+      "git_blob_sha1": "cc2f94532ea6938c8eb99ebe2e2afd915f4cab86"
+    },
+    {
+      "file": "mmaps/0004730.mmtile",
+      "size": 537672,
+      "sha256": "12a78d0c10b0cf675674bb9a4b6ff30ee745300649367575df87f968492c103f",
+      "git_blob_sha1": "96f8bb2035cffe41f3bc760a354ea70b1e923094"
+    },
+    {
+      "file": "mmaps/0004731.mmtile",
+      "size": 350924,
+      "sha256": "ddcefbf8484a6ffdd1ec62a677031ed4ff26c56eb49bb9c2f2f551d466ce5b37",
+      "git_blob_sha1": "752de3b87d5a181b922c4cc071bea1a2b621b7ec"
+    },
+    {
+      "file": "mmaps/0004732.mmtile",
+      "size": 599752,
+      "sha256": "b0cee0d7abb476f086aab30750f5c5e55d9fac56d84c80b8ece435a5392372c8",
+      "git_blob_sha1": "31d6f6d3714f46729f756b57dbd9b861dce5b4cd"
+    },
+    {
+      "file": "mmaps/0004733.mmtile",
+      "size": 496848,
+      "sha256": "9f7e77da387f567a7c1e7a3102b8178a8a9978c826e16cc438be2dbfe2d56551",
+      "git_blob_sha1": "6f935fc6d47d8eb93780bd6c3f4f8e7667da9367"
+    },
+    {
+      "file": "mmaps/0004828.mmtile",
+      "size": 147728,
+      "sha256": "8b71647324341bca8aeebcea13827087468906ed4a1e5f5808eb1235e098a313",
+      "git_blob_sha1": "dc2422f3f311cc0845b2d7f2467e4e203440fe3b"
+    },
+    {
+      "file": "mmaps/0004829.mmtile",
+      "size": 722596,
+      "sha256": "a1129045754cfbb153d131d38fbfcbfbcac10337d74e6921613dbc496257c681",
+      "git_blob_sha1": "372d46e676193dc3aebef8fb52a1a1acaefa5095"
+    },
+    {
+      "file": "mmaps/0004830.mmtile",
+      "size": 1192280,
+      "sha256": "5a0e2c19dc574be53f190b8d9efe2fce8aff046cd597572f078b7571fe969ae9",
+      "git_blob_sha1": "b9978332536dbb1ce9d5db261075c5c187f7849b"
+    },
+    {
+      "file": "mmaps/0004831.mmtile",
+      "size": 825452,
+      "sha256": "b5577e6191b27f43ed8e57c9f52360e336c8f675ea1ee4b3a8602de73f465b6b",
+      "git_blob_sha1": "8b53cc617f1791843c5fdb23c33e5ccdfdfcd083"
+    },
+    {
+      "file": "mmaps/0004832.mmtile",
+      "size": 728784,
+      "sha256": "2ff232c591c79ab1386a042bfacbaff81afa3d50beaa0b91045c3d479b927aa1",
+      "git_blob_sha1": "18b1fefbbfe04a32b2deb426281c4fa0da0e6dee"
+    },
+    {
+      "file": "mmaps/0004833.mmtile",
+      "size": 534432,
+      "sha256": "4411ab72ac91a83c30d5426ef3fa0dab128340df0890dd36d927506833a12e44",
+      "git_blob_sha1": "e5cdb225b79735258b29b2d74be6c1ece5423fb2"
+    },
+    {
+      "file": "mmaps/0004928.mmtile",
+      "size": 343568,
+      "sha256": "e832992d6fc85632eb6117df5d26b659e0eeb00358d83e84106713fe44759c31",
+      "git_blob_sha1": "fd503b5797edca7571ef83f73cef5e94a4a4e439"
+    },
+    {
+      "file": "mmaps/0004929.mmtile",
+      "size": 294116,
+      "sha256": "e32c1789bb7976c62e8aa9b94c388ae6a7b594ea85e43c29ece374c75697a904",
+      "git_blob_sha1": "23797c0ba9721ff48d3812c3fab3cc32b2258391"
+    },
+    {
+      "file": "mmaps/0004930.mmtile",
+      "size": 613880,
+      "sha256": "96272238ad8d194639b7b41dbf33465dd839c913a03ee8010ec596567a09df73",
+      "git_blob_sha1": "666c15110b7369ddbec9af467ec88133c05de814"
+    },
+    {
+      "file": "mmaps/0004931.mmtile",
+      "size": 621688,
+      "sha256": "58f494b641c1accad7c957346956f9b86391d189378d824d8ccf772aed31ddc6",
+      "git_blob_sha1": "cc9c0d27b40fcc9827ad6cebd96e1cde542b0b72"
+    },
+    {
+      "file": "mmaps/0004932.mmtile",
+      "size": 503952,
+      "sha256": "facee72b6a1830f5dc82dd7d15f83bc671aefb10edd4f583ad12a3a9b3ecd2e8",
+      "git_blob_sha1": "bce6cc4bff1c80e0a2c23c67fa36cc85694bdeb0"
+    },
+    {
+      "file": "mmaps/0004933.mmtile",
+      "size": 505608,
+      "sha256": "0809938f24756c72fb7672043974b2f4a68363633c4acf05438189744e6ca682",
+      "git_blob_sha1": "5e5afad86a8ed6344ecd7084699140e3ac95324b"
+    },
+    {
+      "file": "mmaps/0005028.mmtile",
+      "size": 231232,
+      "sha256": "165e2d3060dc3dc73ea877736b30b617d200af48ae81f9aa59920092a9392856",
+      "git_blob_sha1": "201927eaf158dd15406a097ba8f42d67feaa4537"
+    },
+    {
+      "file": "mmaps/0005029.mmtile",
+      "size": 284776,
+      "sha256": "11f074dfba72f134cba8ed7fe3cef5c0a011f028339f7c208bc45820466d8c4a",
+      "git_blob_sha1": "3e6c667b5844e38d88edfc521ef1c5b19877a385"
+    },
+    {
+      "file": "mmaps/0005030.mmtile",
+      "size": 518852,
+      "sha256": "37dc4ed75387f3cdc08fa6569acdbb3776944d6c4067a03ee3f3ef3984a7405c",
+      "git_blob_sha1": "113da97241b89a41a452b810e1acecede2bea8d2"
+    },
+    {
+      "file": "mmaps/0005031.mmtile",
+      "size": 623420,
+      "sha256": "8e3c338e0c7fce41eaefeada7b2a9dc28acce8bc4b78e38796671f0ad4d830fb",
+      "git_blob_sha1": "5e51f9f6893044cf9392cba10f7df3b3a1698a89"
+    },
+    {
+      "file": "mmaps/0005032.mmtile",
+      "size": 501472,
+      "sha256": "c8d697e7d042751106265690f10f16879e5bef3b2d2df822051c7265b4052230",
+      "git_blob_sha1": "f243b3b4df561decf42167941f36eae74bdae6fb"
+    },
+    {
+      "file": "mmaps/0005033.mmtile",
+      "size": 492880,
+      "sha256": "25c00a3fede2a2f5857127b939564dd19a7c157a424cf40f4c609faddf1d5c27",
+      "git_blob_sha1": "f8e15aa7832dd81e449bf238698f638191ec63b5"
+    }
+  ]
+}
