@@ -2,7 +2,7 @@
 
 ICC Navigator automates Mining and Herbalism in World of Warcraft: Wrath of the Lich King (WotLK 3.3.5a). It follows gathering routes, steers around terrain and resumes gathering after combat. The included RouteForge 2 tool builds Northrend routes from local herb and ore locations.
 
-[Join the support Discord](https://discord.gg/QQkmWdKJ96) · [RouteForge guide](RouteForge/README.md) · [MIT license](LICENSE)
+[Join the support Discord](https://discord.gg/QQkmWdKJ96) · [RouteForge guide](RouteForge/README.md) · [CPAL 1.0](LICENSE)
 
 ## Intended use
 
@@ -32,4 +32,10 @@ If Zig isn't on PATH, run `.\build.ps1 -Zig "C:\Tools\zig\zig.exe"` with your ow
 - For map artwork, run `.\bin\ExtractWowMaps.exe "C:\Games\WoW\Data"` with your local client path. This writes `bin/data/worldmaps`. Flight planning still needs terrain and collision files.
 - For help, share your build, zone and steps to reproduce in [Discord](https://discord.gg/QQkmWdKJ96). Remove character names, account details and personal paths from logs first.
 
-Original code is released under [MIT](LICENSE). See [third-party notices](SOURCES.md) for dependencies and external data.
+## License and attribution
+
+**ICC Navigator and RouteForge created by HighCard9**
+
+Original project code in this release uses the [Common Public Attribution License 1.0](LICENSE). Commercial use is permitted under its terms. Display the full Exhibit B credit prominently at each graphical launch, including in larger works. Keep the required notices and provide covered source as described in sections 3 and 15. Versions previously released under MIT retain their MIT permissions.
+
+See [third-party notices](SOURCES.md) for dependencies and external data.

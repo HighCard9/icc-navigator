@@ -1,6 +1,6 @@
 # Source and license notes
 
-The [MIT license](LICENSE) covers original Navigator and RouteForge code, build scripts, tests and documentation. Third-party files retain their own terms.
+The [Common Public Attribution License 1.0](LICENSE) covers original Navigator and RouteForge code, build scripts, tests and documentation. Third-party files retain their own terms.
 
 ## Detour
 
