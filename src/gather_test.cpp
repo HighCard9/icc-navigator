@@ -73,6 +73,18 @@ static NearbyObject hostile(uint64_t guid, Position p, uint64_t target = 0) {
 }
 
 int main() {
+  {
+    FlightCommand cruise{};
+    cruise.aim.z = 125.f;
+    cruise.ascend = true;
+    applyTransitAltitude(cruise, 100.f, 102.f, true);
+    assert(cruise.aim.z == 125.f && cruise.ascend);
+    applyTransitAltitude(cruise, 100.f, 102.f, false);
+    assert(cruise.aim.z == 100.f && !cruise.ascend);
+    assert(stormPeaksExcludedNode(571, 6668, -544, 1120));
+    assert(!stormPeaksExcludedNode(571, 6668, -544, 800));
+    assert(!stormPeaksExcludedNode(0, 6668, -544, 1120));
+  }
   assert(isHerbEntry(1618) && isHerbEntry(190176) && isHerbEntry(190171) &&
          isHerbEntry(190172));
   assert(isVeinEntry(1731) && isVeinEntry(191133) && isVeinEntry(189980));
@@ -350,6 +362,10 @@ int main() {
   assert(longCombat.phase() == GatherPhase::Combat);
   player.inCombat = false;
   obs.player = player;
+  auto waiting = longCombat.step(obs, 45050, route, pick);
+  assert(waiting.arrivedHold && !waiting.moving);
+  obs.scan.playerGuid = player.guid;
+  obs.scan.timeMs = 45100;
   auto afterCombat = longCombat.step(obs, 45100, route, pick);
   assert(afterCombat.stopReason.empty());
   assert(afterCombat.phase == GatherPhase::Harvest);
@@ -382,6 +398,8 @@ int main() {
   player.position = at(4.0f, 0);
   player.inCombat = false;
   obs.player = player;
+  obs.scan.playerGuid = player.guid;
+  obs.scan.timeMs = 30;
   auto nearResume = nearFight.step(obs, 30, route, pick);
   assert(nearResume.phase == GatherPhase::GoToNode ||
          nearResume.phase == GatherPhase::Harvest);
@@ -410,7 +428,11 @@ int main() {
   obs.scan = goneScan;
   player.inCombat = false;
   obs.player = player;
-  auto goneResume = goneNode.step(obs, 30, route, pick);
+  obs.scan.playerGuid = player.guid;
+  obs.scan.timeMs = 30;
+  assert(goneNode.step(obs, 30, route, pick).arrivedHold);
+  obs.scan.timeMs = 2250;
+  auto goneResume = goneNode.step(obs, 2250, route, pick);
   assert(goneResume.phase == GatherPhase::Rejoin ||
          goneResume.phase == GatherPhase::Patrol);
 
@@ -1052,6 +1074,8 @@ int main() {
   assert(!stillFighting.attack);
   player.inCombat = false;
   obs.player = player;
+  obs.scan.playerGuid = player.guid;
+  obs.scan.timeMs = 120;
   auto resumeHarvest = nodeFight.step(obs, 120, route, pick);
   assert(resumeHarvest.phase == GatherPhase::Harvest);
   assert(nodeFight.targetGuid() == 49);
@@ -2235,6 +2259,8 @@ int main() {
   assert(emptyFight.phase() == GatherPhase::Combat);
   emptyScan.objects = {herb(607, 1617, at(4, 0))};
   obs.scan = emptyScan;
+  obs.scan.playerGuid = player.guid;
+  obs.scan.timeMs = 3000;
   auto resumedHarvest = emptyFight.step(obs, 3000, route, pick);
   assert(emptyFight.phase() != GatherPhase::Combat);
   assert(!resumedHarvest.attack);

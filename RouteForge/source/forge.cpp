@@ -14,6 +14,7 @@
 // The Initial Developer and Original Developer is HighCard9.
 // All portions written by HighCard9 are Copyright (c) 2026 HighCard9. All Rights Reserved.
 #include "flight_planner.h"
+#include "storm_peaks.h"
 #include <iostream>
 #include <iomanip>
 #include <filesystem>
@@ -33,6 +34,8 @@ using namespace std;
 struct Site { P p; bool ore; };
 vector<Site> sites;
 float radius=110;
+// Patrol only. Navigator still handles the final approach to a live node.
+constexpr float patrolClearance=24.f;
 float len(P a,P b){return hypot(a.x-b.x,a.y-b.y);}
 P mixp(P a,P b,float t){return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t};}
 float cross(P a,P b,P c){return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);}
@@ -190,6 +193,10 @@ struct MapCheck {
  terrain.configure(data/"maps",571);world.bind(&terrain,&vm,571);
  }
  bool surface(P q){
+  if(stormPeaksHill(571,q.x,q.y)){
+   problem="Storm Peaks elite hill near "+coord(q);
+   return false;
+  }
   vm.prepare(q);
   if(terrain.status(q.x,q.y)!=spatial::TileStatus::Ready)terrain.wait(q.x,q.y,3000);
   auto g=terrain.sample(q.x,q.y);
@@ -270,7 +277,7 @@ struct MapCheck {
     if(terrain.status(p.x,p.y)!=spatial::TileStatus::Ready)terrain.wait(p.x,p.y);
     auto ground=terrain.sample(p.x,p.y);
     if(!ground.hasFlightSurface())continue;
-    p.z=ground.flightSurface()+16;lane.p=p;
+    p.z=ground.flightSurface()+patrolClearance;lane.p=p;
     lane.local=.13f*abs(side);
     for(auto s:sites){
      if(len(b,s.p)>radius+45)continue;
@@ -287,7 +294,7 @@ struct MapCheck {
       if(terrain.status(v.x,v.y)!=spatial::TileStatus::Ready)terrain.wait(v.x,v.y);
       auto g=terrain.sample(v.x,v.y);
       if(!g.hasFlightSurface()){peak=1e20f;break;}
-      peak=max(peak,g.flightSurface()+16);
+      peak=max(peak,g.flightSurface()+patrolClearance);
      }
      float value=prev.cost+distance+lane.local+1.3f*abs(u.z-p.z)+
           2.f*(peak-max(u.z,p.z))+.38f*(peak-b.z)+2.f*(k-j)*(k-j);
@@ -327,6 +334,26 @@ struct MapCheck {
   }
   if(even.size()>=3&&simple(even,false))l.swap(even);
  }
+ // Report the actual vertical gap above the local surface, weighted by
+ // distance along the route rather than by the density of waypoints.
+ vector<float> clearances(const Loop &l){
+  vector<float> heights;
+  P a=l.back();
+  for(P b:l){
+   int count=max(1,int(ceil(len(a,b)/2)));
+   for(int i=0;i<count;++i){
+    auto q=mixp(a,b,float(i)/count);
+    if(!surface(q))throw runtime_error(problem);
+    float gap=q.z-terrain.sample(q.x,q.y).flightSurface();
+    if(!isfinite(gap)||gap<patrolClearance)
+     throw runtime_error("Insufficient patrol clearance near "+coord(q));
+    heights.push_back(gap);
+   }
+   a=b;
+  }
+  sort(heights.begin(),heights.end());
+  return heights;
+ }
  void validate(Loop &l,float grade){
  soften(l);
  repair(l);
@@ -341,6 +368,10 @@ struct MapCheck {
   if(len(q,a)>4&&len(q,c)>4&&strip(a,q)&&strip(q,c))eased[i]=q;
  }
  if(simple(eased,false))l.swap(eased);
+ // Sample the full flight strip. A high branch can be passed underneath
+ // only if the final smoothed path still has room below its underside.
+ struct Sample {float t,low,ceiling,over;};
+ vector<vector<Sample>> samples(n);
  vector<float> floor(n,-1e8f);
  for(int i=0;i<n;i++){
   int j=(i+1)%n;P a=l[i],b=l[j];
@@ -350,14 +381,30 @@ struct MapCheck {
    for(float side:{0.f,-2.f,2.f}){
     P q=p;q.x-=side*(b.y-a.y)/len(a,b);q.y+=side*(b.x-a.x)/len(a,b);
     if(!surface(q))throw runtime_error(problem);
-    auto g=terrain.sample(q.x,q.y);
-    float h=world.columnTop(q.x,q.y,g.flightSurface()+260.f)+12;
-    if(!isfinite(h)||h<g.flightSurface()+10)throw runtime_error("Unknown height near "+coord(q));
-    floor[i]=max(floor[i],h);floor[j]=max(floor[j],h);
+    auto band=world.columnBand(q.x,q.y,q.z);
+    if(!band.known||!isfinite(band.terrain))throw runtime_error("Unknown height near "+coord(q));
+    float low=band.terrain+patrolClearance+.1f;
+    float ceiling=band.underCanopy?band.canopyBottom-kFlightCanopyGapYards:1e9f;
+    float over=band.underCanopy?band.canopyTop+kFlightSafeClearYards:low;
+    if(low>ceiling)low=max(low,over);
+    samples[i].push_back({float(k)/steps,low,ceiling,over});
+    if(k==0)floor[i]=max(floor[i],low);
+    if(k==steps)floor[j]=max(floor[j],low);
    }
   }
  }
- for(int retry=0;retry<6;retry++){
+ // Lift only the deficient segments. On a slope the two endpoints do
+ // not both need the elevation of the highest point on the segment.
+ auto base=floor;
+ for(int i=0;i<n;++i){
+  int j=(i+1)%n;
+  for(auto s:samples[i]){
+   float lift=s.low-(base[i]+(base[j]-base[i])*s.t);
+   floor[i]=max(floor[i],base[i]+lift);
+   floor[j]=max(floor[j],base[j]+lift);
+  }
+ }
+ for(int retry=0;retry<10;retry++){
   for(int i=0;i<n;i++)l[i].z=floor[i];
   // Propagate a grade limit in both directions and across the closing leg.
   for(int pass=0;pass<2;pass++)for(int k=0;k<2*n;k++){
@@ -373,30 +420,21 @@ struct MapCheck {
     int a=(i+n-1)%n,b=(i+1)%n;
     float t=len(l[a],l[i])/(len(l[a],l[i])+len(l[i],l[b]));
     float z=mixp(old[a],old[b],t).z;
-    smooth[i].z=max(old[i].z,min(l[i].z+min(14.f,radius*.09f),z));
+    smooth[i].z=max(old[i].z,min(l[i].z+4.f,z));
    }
   }
   if(flightVerticalTravel(smooth,true)<=flightVerticalTravel(l,true))l.swap(smooth);
-  // Blend altitude across the loop seam and round the crest of each
-  // climb. Raise the result just enough to preserve every sampled floor.
-  smooth=l;
-  for(int pass=0;pass<6;++pass){
-   const Loop old=smooth;
-   for(int i=0;i<n;++i){
-    int a=(i+n-1)%n,b=(i+1)%n;
-    float t=len(l[a],l[i])/(len(l[a],l[i])+len(l[i],l[b]));
-    smooth[i].z=.5f*(old[i].z+mixp(old[a],old[b],t).z);
-   }
-  }
-  float lift=0;
-  for(int i=0;i<n;++i)lift=max(lift,floor[i]-smooth[i].z);
-  if(lift<=15 && flightVerticalTravel(smooth,true)<=flightVerticalTravel(l,true)){
-   for(auto& p:smooth)p.z+=lift+.05f;
-   l.swap(smooth);
-  }
   bool ok=true;
   for(int i=0;i<n;i++){
    int j=(i+1)%n;P a=l[i],b=l[j];vm.prepare(a);
+   for(auto s:samples[i]){
+    float z=mixp(a,b,s.t).z;
+    if(z>s.ceiling && z<s.over){
+     ok=false;
+     floor[i]=max(floor[i],s.over);
+     floor[j]=max(floor[j],s.over);
+    }
+   }
    if(!spatial::flightWorldClear(world,a,b)){
     ok=false;floor[i]=max(floor[i],a.z+8);floor[j]=max(floor[j],b.z+8);
    }
@@ -416,7 +454,7 @@ struct MapCheck {
    return;
   }
  }
- throw runtime_error("Blocked corridor after six height passes.");
+ throw runtime_error("Blocked corridor after ten height passes.");
  }
 };
 Loop ring(){
@@ -462,7 +500,7 @@ int run(){
  vector<fs::path> zones;
  for(auto& e:fs::directory_iterator(dir/"zones"))if(e.path().extension()==".csv")zones.push_back(e.path());
  sort(zones.begin(),zones.end());
- cout<<"\n    ROUTE FORGE    /    Northrend    /    2.0\n\n";
+ cout<<"\n    ROUTE FORGE    /    Northrend    /    2.1\n\n";
  int def=1;for(int i=0;i<int(zones.size());++i){
   cout<<"    "<<i+1<<"   "<<zones[i].stem().string()<<"\n";
   if(zones[i].stem()=="Sholazar Basin")def=i+1;
@@ -475,6 +513,7 @@ int run(){
   if(line.empty())continue;
   replace(line.begin(),line.end(),',',' ');istringstream row(line);int map;string name;P p;
   if(!(row>>map>>name>>p.x>>p.y>>p.z)||map!=571||(name!="ore"&&name!="herb")||!(abs(p.x)<20000&&abs(p.y)<20000&&abs(p.z)<5000))throw runtime_error("Invalid zone CSV row.");
+  if(stormPeaksExcludedNode(map,p.x,p.y,p.z))continue;
   bool ore=name=="ore";if(kind==3||(kind==2)==ore)sites.push_back({p,ore});
  }
  if(sites.size()<3||sites.size()>2500)throw runtime_error("Expected 3 to 2500 sites.");
@@ -506,7 +545,8 @@ int run(){
    if(variant==3&&expanded.empty())continue;
    auto test=variant%2?expanded:standard;
    if(variant>=2)test=checks.contour(test);
-   checks.validate(test,variant>=2?.43f:.32f);
+   checks.validate(test,variant>=2?.65f:.50f);
+   auto heights=checks.clearances(test);
    int covered=countNear(test,true);
    float distance=0,turnCost=0,sharpest=0;
    for(size_t i=0;i<test.size();++i){
@@ -522,7 +562,9 @@ int run(){
    line<<(variant>=2?"Contour ":"")<<(variant%2?"Cluster":"Standard")<<" loop: "<<covered<<"/"<<sites.size()
        <<" within "<<radius<<" yd in 3D, "<<int(distance)<<" yd flown, "
        <<int(vertical)<<" yd vertical travel, "<<flightVerticalReversals(test,true)<<" pitch reversals, "
-       <<int(round(sharpest))<<" deg largest heading change";
+       <<int(round(sharpest))<<" deg largest heading change, "
+       <<int(heights.front())<<" / "<<int(round(heights[heights.size()/2]))<<" / "
+       <<int(ceil(heights.back()))<<" yd clearance (minimum / median / peak)";
    cout<<line.str()<<"\n"<<flush;report<<line.str()<<"\n";
    if(value>best){best=value;l=std::move(test);}
   }catch(const runtime_error& e){

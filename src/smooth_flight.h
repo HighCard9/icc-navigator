@@ -130,9 +130,11 @@ public:
                           cmd.state == FlightSubState::Takeoff;
     const float distance = gatherHorizontal(s.position, cmd.aim);
     const float dz = cmd.aim.z - s.position.z;
-    if (!vertical && std::abs(dz) > .65f)
-      out.targetPitch = std::clamp(std::atan2(dz, std::max(4.f, distance)),
-                                   -.95f, .95f);
+    const bool steerSlope = !vertical && cmd.forward && std::abs(dz) > .65f;
+    if (steerSlope)
+      out.targetPitch = std::atan2(dz, distance);
+    const bool steep = std::abs(out.targetPitch) > .95f;
+    const bool column = steep && distance < .5f;
     if (ready) {
       out.dx = yaw_.step(s.facing, land ? 0.f : cmd.headingError, dt, now, false,cmd.wideTurn);
       if (s.flying && !cmd.back)
@@ -142,18 +144,22 @@ public:
     }
     // Hysteresis keeps W down on gentle bends. Stop before a reversal or
     // when pitch is still pointing sharply away from the requested slope.
+    const float tolerance = column ? .035f : steep ? .13f :
+                            (advancing_ ? .85f : .55f);
     advancing_ = !vertical && cmd.forward && !failed() &&
         std::abs(cmd.headingError) < (cmd.wideTurn ? (advancing_ ? 1.04f : .9f) :
                                                      (advancing_ ? .95f : .52f)) &&
-        std::abs(out.targetPitch - s.pitch) < (advancing_ ? .85f : .55f);
+        std::abs(out.targetPitch - s.pitch) < tolerance;
     out.forward = advancing_;
     out.back = cmd.back;
-    // Forward flight used to swallow ascend whenever W was held, so takeoff
-    // and climb requests never reached the DLL. Honor the requested climb.
-    out.up = cmd.ascend;
-    out.down = !out.up && cmd.descend && (land || !advancing_ || distance < 8.f);
-    (void)vertical;
-    (void)dz;
+    // Don't add vertical key velocity to a pitched trajectory. While the
+    // camera aligns, hold still instead of descending into an unchecked ledge.
+    const bool pitchControl = steerSlope && ready && !pitch_.misses &&
+        ((dz > 0 && cmd.ascend) || (dz < 0 && cmd.descend));
+    out.up = cmd.ascend && !pitchControl;
+    out.down = !out.up && cmd.descend && !pitchControl &&
+               (land || !advancing_ || distance < 8.f || pitch_.misses);
+    if (steep && (!ready || pitch_.misses)) out.forward = false;
     return out;
   }
 };

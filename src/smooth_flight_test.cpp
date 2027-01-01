@@ -53,7 +53,7 @@ int main() {
     cmd.ascend = true;
     cmd.forward = true;
     auto climb = steering.step(s, cmd, 5050, true);
-    assert(climb.up);
+    assert(climb.forward && !climb.up && !climb.down);
     cmd.ascend = false;
     cmd.state = FlightSubState::Land;
     cmd.descend = true;
@@ -62,6 +62,34 @@ int main() {
     cmd.back = cmd.ascend = true;
     auto escape = steering.step(s, cmd, 5200, false);
     assert(!escape.forward && escape.back && escape.up && !escape.down);
+  }
+  for (float dz : {-32.f, 32.f}) {
+    for (float invert : {-1.f, 1.f}) {
+      SmoothFlight steer;
+      steer.reset(.006f);
+      ClientState player{};
+      player.flying = true;
+      FlightCommand vertical;
+      vertical.state = FlightSubState::Descend;
+      vertical.aim = {0,0,dz};
+      vertical.forward = true;
+      vertical.ascend = dz > 0;
+      vertical.descend = dz < 0;
+      bool moved = false;
+      for (int i=1; i<=80; ++i) {
+        auto out = steer.step(player, vertical, i*50, true);
+        assert(!out.up && !out.down && !steer.failed());
+        if (out.forward) {
+          assert(std::abs(player.pitch - std::atan2(dz,0.f)) < .035f);
+          moved = true;
+        }
+        player.pitch += invert * out.dy * .004f;
+      }
+      assert(moved);
+      vertical.forward = false;
+      auto hold = steer.step(player,vertical,4050,true);
+      assert(!hold.forward && hold.up == (dz>0) && hold.down == (dz<0));
+    }
   }
   SmoothFlight stalled;
   ClientState s{};

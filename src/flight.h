@@ -190,6 +190,20 @@ inline bool flightPassedWaypoint(Position player, Position waypoint,
   return along > 0.15f && gatherDistance3d(player, waypoint) <= arriveYards * 1.8f;
 }
 
+inline void applyTransitAltitude(FlightCommand &fly, float currentZ,
+                                 float transit, bool checkedPatrol) {
+  // A RouteForge climb can gain well over six yards within one lookahead.
+  // Keep its target for the 3D planner even when the low lane is flat.
+  if (fly.aim.z + 1.f < transit && transit <= currentZ + 6.f) {
+    fly.aim.z = transit;
+    fly.ascend = currentZ + 1.5f < transit;
+    fly.descend = false;
+  } else if (!checkedPatrol && fly.aim.z > currentZ + 6.f) {
+    fly.aim.z = currentZ;
+    fly.ascend = false;
+  }
+}
+
 // Shorten pursuit on tight bends. A long chord across a switchback can
 // point behind the player even when the next segment is straight ahead.
 inline Position flightPursuit(const PatrolLoop &loop, float progress) {

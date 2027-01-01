@@ -63,6 +63,7 @@
 #include <atomic>
 #include <algorithm>
 #include <thread>
+#include <tuple>
 #include <cmath>
 #include <cwctype>
 #include <commdlg.h>
@@ -174,6 +175,7 @@ PatrolLoop patrol;
 bool flyingRoute = false;
 bool levelFlightZ = true;
 bool restoreLevelAfterForge = false;
+bool checkedForgeRoute = false;
 GathererProfile rawFlyingProfile;
 FlightCommand lastFlightCmd;
 RoutedPatrolLoop routedPatrol;
@@ -667,8 +669,11 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.pos = state.position;
   sample.facing = state.facing;
   sample.waypoint = lastMotionCmd.waypoint;
-  sample.aim = (gatherMode && flyingRoute) ? lastFlightCmd.aim : lastMotionCmd.aim;
-  sample.headingError = (gatherMode && flyingRoute) ? lastFlightCmd.headingError
+  const bool groundApproach = gatherMode && flyingRoute && !state.flying &&
+                              gather.phase()==GatherPhase::GoToNode;
+  const bool flightTick = gatherMode && flyingRoute && !groundApproach;
+  sample.aim = flightTick ? lastFlightCmd.aim : lastMotionCmd.aim;
+  sample.headingError = flightTick ? lastFlightCmd.headingError
                                                     : lastMotionCmd.headingError;
   sample.forwardGate = lastMotionCmd.forwardGate;
   sample.unstickAttempts = lastMotionCmd.unstickAttempts;
@@ -698,7 +703,7 @@ void recordMovementTick(uint64_t now, const ClientState &state,
   sample.canFly = state.canFly;
   sample.falling = state.falling;
   sample.pitch = state.pitch;
-  sample.flightState = gatherMode && flyingRoute
+  sample.flightState = flightTick
                            ? flightSubStateName(lastFlightCmd.state)
                            : "";
   sample.spatialProbe = spatial::queryStateName(lastSpatialHit.state);
@@ -719,9 +724,10 @@ void recordMovementTick(uint64_t now, const ClientState &state,
     sample.vmapHit = lastSpatialHit.model.empty()
                          ? spatial::hitSourceName(lastSpatialHit.source)
                          : lastSpatialHit.model;
-  sample.dist3d = lastFlightCmd.dist3d;
-  sample.ascend = lastFlightCmd.ascend;
-  sample.descend = lastFlightCmd.descend;
+  sample.dist3d = groundApproach ? gatherDistance3d(state.position,gather.targetPosition())
+                                 : lastFlightCmd.dist3d;
+  sample.ascend = flightTick && lastFlightCmd.ascend;
+  sample.descend = flightTick && lastFlightCmd.descend;
   sample.casting = state.castingSpellId != 0;
   sample.channeling = state.channelSpellId != 0;
   sample.lootOpen = state.lootOpen;
@@ -827,7 +833,7 @@ void nearbyTick() {
     }
   }
   flameTrails.prune(GetTickCount64());
-  if (GetTickCount64() >= nearbyPaintAt) {
+  if (!IsIconic(mainWindow) && GetTickCount64() >= nearbyPaintAt) {
     InvalidateRect(canvas, nullptr, FALSE);
     nearbyPaintAt = GetTickCount64() + 200;
   }
@@ -1088,7 +1094,42 @@ void prepareVisibleMesh() {
     return;
   nav.prepare({centerX, centerY, floorZ}, float(std::max(viewSpan, 180.0)));
 }
+// The live overlay changes several times a second. Keep the expensive map
+// raster independent of movement data and of the navigation tile cache.
+struct CanvasBuffer {
+  HDC dc = nullptr;
+  HBITMAP bitmap = nullptr;
+  HGDIOBJ original = nullptr;
+  LONG width = 0, height = 0;
+
+  void clear() {
+    if (original) SelectObject(dc, original);
+    if (bitmap) DeleteObject(bitmap);
+    if (dc) DeleteDC(dc);
+    original = bitmap = nullptr;
+    dc = nullptr;
+    width = height = 0;
+  }
+  bool ensure(HDC screen, RECT r) {
+    if (dc && width == r.right && height == r.bottom) return true;
+    clear();
+    dc = CreateCompatibleDC(screen);
+    bitmap = CreateCompatibleBitmap(screen, r.right, r.bottom);
+    if (!dc || !bitmap || !(original = SelectObject(dc, bitmap))) {
+      clear();
+      return false;
+    }
+    width = r.right;
+    height = r.bottom;
+    return true;
+  }
+};
+CanvasBuffer mapBase, mapFrame;
+using ViewKey = std::tuple<LONG,LONG,int,float,float,float,double,bool,
+                           WorldMapMode,const WorldMapLayer *>;
+ViewKey cachedView{};
 void loadWorldMaps() {
+  cachedView = {};
   static bool defaultsApplied = false;
   worldMapBitmaps.clear();
   loadWorldMapCatalog(appDir, worldMaps);
@@ -1792,6 +1833,7 @@ void gatherTick(WowClient &client, uint64_t now) {
   auto scan = nearbyHistory.live(now, client.state);
   GatherObservation obs;
   obs.player = client.state;
+  obs.selectedMapId = mapProfiles[selectedMap].id;
   if (scan)
     obs.scan = *scan;
   obs.swimming = client.state.movementValid ? client.state.swimming
@@ -2143,15 +2185,9 @@ void gatherTick(WowClient &client, uint64_t now) {
       // Keep the approach on the low cruise lane. Raising transit to a
       // canopy crown sent Descend climbing into Sholazarhugecanopy_Tree03.
       const float transit = corridorTop + kFlightCruiseClearYards;
-      if (fly.aim.z + 1.f < transit &&
-          transit <= client.state.position.z + 6.f) {
-        fly.aim.z = transit;
-        fly.ascend = client.state.position.z + 1.5f < transit;
-        fly.descend = false;
-      } else if (fly.aim.z > client.state.position.z + 6.f) {
-        fly.aim.z = client.state.position.z;
-        fly.ascend = false;
-      }
+      applyTransitAltitude(fly, client.state.position.z, transit,
+                           patrolAir && checkedForgeRoute && !levelFlightZ &&
+                           fly.state == FlightSubState::Cruise);
     }
     const Position routeAim = fly.aim;
     FlightProbeHit probes[18]{};
@@ -2430,6 +2466,18 @@ void gatherTick(WowClient &client, uint64_t now) {
     } else if (approach.clear && approach.centered) {
       fly.forward = false;
       fly.headingError = 0;
+      // Look straight along a clear column. Leave the last few yards to
+      // stationary controls so a small pitch error cannot overshoot the node.
+      if (smoothMode() && !postSteer() && client.state.flying &&
+          fly.state == FlightSubState::Descend && !holdFlight &&
+          std::abs(fly.aim.z - here.z) > 8.f && (fly.ascend || fly.descend)) {
+        Position vertical{here.x, here.y, fly.aim.z};
+        if (world.segmentClear(here, vertical) &&
+            spatial::flightWorldClear(world, here, vertical)) {
+          fly.aim = vertical;
+          fly.forward = true;
+        }
+      }
     } else if (!avoided && fly.state == FlightSubState::Land &&
                client.state.flying) {
       fly.headingError = 0;
@@ -4101,7 +4149,6 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     centerX = view.centerX;
     centerY = view.centerY;
     canvasPanFrom = now;
-    prepareVisibleMesh();
     InvalidateRect(h, nullptr, FALSE);
     return 0;
   }
@@ -4114,7 +4161,6 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_MOUSEWHEEL) {
     int delta = GET_WHEEL_DELTA_WPARAM(wp);
     viewSpan = std::clamp(viewSpan * (delta > 0 ? 1 / 1.2 : 1.2), 30.0, 10000.0);
-    prepareVisibleMesh();
     InvalidateRect(h, nullptr, FALSE);
     return 0;
   }
@@ -4124,11 +4170,11 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   HDC screen = BeginPaint(h, &ps);
   RECT rc;
   GetClientRect(h, &rc);
-  HDC dc = CreateCompatibleDC(screen);
-  HBITMAP bmp = CreateCompatibleBitmap(screen, std::max(1L, rc.right),
-                                       std::max(1L, rc.bottom));
-  auto oldBmp = SelectObject(dc, bmp);
-  FillRect(dc, &rc, panelBrush);
+  if (IsIconic(mainWindow) || rc.right <= 0 || rc.bottom <= 0) {
+    EndPaint(h, &ps);
+    return 0;
+  }
+  HDC dc = mapFrame.ensure(screen, rc) ? mapFrame.dc : screen;
   double pixels = std::min(rc.right, rc.bottom) / viewSpan;
   auto point = [&](Position p) {
     return POINT{static_cast<LONG>(rc.right / 2 + (p.y - centerY) * pixels),
@@ -4140,107 +4186,121 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   const bool outdoor = outdoorMapId(mapId);
   const bool drawWowMap = outdoor && worldMaps.loaded &&
                           worldMapMode != WorldMapMode::Off;
+  const WorldMapLayer *layer = nullptr;
   if (drawWowMap) {
-    HDC src = CreateCompatibleDC(dc);
-    auto drawLayer = [&](const WorldMapLayer *layer) {
-      if (!layer)
-        return;
-      auto *bmp = worldMapBitmaps.get(worldMaps.directory, layer->image);
-      if (!bmp)
-        return;
-      WorldMapScreenRect dest;
-      if (!worldMapToScreenRect(centerX, centerY, viewSpan, *layer, rc.right,
-                                rc.bottom, dest))
-        return;
-      drawWorldMapLayer(dc, src, bmp->bitmap, bmp->width, bmp->height, dest);
-    };
-      if (worldMapMode != WorldMapMode::Auto)
-        drawLayer(findContinentLayer(worldMaps, mapId));
+    layer = findContinentLayer(worldMaps, mapId);
     if (worldMapMode == WorldMapMode::Auto && pixels > 0) {
       const float halfH = float(rc.bottom / (2 * pixels));
       const float halfW = float(rc.right / (2 * pixels));
       float focusX = centerX, focusY = centerY;
-      int selectedLive = selectedClient();
-      if (selectedLive >= 0 && selectedLive < static_cast<int>(clients.size()) &&
-          clients[selectedLive]->state.valid) {
-        focusX = clients[selectedLive]->state.position.x;
-        focusY = clients[selectedLive]->state.position.y;
+      int live = selectedClient();
+      if (live >= 0 && live < int(clients.size()) && clients[live]->state.valid) {
+        focusX = clients[live]->state.position.x;
+        focusY = clients[live]->state.position.y;
       }
       auto zones = zonesForViewport(worldMaps, mapId, centerX - halfH,
                                     centerX + halfH, centerY - halfW,
                                     centerY + halfW, focusX, focusY, viewSpan,
                                     worldMapMode);
-      for (auto *zone : zones)
-        drawLayer(zone);
-      if (zones.empty())
-        drawLayer(findContinentLayer(worldMaps, mapId));
-    }
-    DeleteDC(src);
-  }
-  HPEN grid = CreatePen(PS_SOLID, 1, drawWowMap ? RGB(70, 78, 72) : RGB(33, 46, 65));
-  auto oldPen = SelectObject(dc, grid);
-  double step = viewSpan > 700 ? 100 : (viewSpan > 250 ? 50 : 20);
-  if (!drawWowMap) {
-    for (double x = std::floor((centerX - viewSpan) / step) * step;
-         x < centerX + viewSpan; x += step) {
-      auto p = point({static_cast<float>(x), centerY, 0});
-      MoveToEx(dc, 0, p.y, nullptr);
-      LineTo(dc, rc.right, p.y);
-    }
-    for (double y = std::floor((centerY - viewSpan) / step) * step;
-         y < centerY + viewSpan; y += step) {
-      auto p = point({centerX, static_cast<float>(y), 0});
-      MoveToEx(dc, p.x, 0, nullptr);
-      LineTo(dc, p.x, rc.bottom);
+      if (!zones.empty()) layer = zones.front();
     }
   }
-  SelectObject(dc, oldPen);
-  DeleteObject(grid);
-  HPEN polyPen = CreatePen(PS_SOLID, 1, RGB(68, 87, 105));
-  HBRUSH polyBrush = CreateSolidBrush(drawWowMap ? RGB(36, 53, 65)
-                                                 : RGB(36, 53, 65));
-  oldPen = SelectObject(dc, polyPen);
-  auto oldBrush = SelectObject(dc, polyBrush);
-  prepareVisibleMesh();
-  if ((showNavmesh || !drawWowMap) && nav.mesh())
-    for (int i = 0; i < nav.mesh()->getMaxTiles(); ++i) {
-      auto *t = nav.mesh()->getTile(i);
-      if (!t || !t->header)
-        continue;
-      if (pixels <= 0 ||
-          t->header->bmax[2] < centerX - rc.bottom / (2 * pixels) - 10 ||
-          t->header->bmin[2] > centerX + rc.bottom / (2 * pixels) + 10 ||
-          t->header->bmax[0] < centerY - rc.right / (2 * pixels) - 10 ||
-          t->header->bmin[0] > centerY + rc.right / (2 * pixels) + 10)
-        continue;
-      for (int j = 0; j < t->header->polyCount; ++j) {
-        const auto &p = t->polys[j];
-        if (p.getType() != DT_POLYTYPE_GROUND || p.vertCount < 3)
-          continue;
-        POINT points[DT_VERTS_PER_POLYGON];
-        bool floorMatch = false, visible = false;
-        for (int k = 0; k < p.vertCount; ++k) {
-          auto world = Navigation::toWorld(&t->verts[p.verts[k] * 3]);
-          floorMatch |= std::abs(world.z - floorZ) <= 8;
-          points[k] = point(world);
-          visible |= points[k].x > -100 && points[k].x < rc.right + 100 &&
-                     points[k].y > -100 && points[k].y < rc.bottom + 100;
-        }
-        if (floorMatch && visible)
-          Polygon(dc, points, p.vertCount);
+  const ViewKey view{rc.right,rc.bottom,mapId,centerX,centerY,floorZ,
+                     viewSpan,showNavmesh,worldMapMode,layer};
+  auto drawBase = [&](HDC dc) {
+    FillRect(dc, &rc, panelBrush);
+    if (drawWowMap) {
+      HDC src = CreateCompatibleDC(dc);
+      auto drawLayer = [&](const WorldMapLayer *layer) {
+        if (!layer)
+          return;
+        auto *bmp = worldMapBitmaps.get(worldMaps.directory, layer->image);
+        if (!bmp)
+          return;
+        WorldMapScreenRect dest;
+        if (!worldMapToScreenRect(centerX, centerY, viewSpan, *layer, rc.right,
+                                  rc.bottom, dest))
+          return;
+        drawWorldMapLayer(dc, src, bmp->bitmap, bmp->width, bmp->height, dest);
+      };
+      drawLayer(layer);
+      DeleteDC(src);
+    }
+    HPEN grid = CreatePen(PS_SOLID, 1, drawWowMap ? RGB(70, 78, 72) : RGB(33, 46, 65));
+    auto oldPen = SelectObject(dc, grid);
+    double step = viewSpan > 700 ? 100 : (viewSpan > 250 ? 50 : 20);
+    if (!drawWowMap) {
+      for (double x = std::floor((centerX - viewSpan) / step) * step;
+           x < centerX + viewSpan; x += step) {
+        auto p = point({static_cast<float>(x), centerY, 0});
+        MoveToEx(dc, 0, p.y, nullptr);
+        LineTo(dc, rc.right, p.y);
+      }
+      for (double y = std::floor((centerY - viewSpan) / step) * step;
+           y < centerY + viewSpan; y += step) {
+        auto p = point({centerX, static_cast<float>(y), 0});
+        MoveToEx(dc, p.x, 0, nullptr);
+        LineTo(dc, p.x, rc.bottom);
       }
     }
-  SelectObject(dc, oldPen);
-  SelectObject(dc, oldBrush);
-  DeleteObject(polyPen);
-  DeleteObject(polyBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(grid);
+    HPEN polyPen = CreatePen(PS_SOLID, 1, RGB(68, 87, 105));
+    HBRUSH polyBrush = CreateSolidBrush(drawWowMap ? RGB(36, 53, 65)
+                                                   : RGB(36, 53, 65));
+    oldPen = SelectObject(dc, polyPen);
+    auto oldBrush = SelectObject(dc, polyBrush);
+    if (showNavmesh || !drawWowMap) prepareVisibleMesh();
+    if ((showNavmesh || !drawWowMap) && nav.mesh())
+      for (int i = 0; i < nav.mesh()->getMaxTiles(); ++i) {
+        auto *t = nav.mesh()->getTile(i);
+        if (!t || !t->header)
+          continue;
+        if (pixels <= 0 ||
+            t->header->bmax[2] < centerX - rc.bottom / (2 * pixels) - 10 ||
+            t->header->bmin[2] > centerX + rc.bottom / (2 * pixels) + 10 ||
+            t->header->bmax[0] < centerY - rc.right / (2 * pixels) - 10 ||
+            t->header->bmin[0] > centerY + rc.right / (2 * pixels) + 10)
+          continue;
+        for (int j = 0; j < t->header->polyCount; ++j) {
+          const auto &p = t->polys[j];
+          if (p.getType() != DT_POLYTYPE_GROUND || p.vertCount < 3)
+            continue;
+          POINT points[DT_VERTS_PER_POLYGON];
+          bool floorMatch = false, visible = false;
+          for (int k = 0; k < p.vertCount; ++k) {
+            auto world = Navigation::toWorld(&t->verts[p.verts[k] * 3]);
+            floorMatch |= std::abs(world.z - floorZ) <= 8;
+            points[k] = point(world);
+            visible |= points[k].x > -100 && points[k].x < rc.right + 100 &&
+                       points[k].y > -100 && points[k].y < rc.bottom + 100;
+          }
+          if (floorMatch && visible)
+            Polygon(dc, points, p.vertCount);
+        }
+      }
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(polyPen);
+    DeleteObject(polyBrush);
+  };
+  if (mapBase.ensure(screen, rc)) {
+    if (cachedView != view) {
+      drawBase(mapBase.dc);
+      cachedView = view;
+    }
+    BitBlt(dc, 0, 0, rc.right, rc.bottom, mapBase.dc, 0, 0, SRCCOPY);
+  } else {
+    cachedView = {};
+    drawBase(dc);
+  }
   auto strokePath = [&](const std::vector<Position> &pts, COLORREF color,
                         int width, bool close) {
     if (pts.size() < 2)
       return;
     HPEN outline = CreatePen(PS_SOLID, D(width + 2), RGB(12, 16, 22));
     HPEN pen = CreatePen(PS_SOLID, D(width), color);
-    oldPen = SelectObject(dc, outline);
+    auto oldPen = SelectObject(dc, outline);
     auto a = point(pts.front());
     MoveToEx(dc, a.x, a.y, nullptr);
     for (auto p : pts) {
@@ -4426,10 +4486,8 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   box(dc,badge,PANEL,edge,12);
   caption(dc,badge,mapTitle.c_str(),TEXT,headingFont);
   drawZoom(dc,rc);
-  BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
-  SelectObject(dc, oldBmp);
-  DeleteObject(bmp);
-  DeleteDC(dc);
+  if (dc != screen)
+    BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
   EndPaint(h, &ps);
   return 0;
 }
@@ -4466,7 +4524,7 @@ void layout() {
     }
   }
   RedrawWindow(mainWindow, nullptr, nullptr,
-               RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+               RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
@@ -4604,8 +4662,19 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     loadMap();
     return 0;
   }
+  case WM_DISPLAYCHANGE:
+    cachedView = {};
+    mapBase.clear();
+    mapFrame.clear();
+    InvalidateRect(canvas, nullptr, FALSE);
+    return 0;
   case WM_SIZE:
-    layout();
+    if (wp == SIZE_MINIMIZED) return 0;
+    if (currentLayout.windowW != int(LOWORD(lp) / scale) ||
+        currentLayout.windowH != int(HIWORD(lp) / scale))
+      layout();
+    else
+      RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     return 0;
   case WM_GETMINMAXINFO: {
     auto *m = reinterpret_cast<MINMAXINFO *>(lp);
@@ -4636,7 +4705,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     for (auto &c : clients)
       c->poll();
     updateRoster();
-    InvalidateRect(canvas, nullptr, FALSE);
+    if (!IsIconic(h) && !clients.empty()) InvalidateRect(canvas, nullptr, FALSE);
     return 0;
   case WM_HOTKEY:
     if (wp == STOP_HOTKEY && (armed || moving))
@@ -4664,7 +4733,6 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       int delta = GET_WHEEL_DELTA_WPARAM(wp);
       viewSpan =
           std::clamp(viewSpan * (delta > 0 ? 1 / 1.2 : 1.2), 30.0, 10000.0);
-      prepareVisibleMesh();
       InvalidateRect(canvas, nullptr, FALSE);
     }
     return 0;
@@ -4834,6 +4902,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             loadMap();
           }
           if (applyFlyingProfile(profile, routeStatus)) {
+            checkedForgeRoute = forgeHeights;
             if(forgeHeights) routeStatus=L"RouteForge loop loaded with its checked flight heights.";
             loadedFlying = profile.flying;
             framePatrol();
@@ -4842,6 +4911,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             routeStatus = L"Could not load a closed patrol loop or flying XML.";
         } else if (loadPatrolOrGathererProfile(path, mapId, patrol,
                                                loadedFlying)) {
+          checkedForgeRoute = false;
           flyingRoute = loadedFlying;
           gather.setFlyingRoute(flyingRoute);
           snapPatrolToMesh();
@@ -4934,12 +5004,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case ZOOM_IN:
       viewSpan = std::max(30.0, viewSpan / 1.5);
-      prepareVisibleMesh();
       InvalidateRect(canvas, nullptr, FALSE);
       break;
     case ZOOM_OUT:
       viewSpan = std::min(10000.0, viewSpan * 1.5);
-      prepareVisibleMesh();
       InvalidateRect(canvas, nullptr, FALSE);
       break;
     case ROSTER:
@@ -5036,6 +5104,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_DESTROY:
+    mapBase.clear();
+    mapFrame.clear();
     worldMapBitmaps.clear();
     gameOverlay.shutdown();
     flightPlanner.stop();

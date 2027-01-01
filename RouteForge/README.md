@@ -1,11 +1,15 @@
-# RouteForge 2
+# RouteForge 2.1
 
-Run the build from the [main guide](../README.md) first.
+Use the [Windows release or build from source](../README.md). For the Windows ZIP, use the extracted folder in place of `bin` below.
 
 1. Put one CSV per zone in `bin/RouteForge/zones/`. Use the header `map,kind,x,y,z`, map ID `571`, kind `herb` or `ore` and world coordinates in yards. The filename becomes the zone name.
 2. Open `bin/RouteForge.exe`. Choose a zone, profession and search radius. Start with 110 yards.
 3. Open the newest folder in `bin/RouteForge/output/`. Check `Preview.svg` and `Route.txt`. Green dots are herbs and orange dots are ore.
-4. In Navigator, select **Gather → Load loop** and open the XML while in Northrend. Match your resource filters to the route.
+4. In Navigator, select **Route → Load loop** and open the XML while in Northrend. Leave **Level flight Z** off for a checked RouteForge loop. Match your Gather filters to the route.
+
+RouteForge targets at least 24 yards above sampled terrain or water while patrolling. It checks for space below tree crowns and raises blocked sections locally. Ridges, trunks and buildings can still require high climbs. The search radius controls which sites count toward coverage, independently of flight height. See `Route.txt` for the minimum, median and peak clearance of each candidate.
+
+The terrain buffer cannot predict nearby enemies or guarantee aggro avoidance. Navigator controls the final descent to each live node. Existing XML files keep their original heights until you generate a new loop.
 
 If you only get a preview, RouteForge could not verify the loop. Check the area's terrain tiles and collision models under `bin/data/maps` and `bin/data/vmaps`. A checked loop still can't predict active spawns, moving objects or flight restrictions.
 

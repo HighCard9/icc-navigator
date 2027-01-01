@@ -18,6 +18,7 @@
 #include "flight.h"
 #include "recovery_policy.h"
 #include "gather_nodes.h"
+#include "storm_peaks.h"
 #include "harvest_bridge.h"
 #include "mob_avoid.h"
 #include "nearby_objects.h"
@@ -96,6 +97,7 @@ struct GatherObservation {
   uint64_t dllHarvestGuid = 0;
   uint64_t defenseGuid = 0;
   bool rangedDefense = false;
+  int selectedMapId = -1;
 };
 
 struct GatherCommand {
@@ -134,11 +136,13 @@ inline GameObjectView asGameObject(const NearbyObject &o) {
 
 inline std::vector<GatherNode>
 collectHarvestNodes(const NearbySnapshot &scan, const GatherFilter &filter,
-                    const GatherSkills &skills = {}) {
+                    const GatherSkills &skills = {}, int map = -1) {
   std::vector<GatherNode> nodes;
   if (!scan.valid)
     return nodes;
   for (const auto &o : scan.objects) {
+    if (stormPeaksExcludedNode(map,o.position.x,o.position.y,o.position.z))
+      continue;
     if (o.type == 5) {
       const NodeKind kind = gameObjectKind(asGameObject(o), filter);
       if (kind == NodeKind::None)
@@ -810,7 +814,8 @@ public:
     }
 
     expireSkipped(now);
-    auto nodes = collectHarvestNodes(obs.scan, filter_, skills_);
+    auto nodes = collectHarvestNodes(obs.scan, filter_, skills_,
+        obs.player.mapIdValid ? obs.player.mapId : obs.selectedMapId);
     const bool scanning = phase_ == GatherPhase::Patrol ||
                           phase_ == GatherPhase::GoToNode ||
                           phase_ == GatherPhase::Rejoin;
@@ -879,7 +884,8 @@ public:
     }
 
     if (flyingRoute_ && targetGuid_ && airborne(obs) &&
-        (phase_ == GatherPhase::Harvest || phase_ == GatherPhase::Dismount)) {
+        (phase_ == GatherPhase::Harvest || phase_ == GatherPhase::Dismount ||
+         phase_ == GatherPhase::GoToNode)) {
       enter(GatherPhase::Descend, now,
             "Still airborne at the node; landing before harvest.");
     }
@@ -1105,10 +1111,33 @@ public:
         targetGuid_ = 0;
         enter(GatherPhase::Takeoff, now, "Node lost; taking off to rejoin.");
         applyTakeoff();
+      } else if (!airborne(obs) && obs.falling) {
+        // The flying flag can clear a tick before ground contact.
+        flightState_ = FlightSubState::Land;
+        cmd.goal = obs.player.position;
+        cmd.status = "Waiting for touchdown before gathering.";
       } else if (!airborne(obs) &&
                  gatherAtNodeArrival(obs.player.position, target_.position,
                                      approach_)) {
         arriveAtNode(now, obs);
+      } else if (!airborne(obs)) {
+        // Land suppresses forward input. Give the last yards to the ground
+        // navigator, keeping the same GUID and the normal 3D harvest gate.
+        flight_.reset();
+        flightState_ = FlightSubState::Idle;
+        if (gatherHorizontal(obs.player.position,target_.position) > kFlightLandFarYards) {
+          skipNode(targetGuid_,now);
+          targetGuid_ = 0;
+          scanAfter_ = now + 8000;
+          enter(GatherPhase::Takeoff,now,"Unexpected grounding. Deferring node and relaunching.");
+          applyTakeoff();
+          cmd.status = "Unexpected grounding. Deferring node and relaunching.";
+        } else {
+          if (!planApproachPoint(obs.player.position,target_.position,pick,approach_) ||
+              !gatherWithinHarvestRange(approach_,target_.position))
+            approach_ = target_.position;
+          enter(GatherPhase::GoToNode,now,"Landed outside harvest range; walking to the node.");
+        }
       } else {
         updateProgress(obs.player.position);
         auto flightObs = flightObservationFrom(obs.player);
@@ -1127,26 +1156,6 @@ public:
           cmd.descend = true;
           cmd.ascend = false;
           cmd.status = "Landing to harvest.";
-        } else if (!airborne(obs) && obs.player.gatherValid &&
-            gatherDistance3d(obs.player.position, target_.position) <=
-                kGatherArriveYards)
-          arriveAtNode(now, obs);
-        else if (!airborne(obs)) {
-          const float landFar =
-              gatherHorizontal(obs.player.position, target_.position);
-          if (landFar > kFlightLandFarYards) {
-            skipNode(targetGuid_,now);
-            targetGuid_ = 0;
-            scanAfter_ = now + 8000;
-            flight_.reset();
-            enter(GatherPhase::Takeoff,now,"Unexpected grounding. Deferring node and relaunching.");
-            cmd.phase = phase_;
-            applyTakeoff();
-            cmd.status = "Unexpected grounding. Deferring node and relaunching.";
-          } else {
-            cmd.goal = approach_.x || approach_.y ? approach_ : target_.position;
-            cmd.flying = false;
-          }
         }
       }
     } else if (phase_ == GatherPhase::Patrol) {
@@ -1168,10 +1177,16 @@ public:
         cmd.status = "Patrol  s=" + std::to_string(int(sProg_)) + " / " +
                      std::to_string(int(loop_.length()));
       }
-    } else if (phase_ == GatherPhase::GoToNode) {
-      if (gatherAtNodeArrival(obs.player.position, target_.position,
+    }
+    if (phase_ == GatherPhase::GoToNode) {
+      if (flyingRoute_ && obs.falling) {
+        cmd.status = "Waiting for ground contact.";
+      } else if (gatherAtNodeArrival(obs.player.position, target_.position,
                               approach_)) {
         arriveAtNode(now, obs);
+      } else if (flyingRoute_ && now - phaseAt_ >= 8000) {
+        leaveNodeForTravel(now, obs, "Ground approach blocked; rejoining the loop.");
+        cmd.status = "Ground approach blocked; rejoining the loop.";
       } else if (now - phaseAt_ > 45000) {
         skipNode(targetGuid_, now);
         targetGuid_ = 0;
