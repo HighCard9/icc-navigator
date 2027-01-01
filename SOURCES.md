@@ -141,13 +141,13 @@ https://devblogs.microsoft.com/oldnewthing/20250319-00/?p=110979
 ## Native background bridge (0.6.0 experimental)
 
 The 0.5.0 posted-message transport failed the user's turn probe. The new original
-bridge is based on static inspection of the supplied wow.exe, identified by SHA-256
-in docs/client-input-12340.md. That binary is not redistributed. The bridge uses a
+bridge is based on static inspection of WoW 3.3.5a build 12340.
+The game executable is excluded from this repository. The bridge uses a
 32-bit, window-thread-specific Windows hook, native input queue calls on that thread,
 and temporary substitutions of cursor/capture/key API pointers in the running client.
 Unlike the historical transport above, this mode loads a DLL and changes in-process
 pointers. It does not modify the file on disk or use CTM. Windows execution and
-cursor isolation remain unverified. See the investigation and validation documents.
+cursor isolation remain unverified.
 
 https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw
 https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer

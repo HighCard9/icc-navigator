@@ -71,7 +71,7 @@ Only Marrowgar hazards are supported initially. No depth occlusion or sloped-gro
 conformance; shapes can draw over walls/models. Requires the standard WorldFrame.
 Exclusive fullscreen is unsupported. The selected client must remain unminimized.
 The status line below the overlay controls explains missing-camera failures.
-See docs/overlay-testing.md. Windows runtime testing is still needed.
+Windows runtime testing is still needed.
 
 REACTION FIXES IN 0.7.2
 Emergency escape takes priority over attack range. Expect ESCAPE in the status
@@ -108,7 +108,7 @@ No destination capture is needed for DPS mode. One account moves at a time.
 Avoidance uses estimated trails, at least 5 seconds of history and a 4-yard
 exclusion radius. It may pause or sacrifice attack range when no clear path fits.
 It does not prevent Bone Storm damage itself or handle Bone Spikes/rotations.
-Read docs/marrowgar-dps-testing.md. This controller still needs in-game testing.
+This controller still needs in-game testing.
 
 COLDFLAME TRAIL PREVIEW
 Moving emitters now leave fading lines on the map, retained after they disappear.
@@ -122,7 +122,6 @@ Bright blue points show emitters and facing; darker lines show estimated history
 No fire damage radius is measured. Compare the history with visible flames in game.
 DPS mode avoids estimated trails. Zero markers does not prove safety.
 Export diagnostics during/just after flames to save up to 20 seconds of readings.
-Read docs/coldflame-testing.md for details and test-server options.
 
 STEERING AND CLEARANCE UPDATE
 0.6.0 background movement was confirmed working by the user. This update targets
