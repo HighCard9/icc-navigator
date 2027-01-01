@@ -35,7 +35,7 @@ struct Site { P p; bool ore; };
 vector<Site> sites;
 float radius=110;
 // Patrol only. Navigator still handles the final approach to a live node.
-constexpr float patrolClearance=24.f;
+constexpr float patrolClearance=14.5f;
 float len(P a,P b){return hypot(a.x-b.x,a.y-b.y);}
 P mixp(P a,P b,float t){return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t};}
 float cross(P a,P b,P c){return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);}
@@ -354,6 +354,91 @@ struct MapCheck {
   sort(heights.begin(),heights.end());
   return heights;
  }
+ // Test the volume the character flies through, not the top of the
+ // tallest object above it. Exact world checks follow lane selection.
+ bool lowEdge(P a,P b){
+  float d=len(a,b);
+  if(d<3 || d>38 || stormPeaksHill(571,a.x,a.y))return false;
+  vm.prepare(a);
+  if(!vm.covered(a)||!vm.covered(b))return false;
+  for(float side:{0.f,-4.f,4.f,-2.f,2.f}){
+   P u=a,v=b;
+   u.x-=side*(b.y-a.y)/d;u.y+=side*(b.x-a.x)/d;
+   v.x+=u.x-a.x;v.y+=u.y-a.y;
+   for(float up:{0.f,-4.f,4.f}){
+    u.z=a.z+up;v.z=b.z+up;
+    if(vm.raycast(u,v).hit)return false;
+   }
+  }
+  return true;
+ }
+ // Pick a connected sequence of lateral offsets. Include the closing
+ // edge in the search so a trunk at the XML seam is not a special case.
+ void skirtObstacles(Loop& l){
+  int n=int(l.size());
+  auto project=[&](P& p){
+   if(!surface(p))return false;
+   p.z=terrain.sample(p.x,p.y).flightSurface()+patrolClearance+.1f;
+   return true;
+  };
+  for(auto& p:l)if(!project(p))throw runtime_error(problem);
+  for(int i=0;i<n;i++){
+   if(turn(l[(i+n-1)%n],l[i],l[(i+1)%n])>.98f &&
+      lowEdge(l[(i+n-1)%n],l[i])&&lowEdge(l[i],l[(i+1)%n])){
+    rotate(l.begin(),l.begin()+i,l.end());
+    break;
+   }
+  }
+  constexpr int middle=10,width=2*middle+1;
+  struct Lane {P p{};float cost=1e30f;int prev=-1;};
+  vector<array<Lane,width>> rows(n+1);
+  rows[0][middle]={l.front(),0,-1};
+  for(int i=1;i<=n;++i){
+   P a=l[(i+n-1)%n],b=l[i%n],c=l[(i+1)%n];
+   float span=max(.1f,len(a,c));
+   for(int k=0;k<width;++k){
+    if((i==1||i>=n-1)&&k!=middle)continue;
+    float shift=(k-middle)*5.f;
+    P q{b.x-shift*(c.y-a.y)/span,b.y+shift*(c.x-a.x)/span,b.z};
+    if(!project(q))continue;
+    auto& lane=rows[i][k];
+    for(int j=max(0,k-3);j<=min(width-1,k+3);++j){
+     const auto& prev=rows[i-1][j];
+     if(prev.cost>=1e29f)continue;
+     float d=len(prev.p,q);
+     if(d<4 || d>38)continue;
+     float rise=abs(prev.p.z-q.z);
+     float cost=prev.cost+d+.16f*abs(shift)+.75f*rise+2*(j-k)*(j-k);
+     // Avoid shortcuts across a ravine or cliff. A clear ray over a deep
+     // dip would still leave the character far above nearby resources.
+     cost+=5.f*max(0.f,rise-.55f*d);
+     for(float t:{.25f,.5f,.75f}){
+      P probe=mixp(prev.p,q,t);
+      auto g=terrain.sample(probe.x,probe.y);
+      if(!g.hasFlightSurface()){cost+=10000.f;break;}
+      cost+=1.5f*max(0.f,abs(probe.z-g.flightSurface()-patrolClearance)-2.f);
+     }
+     if(i>1){
+      float bend=turn(rows[i-2][prev.prev].p,prev.p,q);
+      if(bend<.51f)continue;
+      cost+=125*(1-bend);
+     }
+     if(cost>=lane.cost)continue;
+     if(!lowEdge(prev.p,q))cost+=10000.f;
+     if(cost<lane.cost)lane={q,cost,j};
+    }
+   }
+  }
+  if(rows[n][middle].prev<0)throw runtime_error("No connected low lanes.");
+  Loop path(n);
+  int k=middle;
+  for(int i=n;i>0;--i){
+   k=rows[i][k].prev;
+   path[i-1]=rows[i-1][k].p;
+  }
+  if(!simple(path,false))throw runtime_error("Low lanes cross.");
+  l.swap(path);
+ }
  void validate(Loop &l,float grade){
  soften(l);
  repair(l);
@@ -368,9 +453,8 @@ struct MapCheck {
   if(len(q,a)>4&&len(q,c)>4&&strip(a,q)&&strip(q,c))eased[i]=q;
  }
  if(simple(eased,false))l.swap(eased);
- // Sample the full flight strip. A high branch can be passed underneath
- // only if the final smoothed path still has room below its underside.
- struct Sample {float t,low,ceiling,over;};
+ skirtObstacles(l);
+ struct Sample {float t,low;};
  vector<vector<Sample>> samples(n);
  vector<float> floor(n,-1e8f);
  for(int i=0;i<n;i++){
@@ -381,13 +465,8 @@ struct MapCheck {
    for(float side:{0.f,-2.f,2.f}){
     P q=p;q.x-=side*(b.y-a.y)/len(a,b);q.y+=side*(b.x-a.x)/len(a,b);
     if(!surface(q))throw runtime_error(problem);
-    auto band=world.columnBand(q.x,q.y,q.z);
-    if(!band.known||!isfinite(band.terrain))throw runtime_error("Unknown height near "+coord(q));
-    float low=band.terrain+patrolClearance+.1f;
-    float ceiling=band.underCanopy?band.canopyBottom-kFlightCanopyGapYards:1e9f;
-    float over=band.underCanopy?band.canopyTop+kFlightSafeClearYards:low;
-    if(low>ceiling)low=max(low,over);
-    samples[i].push_back({float(k)/steps,low,ceiling,over});
+    float low=terrain.sample(q.x,q.y).flightSurface()+patrolClearance+.1f;
+    samples[i].push_back({float(k)/steps,low});
     if(k==0)floor[i]=max(floor[i],low);
     if(k==steps)floor[j]=max(floor[j],low);
    }
@@ -420,23 +499,15 @@ struct MapCheck {
     int a=(i+n-1)%n,b=(i+1)%n;
     float t=len(l[a],l[i])/(len(l[a],l[i])+len(l[i],l[b]));
     float z=mixp(old[a],old[b],t).z;
-    smooth[i].z=max(old[i].z,min(l[i].z+4.f,z));
+    smooth[i].z=max(old[i].z,min(l[i].z+1.5f,z));
    }
   }
   if(flightVerticalTravel(smooth,true)<=flightVerticalTravel(l,true))l.swap(smooth);
   bool ok=true;
   for(int i=0;i<n;i++){
    int j=(i+1)%n;P a=l[i],b=l[j];vm.prepare(a);
-   for(auto s:samples[i]){
-    float z=mixp(a,b,s.t).z;
-    if(z>s.ceiling && z<s.over){
-     ok=false;
-     floor[i]=max(floor[i],s.over);
-     floor[j]=max(floor[j],s.over);
-    }
-   }
    if(!spatial::flightWorldClear(world,a,b)){
-    ok=false;floor[i]=max(floor[i],a.z+8);floor[j]=max(floor[j],b.z+8);
+    ok=false;floor[i]=max(floor[i],a.z+3);floor[j]=max(floor[j],b.z+3);
    }
    for(float side:{0.f,-2.f,2.f})for(float up:{-2.f,0.f,2.f}){
     P u=a,v=b;float dx=-side*(b.y-a.y)/len(a,b),dy=side*(b.x-a.x)/len(a,b);
@@ -444,7 +515,7 @@ struct MapCheck {
     world.ensure(u,3000);world.ensure(v,3000);
     auto hit=world.raycast(u,v);
     if(hit.state==spatial::QueryState::Unknown)throw runtime_error("Missing collision tile near "+coord(u));
-    if(hit.state==spatial::QueryState::Hit){ok=false;floor[i]=max(floor[i],a.z+8);floor[j]=max(floor[j],b.z+8);}
+    if(hit.state==spatial::QueryState::Hit){ok=false;floor[i]=max(floor[i],a.z+3);floor[j]=max(floor[j],b.z+3);}
    }
   }
   if(ok){
@@ -545,7 +616,7 @@ int run(){
    if(variant==3&&expanded.empty())continue;
    auto test=variant%2?expanded:standard;
    if(variant>=2)test=checks.contour(test);
-   checks.validate(test,variant>=2?.65f:.50f);
+   checks.validate(test,variant>=2?.72f:.58f);
    auto heights=checks.clearances(test);
    int covered=countNear(test,true);
    float distance=0,turnCost=0,sharpest=0;
@@ -556,7 +627,10 @@ int run(){
     sharpest=max(sharpest,acos(turn(a,b,c))*57.29578f);
    }
    float vertical=flightVerticalTravel(test,true);
+   float high=0;
+   for(float gap:heights)high+=max(0.f,gap-18.f);
    float value=covered*85.f-distance-.95f*vertical-75.f*turnCost-16.f*flightVerticalReversals(test,true)
+               -100.f*high/heights.size()-6.f*max(0.f,heights.back()-30.f)
                -100.f*max(0.f,sharpest-25.f);
    ostringstream line;
    line<<(variant>=2?"Contour ":"")<<(variant%2?"Cluster":"Standard")<<" loop: "<<covered<<"/"<<sites.size()
