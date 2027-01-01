@@ -34,13 +34,13 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
               SHOW_NAVMESH = 148, SMOOTH_FLIGHT = 149, ADVANCED = 150,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
-              TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
+              TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, ACTIVITY = 156,
               MOUNT_KEY = 157, SHOLAZAR = 158, LEVEL_FLIGHT_Z = 159,
               SAVE_LEVELED = 160, DLL_HARVEST = 161, REVIVE = 162;
 constexpr int STATUS = 200, ROUTE = 201, MESH = 202, CANVAS = 203,
               MOVEMENT = 204, OVERLAY_STATUS = 205;
 constexpr int SEC_CLIENT = 210, SEC_ROUTE = 211, SEC_GATHER = 212,
-              SEC_OVERLAY = 213, SEC_DIAG = 214, SEC_ADVANCED = 215;
+              SEC_OVERLAY = 213, SEC_DIAG = 214, SEC_CONTROLS = 215;
 constexpr int LABEL_INTERACT = 216, LABEL_MOUNT = 217;
 constexpr int TAB_GATHER = 220, TAB_ROUTE = 221, TAB_MAP = 222, TAB_DIAG = 223;
 
@@ -51,14 +51,8 @@ constexpr int kMinW = 1280, kMinH = 720;
 constexpr int kSidebarW = 400;
 constexpr int kPad = 16;
 constexpr int kGap = 8;
-constexpr int kTitleH = 36;
-constexpr int kStatusBarH = 32;
-constexpr int kBtnH = 28;
-constexpr int kCheckH = 22;
-constexpr int kComboH = 26;
-constexpr int kHeaderH = 20;
-constexpr int kEditH = 24;
-constexpr int kTabH = 28;
+constexpr int kTitleH = 56;
+constexpr int kStatusBarH = 46;
 constexpr int kComboDropH = 180;
 
 struct Rect {
@@ -85,6 +79,7 @@ struct Layout {
   int contentBottom = 0;
   Rect sidebar, canvas, statusBar, viewport;
   std::vector<Item> items;
+  std::vector<Rect> cards;
 };
 
 inline int scalePx(int value, double scale) {
@@ -138,145 +133,102 @@ struct Builder {
     layout.items.push_back(item);
   }
 
-  void header(int id, const char *label, bool visible) {
-    add(id, kPad, y, innerW, kHeaderH, visible, label, label, 18);
-    if (visible)
-      y += kHeaderH + 6;
+  int top = 0, inset = 12;
+  static constexpr int left = kPad * 2;
+  void begin(int id, const char *label) {
+    top = y;
+    y += inset;
+    full(id, 20, label, label);
   }
-
-  void full(int id, int h, const char *name, const char *label, int minH,
-            bool visible, int dropH = 0) {
-    add(id, kPad, visible ? y : 0, innerW, visible ? h : 1, visible, name, label,
-        visible ? minH : 1, dropH);
-    if (visible)
-      y += h + kGap;
+  void end() {
+    y += inset - kGap;
+    layout.cards.push_back({kPad, top, kSidebarW - 2*kPad, y-top});
+    y += 12;
   }
-
-  void pair(int idA, int idB, int h, const char *nameA, const char *labelA,
-            const char *nameB, const char *labelB, int minH, bool visible) {
-    add(idA, kPad, visible ? y : 0, colW, visible ? h : 1, visible, nameA,
-        labelA, visible ? minH : 1);
-    add(idB, kPad + colW + kGap, visible ? y : 0, colW, visible ? h : 1, visible,
-        nameB, labelB, visible ? minH : 1);
-    if (visible)
-      y += h + kGap;
+  void full(int id, int height, const char *name, const char *label = "", int drop = 0) {
+    add(id, left, y, innerW, height, true, name, label, height, drop);
+    y += height + kGap;
+  }
+  void pair(int a, int b, int height, const char *first, const char *second) {
+    add(a, left, y, colW, height, true, first, first, height);
+    add(b, left+colW+kGap, y, colW, height, true, second, second, height);
+    y += height + kGap;
   }
 };
 
-inline Layout computeLayout(int windowW, int windowH, int tab,
-                            bool advancedOpen = true) {
-  (void)advancedOpen;
+inline Layout computeLayout(int windowW, int windowH, int tab, bool = true) {
   if (tab < 0 || tab >= TabCount)
     tab = TabGather;
   Builder b;
   b.layout.windowW = windowW;
   b.layout.windowH = windowH;
   b.layout.tab = tab;
-  b.tab = tab;
-  b.innerW = kSidebarW - kPad * 2;
-  b.colW = (b.innerW - kGap) / 2;
-  b.y = kTitleH;
+  b.innerW = kSidebarW - 4*kPad;
+  b.colW = (b.innerW - kGap)/2;
+  const bool compact = windowH < 845;
+  const int button = compact ? 28 : 34;
+  const int check = compact ? 20 : 26;
+  const int combo = compact ? 28 : 34;
+  b.inset = compact ? 8 : 12;
+  b.y = compact ? 44 : kTitleH;
+  b.begin(SEC_CLIENT, "Process Attachment");
+  b.full(PROCESSES, combo, "processes", "", kComboDropH);
+  b.pair(REFRESH, ATTACH, button, "Refresh", "Attach");
+  b.full(STATUS, 36, "attach-status");
+  b.end();
+  b.begin(SEC_CONTROLS, "Controls");
+  b.pair(GATHER, STOP, button+4, "Start gathering", "Stop   F8");
+  b.full(MOVEMENT, compact ? 36 : 48, "movement-status");
+  b.full(DLL_HARVEST, check, "DLL harvesting", "DLL harvesting");
+  b.end();
 
-  b.header(SEC_CLIENT, "Client / Attach", true);
-  b.full(PROCESSES, kComboH, "processes", "", 24, true, kComboDropH);
-  b.pair(REFRESH, ATTACH, kBtnH, "refresh", "Refresh", "attach", "Attach", 26,
-         true);
-  b.full(STATUS, 26, "attach-status", "", 24, true);
-  b.pair(GATHER, STOP, 32, "gather", "Start gathering", "stop", "Stop / F8", 28,
-         true);
-  b.full(MOVEMENT, 40, "movement-status", "", 40, true);
-  b.full(DLL_HARVEST, kCheckH, "dll-harvest", "DLL harvesting", 20, true);
-
-  const int tabW = (b.innerW - kGap * 3) / 4;
-  const int tabIds[] = {TAB_GATHER, TAB_ROUTE, TAB_MAP, TAB_DIAG};
-  const char *tabNames[] = {"tab-gather", "tab-route", "tab-map", "tab-diag"};
-  const char *tabLabels[] = {"Gather", "Route", "Map", "Log"};
-  for (int i = 0; i < 4; ++i)
-    b.add(tabIds[i], kPad + i * (tabW + kGap), b.y, tabW, kTabH, true,
-          tabNames[i], tabLabels[i], 24);
-  b.y += kTabH + 10;
+  const int tabW = (kSidebarW-2*kPad-8)/4;
+  const char *labels[] = {"Gather","Route","Map","Log"};
+  b.layout.cards.push_back({kPad,b.y,kSidebarW-2*kPad,button+10});
+  for (int i=0; i<4; ++i)
+    b.add(TAB_GATHER+i,kPad+5+i*tabW,b.y+5,tabW-2,button,true,labels[i],labels[i],26);
+  b.y += button+10+12;
   const int bodyTop = b.y;
-
-  const bool gather = tab == TabGather;
-  b.header(SEC_GATHER, "Gathering & Profession", gather);
-  b.pair(TOGGLE_HERBS, TOGGLE_MINING, kCheckH, "herbs", "Herbs", "mining",
-         "Mining", 20, gather);
-  b.pair(TOGGLE_CHESTS, TOGGLE_SKIN, kCheckH, "chests", "Chests", "skinning",
-         "Skinning", 20, gather);
-  b.full(SMOOTH_FLIGHT, kCheckH, "smooth-flight", "Smooth flight (WoW / DLL)",
-         20, gather);
-  b.pair(AVOID_MOBS, REVIVE, kCheckH, "avoid-mobs", "Avoid mobs",
-         "revive", "Corpse run", 20, gather);
-  b.add(LABEL_INTERACT, kPad, gather ? b.y : 0, 72, gather ? kEditH : 1, gather,
-        "interact-label", "Interact", gather ? 18 : 1);
-  b.add(INTERACT_KEY, kPad + 76, gather ? b.y : 0, 72, gather ? kEditH : 1,
-        gather, "interact-key", "", gather ? 22 : 1);
-  b.add(LABEL_MOUNT, kPad + 160, gather ? b.y : 0, 64, gather ? kEditH : 1,
-        gather, "mount-label", "Mount", gather ? 18 : 1);
-  b.add(MOUNT_KEY, kPad + 228, gather ? b.y : 0, 72, gather ? kEditH : 1, gather,
-        "mount-key", "", gather ? 22 : 1);
-  if (gather)
-    b.y += kEditH + kGap;
-
-
-  const bool route = tab == TabRoute;
-  b.header(SEC_ROUTE, "Route & Flight", route);
-  b.full(MAP_SELECT, kComboH, "map", "", 24, route, kComboDropH);
-  b.pair(LOOP_DRAW, LOOP_LOAD, kBtnH, "draw-loop", "Draw loop", "load-loop",
-         "Load loop", 26, route);
-  b.pair(LOOP_SAVE, LOOP_CLEAR, kBtnH, "save-loop", "Save loop", "clear-loop",
-         "Clear loop", 26, route);
-  b.pair(HILLSBRAD, SHOLAZAR, kBtnH, "hillsbrad", "Hillsbrad loop", "sholazar",
-         "Sholazar fly", 26, route);
-  b.pair(LEVEL_FLIGHT_Z, SAVE_LEVELED, kBtnH, "level-z", "Level flight Z",
-         "save-leveled", "Save leveled XML", 22, route);
-  b.full(ROUTE, 56, "route-status", "", 36, route);
-
-  const bool map = tab == TabMap;
-  b.header(SEC_OVERLAY, "Overlay & Map", map);
-  b.full(OVERLAY, kCheckH, "overlay", "In-game overlay (selected client)", 20,
-         map);
-  b.full(INGAME_PATH, kCheckH, "ingame-path", "In-game path (DLL)", 20, map);
-  b.full(OVERLAY_RANGE, kComboH, "overlay-range", "", 24, map, kComboDropH);
-  b.full(SHOW_NPCS, kCheckH, "show-npcs", "Show nearby NPC IDs", 20, map);
-  b.full(SHOW_NAVMESH, kCheckH, "show-navmesh", "Show Navmesh Wireframe", 20,
-         map);
-  b.full(WORLDMAP_MODE, kComboH, "worldmap", "", 24, map, kComboDropH);
-  b.full(TRAIL_HISTORY, kComboH, "trail", "", 24, map, kComboDropH);
-  b.add(CENTER_LIVE, kPad, map ? b.y : 0, b.colW, map ? kBtnH : 1, map, "center",
-        "Centre on player", map ? 26 : 1);
-  b.add(ZOOM_IN, kPad + b.colW + kGap, map ? b.y : 0, (b.colW - kGap) / 2,
-        map ? kBtnH : 1, map, "zoom-in", "Zoom in", map ? 26 : 1);
-  b.add(ZOOM_OUT, kPad + b.colW + kGap + (b.colW - kGap) / 2 + kGap,
-        map ? b.y : 0, (b.colW - kGap) / 2, map ? kBtnH : 1, map, "zoom-out",
-        "Zoom out", map ? 26 : 1);
-  if (map)
-    b.y += kBtnH + kGap;
-
-  const bool diag = tab == TabDiag;
-  b.header(SEC_DIAG, "Diagnostics / Log", diag);
-  b.pair(EXPORT, ADVANCED, 30, "export", "Export diagnostics", "advanced",
-         "Advanced", 26, diag);
-  b.header(SEC_ADVANCED, "Advanced", diag);
-  b.full(DETACH, kBtnH, "detach", "Detach selected", 26, diag);
-  b.full(ROSTER, 56, "roster", "", 48, diag);
-  const int editW = (b.innerW - kGap * 2) / 3;
-  for (int i = 0; i < 6; ++i) {
-    const int col = i % 3;
-    const int row = i / 3;
-    b.add(300 + i, kPad + col * (editW + kGap),
-          diag ? b.y + row * (kEditH + kGap) : 0, editW, diag ? kEditH : 1, diag,
-          "coord", "", diag ? 22 : 1);
+  switch (tab) {
+  case TabGather:
+    b.begin(SEC_GATHER, "Gathering Settings");
+    b.pair(TOGGLE_HERBS, TOGGLE_MINING, check, "Herbs", "Mining");
+    b.pair(TOGGLE_CHESTS, TOGGLE_SKIN, check, "Chests", "Skinning");
+    b.pair(SMOOTH_FLIGHT, REVIVE, check, "Smooth flight", "Corpse run");
+    b.y += compact ? 4 : 14;
+    for (int i=0; i<2; ++i) {
+      const int x = Builder::left + i*(b.colW+kGap);
+      const char *name = i ? "Mount" : "Interact";
+      b.add(i ? LABEL_MOUNT : LABEL_INTERACT,x,b.y,80,32,true,name,name,20);
+      b.add(i ? MOUNT_KEY : INTERACT_KEY,x+90,b.y,62,32,true,"key","",24);
+    }
+    b.y += 32+kGap+4;
+    break;
+  case TabRoute:
+    b.begin(SEC_ROUTE, "Route Settings");
+    b.full(MAP_SELECT, combo, "map", "", kComboDropH);
+    b.pair(LOOP_LOAD, LOOP_DRAW, button, "Load loop", "Draw loop");
+    b.pair(LOOP_SAVE, LOOP_CLEAR, button, "Save loop", "Clear loop");
+    b.pair(LEVEL_FLIGHT_Z, SAVE_LEVELED, button, "Level flight Z", "Save leveled XML");
+    b.full(ROUTE, compact ? 36 : 54, "route-status");
+    break;
+  case TabMap:
+    b.begin(SEC_OVERLAY, "Map Settings");
+    b.pair(OVERLAY, INGAME_PATH, check, "In-game overlay", "In-game path");
+    b.pair(SHOW_NPCS, SHOW_NAVMESH, check, "Nearby NPC IDs", "Navmesh");
+    b.full(OVERLAY_RANGE, combo, "overlay-range", "", kComboDropH);
+    b.full(WORLDMAP_MODE, combo, "worldmap", "", kComboDropH);
+    b.full(TRAIL_HISTORY, combo, "trail", "", kComboDropH);
+    b.full(CENTER_LIVE, button, "center", "Center on player");
+    break;
+  case TabDiag:
+    b.begin(SEC_DIAG, "Clients and Activity");
+    b.full(ROSTER, compact ? 44 : 60, "roster");
+    b.pair(DETACH, EXPORT, button, "Detach selected", "Export diagnostics");
+    b.full(ACTIVITY, std::max(76,windowH-kStatusBarH-b.y-30), "activity");
+    break;
   }
-  if (diag)
-    b.y += 2 * (kEditH + kGap);
-  b.pair(LIVE_START, LIVE_END, kBtnH, "live-start", "Use selected position",
-         "live-end", "Use selected position", 26, diag);
-  b.pair(PLAN, SAMPLE, kBtnH, "plan", "Calculate route", "sample",
-         "Sample route", 26, diag);
-  b.pair(MOVE, DPS, kBtnH, "move", "Start move (5s)", "dps",
-         "Marrowgar DPS", 26, diag);
-
+  b.end();
   b.layout.contentBottom = b.y;
   const int viewBottom = std::max(bodyTop + 80, windowH - kStatusBarH);
   b.layout.viewport = {0, bodyTop, kSidebarW, viewBottom - bodyTop};
@@ -295,11 +247,9 @@ inline Layout computeLayout(int windowW, int windowH, int tab,
   canvas.minH = 160;
   b.layout.items.push_back(canvas);
 
-  const int statusY = windowH - kStatusBarH + 6;
-  b.add(MESH, 12, statusY, std::max(200, windowW / 2 - 16), 20, true, "mesh", "",
-        16, 0, false);
-  b.add(OVERLAY_STATUS, windowW / 2, statusY, std::max(160, windowW / 2 - 12), 20,
-        true, "overlay-status", "", 16, 0, false);
+  const int statusY = windowH-kStatusBarH+4;
+  b.add(MESH,16,statusY,windowW*2/3-32,38,true,"mesh","",32,0,false);
+  b.add(OVERLAY_STATUS,windowW*2/3,statusY,windowW/3-16,38,true,"overlay-status","",32,0,false);
   return b.layout;
 }
 

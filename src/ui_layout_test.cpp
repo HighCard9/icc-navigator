@@ -36,6 +36,11 @@ void checkLayout(int w, int h, int tab, double scale, const char *name) {
     fail(std::string(name) + " tab content needs scrolling");
 
   std::vector<const ui::Item *> visible;
+  if (layout.cards.size() != 4 || layout.cards.back().bottom() > layout.statusBar.y)
+    fail("card count or bounds");
+  for (size_t i=1; i<4; ++i)
+    if (layout.cards[i].y-layout.cards[i-1].bottom()!=12)
+      fail("card spacing");
   bool sawHarvest = false;
   for (const auto &item : layout.items) {
     if (item.id == ui::DLL_HARVEST && item.visible)
@@ -79,18 +84,18 @@ void checkRequiredIds() {
                      ui::MAP_SELECT,     ui::TOGGLE_HERBS,  ui::TOGGLE_MINING,
                      ui::TOGGLE_CHESTS,  ui::TOGGLE_SKIN,   ui::DLL_HARVEST,
                      ui::LOOP_DRAW,      ui::LOOP_LOAD,     ui::LOOP_SAVE,
-                     ui::LOOP_CLEAR,     ui::HILLSBRAD,     ui::SHOLAZAR,
+                     ui::LOOP_CLEAR,
                      ui::LEVEL_FLIGHT_Z, ui::SAVE_LEVELED,  ui::SMOOTH_FLIGHT,
-                     ui::AVOID_MOBS,     ui::REVIVE,        ui::GATHER,        ui::STOP,
-                     ui::EXPORT,         ui::ADVANCED,      ui::STATUS,
+                     ui::REVIVE,        ui::GATHER,        ui::STOP,
+                     ui::EXPORT,         ui::STATUS,
                      ui::ROUTE,          ui::MOVEMENT,      ui::MESH,
                      ui::CANVAS,         ui::OVERLAY,       ui::INGAME_PATH,
                      ui::OVERLAY_RANGE,  ui::SHOW_NPCS,     ui::SHOW_NAVMESH,
                      ui::WORLDMAP_MODE,  ui::TRAIL_HISTORY, ui::CENTER_LIVE,
-                     ui::ZOOM_IN,        ui::ZOOM_OUT,      ui::DETACH,
-                     ui::ROSTER,         ui::LIVE_START,    ui::LIVE_END,
-                     ui::PLAN,           ui::SAMPLE,        ui::MOVE,
-                     ui::DPS,            ui::INTERACT_KEY,  ui::MOUNT_KEY,
+                     ui::DETACH,
+                     ui::ROSTER, ui::ACTIVITY,
+
+                     ui::INTERACT_KEY,  ui::MOUNT_KEY,
                      ui::TAB_GATHER,     ui::TAB_ROUTE,     ui::TAB_MAP,
                      ui::TAB_DIAG};
   for (int id : ids) {
@@ -120,11 +125,11 @@ int main() {
   checkRequiredIds();
   const int sizes[][2] = {{ui::kDefaultW, ui::kDefaultH},
                           {ui::kMinW, ui::kMinH},
-                          {1280, 720},
+                          {1280, 720}, {1280,844}, {1280,845},
                           {1440, 900},
                           {1920, 1080},
                           {1600, 900}};
-  const double scales[] = {1.0, 1.25, 1.5};
+  const double scales[] = {0.75, 1.0, 1.25, 1.5};
   for (const auto &size : sizes) {
     for (int tab = 0; tab < ui::TabCount; ++tab) {
       for (double scale : scales)

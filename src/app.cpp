@@ -87,14 +87,14 @@ constexpr int LIVE_START = 120, LIVE_END = 121, PLAN = 122, SAMPLE = 123,
               PROFESSION = 145, INTERACT_KEY = 146, WORLDMAP_MODE = 147,
               SHOW_NAVMESH = 148, SMOOTH_FLIGHT = 149, ADVANCED = 150,
               INGAME_PATH = 151, TOGGLE_HERBS = 152, TOGGLE_MINING = 153,
-              TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155, AVOID_MOBS = 156,
+              TOGGLE_CHESTS = 154, TOGGLE_SKIN = 155,
               MOUNT_KEY = 157, SHOLAZAR = 158, LEVEL_FLIGHT_Z = 159,
               SAVE_LEVELED = 160, DLL_HARVEST = 161, REVIVE = 162;
 constexpr int SEC_CLIENT = 210, SEC_ROUTE = 211, SEC_GATHER = 212,
-              SEC_OVERLAY = 213, SEC_DIAG = 214, SEC_ADVANCED = 215;
+              SEC_OVERLAY = 213, SEC_DIAG = 214, SEC_CONTROLS = 215;
 constexpr int LABEL_INTERACT = 216, LABEL_MOUNT = 217;
 constexpr int TAB_GATHER = 220, TAB_ROUTE = 221, TAB_MAP = 222, TAB_DIAG = 223;
-constexpr COLORREF BG = RGB(16, 23, 36), PANEL = RGB(24, 34, 49),
+constexpr COLORREF BG = RGB(16, 19, 25), PANEL = RGB(26, 30, 38),
                    TEXT = RGB(229, 236, 245), MUTED = RGB(158, 175, 196),
                    CYAN = RGB(61, 214, 202), ORANGE = RGB(255, 181, 84);
 HWND mainWindow, canvas, processCombo, roster, statusLabel, routeLabel,
@@ -109,7 +109,7 @@ constexpr uint64_t trailDurations[] = {0, 3000, 5000, 8000, 12000, 20000};
 uint64_t trailHistoryMs = 5000;
 DWORD nearbyPid = 0;
 bool showNpcs = false, overlayEnabled = false, ingamePathEnabled = true;
-bool avoidMobs = true;
+constexpr bool avoidMobs = true;
 uint64_t mobRefreshAt = 0, lastMobReplanAt = 0;
 std::vector<MobThreat> mobThreats;
 GameOverlay gameOverlay;
@@ -145,7 +145,6 @@ bool fillingCoordinates = false, hotkeyReady = false, hotkeyRegistered = false,
      inputReady = false;
 bool backgroundInputReady = false, backgroundMouse = false;
 bool wasdInputReady = false, backgroundWasd = true;
-bool advancedOpen = false;
 int selectedTab = ui::TabGather;
 std::atomic<bool> keepaliveRun{false};
 std::atomic<bool> movementActive{false};
@@ -227,7 +226,7 @@ ULONGLONG lastMotionLog = 0;
 Position warmupPosition;
 uint64_t movementGuid = 0;
 std::wstring movementStatus =
-    L"Background WASD. Draw or load a loop, then start gathering. F8 stops.";
+    L"Open Route to load or draw a loop.";
 ForegroundInput keyboard;
 BackgroundInput backgroundInput;
 PostMessageWasdInput wasdInput;
@@ -646,6 +645,16 @@ void log(const std::wstring &s) {
   if (logLines.size() > 100)
     logLines.erase(logLines.begin());
   logLines.push_back(s);
+  if (mainWindow) {
+    if (auto history = GetDlgItem(mainWindow, ui::ACTIVITY)) {
+      std::wstring lines;
+      for (const auto &entry : logLines)
+        lines += entry + L"\r\n";
+      SetWindowTextW(history, lines.c_str());
+      SendMessageW(history, EM_SETSEL, lines.size(), lines.size());
+      SendMessageW(history, EM_SCROLLCARET, 0, 0);
+    }
+  }
 }
 void logMotion(const char *event, const std::string &reason) {
   navigatorLog().write(event, reason);
@@ -760,14 +769,24 @@ void recordMovementTick(uint64_t now, const ClientState &state,
        << " dist3d=" << sample.dist3d;
   navigatorLog().write("tick", line.str());
 }
+bool recovering();
+#include "dark_controls.h"
+
 HWND child(const wchar_t *type, const wchar_t *text, int id, DWORD style = 0) {
-  HWND h = CreateWindowExW(type == std::wstring(L"EDIT") ? WS_EX_CLIENTEDGE : 0,
+  const bool combo = !wcscmp(type,L"COMBOBOX");
+  if (combo) style |= CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+  if (id == INTERACT_KEY || id == MOUNT_KEY) style |= ES_CENTER;
+  HWND h = CreateWindowExW(0,
                            type, text,
-                           WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style, 0, 0,
+                           WS_CHILD | WS_CLIPSIBLINGS | style, 0, 0,
                            1, 1, mainWindow,
                            reinterpret_cast<HMENU>(static_cast<intptr_t>(id)),
                            GetModuleHandleW(nullptr), nullptr);
   SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+  if (combo || !wcscmp(type,L"BUTTON") || !wcscmp(type,L"STATIC")) {
+    SetPropW(h,L"NavigatorProc",reinterpret_cast<HANDLE>(GetWindowLongPtrW(h,GWLP_WNDPROC)));
+    SetWindowLongPtrW(h,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(darkProc));
+  }
   return h;
 }
 void place(int id, int x, int y, int w, int h) {
@@ -931,6 +950,7 @@ void showRouteStatus() {
 }
 void movementControls();
 CorpseRun recovery;
+bool recovering() { return recovery.active; }
 recovery_policy::FocusPause focusPause;
 std::string previousMovement;
 fs::path checkpointPath(){
@@ -1104,6 +1124,7 @@ void loadMap() {
   route = {};
   capturedStart = capturedEnd = false;
   loadWorldMaps();
+  if (!worldMaps.loaded) log(widen(worldMaps.status));
   std::string error;
   const int mapId = mapProfiles[selectedMap].id;
   auto directory = currentMapDirectory();
@@ -1162,16 +1183,13 @@ void loadMap() {
     log(message);
     sampleRoute();
   } else {
-    SetWindowTextW(meshLabel, L"Navigation data failed to load");
+    SetWindowTextW(meshLabel, L"Map data unavailable. Run NavigatorSetup.exe to prepare this area.");
     start = mapProfiles[selectedMap].sampleStart;
     goal = mapProfiles[selectedMap].sampleEnd;
     fillCoordinates();
     frameRoute();
-    routeStatus = widen(error);
-    if (error.find("mmap") != std::string::npos)
-      routeStatus += L" Put outdoor 000/001/530/571.mmap and .mmtile files in "
-                     L"data\\world or data\\mmaps.";
-    log(routeStatus);
+    log(widen(error));
+    routeStatus = L"Map unavailable. Run NavigatorSetup.exe or select another area.";
     showRouteStatus();
   }
 }
@@ -1181,17 +1199,21 @@ void refresh() {
   for (auto &c : choices)
     SendMessageW(processCombo, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(c.label.c_str()));
-  if (!choices.empty())
+  EnableWindow(GetDlgItem(mainWindow, ATTACH), !choices.empty());
+  if (!choices.empty()) {
     SendMessageW(processCombo, CB_SETCURSEL, 0, 0);
-  else {
+    attachStatus = L"Select your client and click Attach.";
+    SetWindowTextW(statusLabel, attachStatus.c_str());
+  } else {
     attachStatus =
-        L"No Wow.exe process found. Start the 3.3.5a client, then refresh.";
+        L"Start WoW 3.3.5a, then click Refresh.";
     SetWindowTextW(statusLabel, attachStatus.c_str());
   }
 }
 void updateRoster() {
   int sel = selectedClient();
-  SendMessageW(roster, WM_SETREDRAW, FALSE, 0);
+  const bool redraw=IsWindowVisible(roster);
+  if (redraw) SendMessageW(roster, WM_SETREDRAW, FALSE, 0);
   SendMessageW(roster, LB_RESETCONTENT, 0, 0);
   for (auto &c : clients) {
     std::wostringstream s;
@@ -1210,35 +1232,23 @@ void updateRoster() {
     SendMessageW(roster, LB_SETCURSEL, sel, 0);
   else if (!clients.empty())
     SendMessageW(roster, LB_SETCURSEL, 0, 0);
-  SendMessageW(roster, WM_SETREDRAW, TRUE, 0);
+  if (redraw) SendMessageW(roster, WM_SETREDRAW, TRUE, 0);
   InvalidateRect(roster, nullptr, TRUE);
-  bool ready = selectedClient() >= 0 && clients[selectedClient()]->state.valid;
-  EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !armed && !moving);
-  EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !armed && !moving);
   movementControls();
 }
 void movementControls() {
   bool active = armed || moving;
   int i = selectedClient();
-  bool ready = i >= 0 && i < static_cast<int>(clients.size()) &&
-               clients[i]->state.valid && clients[i]->state.health > 0;
   for (int id :
-       {MAP_SELECT, MOVE_MODE, PROCESSES, REFRESH, ATTACH, DETACH, EXPORT,
-        ROSTER, PLAN, SAMPLE, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305,
-        LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD, HILLSBRAD, SHOLAZAR,
+       {MAP_SELECT, PROCESSES, REFRESH, EXPORT,
+        ROSTER, TRAIL_HISTORY, 300, 301, 302, 303, 304, 305,
+        LOOP_DRAW, LOOP_CLEAR, LOOP_SAVE, LOOP_LOAD,
         LEVEL_FLIGHT_Z, SAVE_LEVELED,
-        PROFESSION,
         INTERACT_KEY, MOUNT_KEY, SMOOTH_FLIGHT, TOGGLE_HERBS, TOGGLE_MINING,
-        TOGGLE_CHESTS, TOGGLE_SKIN, AVOID_MOBS, DLL_HARVEST, REVIVE})
+        TOGGLE_CHESTS, TOGGLE_SKIN, DLL_HARVEST, REVIVE})
     EnableWindow(GetDlgItem(mainWindow, id), !active);
-  EnableWindow(GetDlgItem(mainWindow, LIVE_START), ready && !active);
-  EnableWindow(GetDlgItem(mainWindow, LIVE_END), ready && !active);
-  EnableWindow(GetDlgItem(mainWindow, MOVE), ready && !active && capturedEnd &&
-                                                 hotkeyReady &&
-                                                 movementWorkerReady());
-  EnableWindow(GetDlgItem(mainWindow, DPS),
-               i >= 0 && i < int(clients.size()) && !active && hotkeyReady &&
-                   movementWorkerReady() && mapProfiles[selectedMap].id == 631);
+  EnableWindow(GetDlgItem(mainWindow, ATTACH), !active && !choices.empty());
+  EnableWindow(GetDlgItem(mainWindow, DETACH), !active && i>=0);
   EnableWindow(GetDlgItem(mainWindow, GATHER),
                i>=0 && i<int(clients.size()) && clients[i]->state.valid &&
                    !active && hotkeyReady && movementWorkerReady() &&
@@ -3773,8 +3783,7 @@ void attach() {
       std::wstring error;
       if (c->attach(pid, error)) {
         clients.push_back(std::move(c));
-        attachStatus = L"Attached to verified 3.3.5.12340 client. Select its "
-                       L"row to capture positions.";
+        attachStatus = L"Attached. Manage clients in Log.";
         updateRoster();
         SendMessageW(roster, LB_SETCURSEL, clients.size() - 1, 0);
       } else
@@ -4064,6 +4073,15 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_ERASEBKGND)
     return 1;
   if (msg == WM_LBUTTONUP) {
+    RECT client;
+    GetClientRect(h,&client);
+    RECT bar=zoomBar(client);
+    POINT mouse{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    if (PtInRect(&bar,mouse)) {
+      if (mouse.x < bar.left+D(38) || mouse.x >= bar.right-D(38))
+        SendMessageW(mainWindow, WM_COMMAND, mouse.x < bar.left+D(38) ? ZOOM_OUT : ZOOM_IN, 0);
+      return 0;
+    }
     placeDestinationFromClick(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
     return 0;
   }
@@ -4397,18 +4415,17 @@ LRESULT CALLBACK canvasProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
     }
   }
-  std::wostringstream info;
-  info << widen(loadedMapName(mapProfiles[selectedMap].id, nav.indexedTileCount()))
-       << L" ground mesh  |  floor Z "
-       << std::fixed << std::setprecision(1) << floorZ << L"  |  "
-       << static_cast<int>(viewSpan) << L" yd view";
-  if (advancedOpen)
-    textAt(dc, 12, 12, info.str(), TEXT, smallFont);
-  if (drawingLoop)
-    textAt(dc, 12, advancedOpen ? 34 : 12, L"Click the map to add loop points",
-           MUTED, smallFont);
-  if (outdoor && !worldMaps.loaded)
-    textAt(dc, 12, 34, widen(worldMaps.status), RGB(255, 196, 120), smallFont);
+  std::wstring mapTitle = mapProfiles[selectedMap].label;
+  if (drawingLoop) mapTitle = L"Click the map to add loop points";
+  else if (outdoor && !worldMaps.loaded) mapTitle += L"   /   Grid view";
+  auto oldFont=SelectObject(dc,headingFont);
+  SIZE size{};
+  GetTextExtentPoint32W(dc,mapTitle.c_str(),int(mapTitle.size()),&size);
+  SelectObject(dc,oldFont);
+  RECT badge{D(16),D(16),std::min(rc.right-D(186),size.cx+D(46)),D(54)};
+  box(dc,badge,PANEL,edge,12);
+  caption(dc,badge,mapTitle.c_str(),TEXT,headingFont);
+  drawZoom(dc,rc);
   BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
   SelectObject(dc, oldBmp);
   DeleteObject(bmp);
@@ -4421,15 +4438,28 @@ void layout() {
   GetClientRect(mainWindow, &r);
   int w = static_cast<int>(r.right / scale),
       h = static_cast<int>(r.bottom / scale);
-  const ui::Layout uiLayout =
-      ui::computeLayout(std::max(w, 1), std::max(h, 1), selectedTab, true);
-  for (const auto &item : uiLayout.items) {
+  auto previous=std::move(currentLayout);
+  currentLayout=ui::computeLayout(std::max(w,1),std::max(h,1),selectedTab);
+  for (const auto &item : previous.items)
+    if (item.sidebar && !ui::findItem(currentLayout,item.id))
+      ShowWindow(GetDlgItem(mainWindow,item.id),SW_HIDE);
+  for (const auto &item : currentLayout.items) {
     HWND control = item.id == 203 ? canvas : GetDlgItem(mainWindow, item.id);
     if (!control)
       continue;
     if (item.visible) {
-      MoveWindow(control, D(item.rect.x), D(item.rect.y), D(item.rect.w),
-                 D(item.rect.h + item.dropH), TRUE);
+      auto r=item.rect;
+      if (item.dropH)
+        SendMessageW(control,CB_SETITEMHEIGHT,-1,D(r.h)-6);
+      if (item.id==INTERACT_KEY || item.id==MOUNT_KEY) {
+        r.x+=5; r.y+=7; r.w-=10; r.h-=14;
+      }
+      MoveWindow(control,D(r.x),D(r.y),D(r.w),D(r.h+item.dropH),TRUE);
+      if (item.id==ui::ACTIVITY) {
+        RECT inner{D(10),D(6),D(r.w-10),D(r.h-6)};
+        SendMessageW(control,EM_SETRECT,0,(LPARAM)&inner);
+        SendMessageW(control,EM_SCROLLCARET,0,0);
+      }
       ShowWindow(control, SW_SHOW);
     } else {
       ShowWindow(control, SW_HIDE);
@@ -4450,19 +4480,19 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
     processCombo = child(L"COMBOBOX", L"", PROCESSES,
                          CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP);
-    child(L"STATIC", L"Client / Attach", SEC_CLIENT);
-    child(L"STATIC", L"Route & Flight", SEC_ROUTE);
-    child(L"STATIC", L"Gathering & Profession", SEC_GATHER);
-    child(L"STATIC", L"Overlay & Map", SEC_OVERLAY);
-    child(L"STATIC", L"Diagnostics / Log", SEC_DIAG);
-    child(L"STATIC", L"Advanced", SEC_ADVANCED);
+    child(L"STATIC", L"Process Attachment", SEC_CLIENT);
+    child(L"STATIC", L"Route Settings", SEC_ROUTE);
+    child(L"STATIC", L"Gathering Settings", SEC_GATHER);
+    child(L"STATIC", L"Map Settings", SEC_OVERLAY);
+    child(L"STATIC", L"Clients and Activity", SEC_DIAG);
+    child(L"STATIC", L"Controls", SEC_CONTROLS);
     child(L"STATIC", L"Interact", LABEL_INTERACT);
     child(L"STATIC", L"Mount", LABEL_MOUNT);
     child(L"BUTTON", L"Refresh", REFRESH, WS_TABSTOP);
     child(L"BUTTON", L"Attach", ATTACH, WS_TABSTOP);
     child(L"BUTTON", L"Detach selected", DETACH, WS_TABSTOP);
     child(L"BUTTON", L"Export diagnostics", EXPORT, WS_TABSTOP);
-    child(L"BUTTON", L"Advanced", ADVANCED, WS_TABSTOP);
+    child(L"EDIT", L"", ui::ACTIVITY, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_TABSTOP);
     child(L"BUTTON", L"Gather", TAB_GATHER, WS_TABSTOP);
     child(L"BUTTON", L"Route", TAB_ROUTE, WS_TABSTOP);
     child(L"BUTTON", L"Map", TAB_MAP, WS_TABSTOP);
@@ -4470,17 +4500,11 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     statusLabel = child(L"STATIC", attachStatus.c_str(), 200);
     roster =
         child(L"LISTBOX", L"", ROSTER,
-              LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP);
+              LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP);
     SendMessageW(roster, LB_SETHORIZONTALEXTENT, D(1000), 0);
     for (int i = 0; i < 6; ++i)
       edits[i] = child(L"EDIT", L"", 300 + i, ES_AUTOHSCROLL | WS_TABSTOP);
-    child(L"BUTTON", L"Use selected position", LIVE_START, WS_TABSTOP);
-    child(L"BUTTON", L"Use selected position", LIVE_END, WS_TABSTOP);
-    child(L"BUTTON", L"Calculate route", PLAN, WS_TABSTOP);
-    child(L"BUTTON", L"Sample route", SAMPLE, WS_TABSTOP);
-    child(L"BUTTON", L"Start move (5s)", MOVE, WS_TABSTOP);
-    child(L"BUTTON", L"Stop / F8", STOP, WS_TABSTOP);
-    child(L"BUTTON", L"Marrowgar DPS", DPS, WS_TABSTOP);
+    child(L"BUTTON", L"Stop   F8", STOP, WS_TABSTOP);
     child(L"BUTTON", L"Herbs", TOGGLE_HERBS, BS_AUTOCHECKBOX | WS_TABSTOP);
     child(L"BUTTON", L"Mining", TOGGLE_MINING, BS_AUTOCHECKBOX | WS_TABSTOP);
     child(L"BUTTON", L"Chests", TOGGLE_CHESTS, BS_AUTOCHECKBOX | WS_TABSTOP);
@@ -4489,36 +4513,30 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(GetDlgItem(h, TOGGLE_MINING), BM_SETCHECK, BST_CHECKED, 0);
     child(L"BUTTON", L"Corpse run", REVIVE, BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, REVIVE), BM_SETCHECK, BST_CHECKED, 0);
-    child(L"BUTTON", L"Avoid mobs", AVOID_MOBS, BS_AUTOCHECKBOX | WS_TABSTOP);
-    SendMessageW(GetDlgItem(h, AVOID_MOBS), BM_SETCHECK, BST_CHECKED, 0);
     child(L"EDIT", L"G", INTERACT_KEY, ES_AUTOHSCROLL | WS_TABSTOP);
     child(L"EDIT", L"", MOUNT_KEY, ES_AUTOHSCROLL | WS_TABSTOP);
     child(L"BUTTON", L"Draw loop", LOOP_DRAW, WS_TABSTOP);
     child(L"BUTTON", L"Clear loop", LOOP_CLEAR, WS_TABSTOP);
     child(L"BUTTON", L"Save loop", LOOP_SAVE, WS_TABSTOP);
     child(L"BUTTON", L"Load loop", LOOP_LOAD, WS_TABSTOP);
-    child(L"BUTTON", L"Hillsbrad loop", HILLSBRAD, WS_TABSTOP);
-    child(L"BUTTON", L"Sholazar fly", SHOLAZAR, WS_TABSTOP);
     child(L"BUTTON", L"Level flight Z", LEVEL_FLIGHT_Z,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, LEVEL_FLIGHT_Z), BM_SETCHECK, BST_CHECKED, 0);
     child(L"BUTTON", L"Save leveled XML", SAVE_LEVELED, WS_TABSTOP);
     child(L"BUTTON", L"Start gathering", GATHER, WS_TABSTOP);
-    child(L"BUTTON", L"Smooth flight (WoW / DLL)", SMOOTH_FLIGHT,
+    child(L"BUTTON", L"Smooth flight", SMOOTH_FLIGHT,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, SMOOTH_FLIGHT), BM_SETCHECK, BST_CHECKED, 0);
     child(L"BUTTON", L"DLL harvesting", DLL_HARVEST,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(h, DLL_HARVEST), BM_SETCHECK, BST_CHECKED, 0);
     harvestViaDll = true;
-    child(L"BUTTON", L"Zoom in", ZOOM_IN, WS_TABSTOP);
-    child(L"BUTTON", L"Zoom out", ZOOM_OUT, WS_TABSTOP);
     routeLabel = child(L"STATIC", routeStatus.c_str(), 201);
     movementLabel = child(L"STATIC", movementStatus.c_str(), 204);
     meshLabel = child(L"STATIC", L"Loading navigation data...", 202);
     canvas = child(L"ICCMapCanvas", L"", 203);
-    child(L"BUTTON", L"Centre on player", CENTER_LIVE, WS_TABSTOP);
-    child(L"BUTTON", L"Show nearby NPC IDs", SHOW_NPCS,
+    child(L"BUTTON", L"Center on player", CENTER_LIVE, WS_TABSTOP);
+    child(L"BUTTON", L"Nearby NPC IDs", SHOW_NPCS,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     HWND trailCombo = child(L"COMBOBOX", L"", TRAIL_HISTORY,
                             CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP);
@@ -4531,9 +4549,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                    reinterpret_cast<LPARAM>(label.c_str()));
     }
     SendMessageW(trailCombo, CB_SETCURSEL, 2, 0);
-    child(L"BUTTON", L"In-game overlay (selected client)", OVERLAY,
+    child(L"BUTTON", L"In-game overlay", OVERLAY,
           BS_AUTOCHECKBOX | WS_TABSTOP);
-    child(L"BUTTON", L"In-game path (DLL)", INGAME_PATH,
+    child(L"BUTTON", L"In-game path", INGAME_PATH,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     SendMessageW(GetDlgItem(mainWindow, INGAME_PATH), BM_SETCHECK, BST_CHECKED,
                  0);
@@ -4556,7 +4574,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(worldMapCombo, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(L"WoW map: Off"));
     SendMessageW(worldMapCombo, CB_SETCURSEL, 0, 0);
-    child(L"BUTTON", L"Show Navmesh Wireframe", SHOW_NAVMESH,
+    child(L"BUTTON", L"Navmesh", SHOW_NAVMESH,
           BS_AUTOCHECKBOX | WS_TABSTOP);
     fillCoordinates();
     refresh();
@@ -4591,7 +4609,9 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   case WM_GETMINMAXINFO: {
     auto *m = reinterpret_cast<MINMAXINFO *>(lp);
-    m->ptMinTrackSize = {D(ui::kMinW), D(ui::kMinH)};
+    RECT minimum{0,0,D(ui::kMinW)+1,D(ui::kMinH)+1};
+    AdjustWindowRect(&minimum,WS_OVERLAPPEDWINDOW,FALSE);
+    m->ptMinTrackSize = {minimum.right-minimum.left, minimum.bottom-minimum.top};
     return 0;
   }
   case WM_TIMER:
@@ -4650,6 +4670,11 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_COMMAND:
+    if (lp && (HIWORD(wp)==CBN_SELCHANGE || HIWORD(wp)==CBN_CLOSEUP))
+      InvalidateRect(reinterpret_cast<HWND>(lp),nullptr,FALSE);
+    if ((LOWORD(wp)==INTERACT_KEY || LOWORD(wp)==MOUNT_KEY) &&
+        (HIWORD(wp)==EN_SETFOCUS || HIWORD(wp)==EN_KILLFOCUS))
+      InvalidateRect(h,nullptr,FALSE);
     switch (LOWORD(wp)) {
     case WORLDMAP_MODE:
       if (HIWORD(wp) == CBN_SELCHANGE) {
@@ -4720,11 +4745,6 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     : LOWORD(wp) == TAB_MAP   ? ui::TabMap
                     : LOWORD(wp) == TAB_DIAG  ? ui::TabDiag
                                               : ui::TabGather;
-      layout();
-      break;
-    case ADVANCED:
-      selectedTab = ui::TabDiag;
-      advancedOpen = true;
       layout();
       break;
     case DLL_HARVEST:
@@ -4836,25 +4856,6 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       movementControls();
       break;
     }
-    case HILLSBRAD: {
-      int idx = mapProfileIndex(0);
-      if (idx >= 0 && idx != selectedMap) {
-        selectedMap = idx;
-        SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
-        loadMap();
-      }
-      flyingRoute = false;
-      gather.setFlyingRoute(false);
-      patrol = hillsbradPreset();
-      snapPatrolToMesh();
-      gather.setLoop(patrol);
-      framePatrol();
-      routeStatus = L"Hillsbrad Foothills closed loop loaded. Start gathering "
-                    L"when the character is attached.";
-      showRouteStatus();
-      movementControls();
-      break;
-    }
     case LEVEL_FLIGHT_Z:
       restoreLevelAfterForge=false;
       levelFlightZ = SendMessageW(GetDlgItem(h, LEVEL_FLIGHT_Z), BM_GETCHECK, 0,
@@ -4901,44 +4902,11 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       showRouteStatus();
       break;
     }
-    case SHOLAZAR: {
-      int idx = mapProfileIndex(571);
-      if (idx >= 0 && idx != selectedMap) {
-        selectedMap = idx;
-        SendMessageW(mapCombo, CB_SETCURSEL, selectedMap, 0);
-        loadMap();
-      }
-      fs::path routePath = appDir / L"data" / L"routes" / L"sholazar_flying.xml";
-      if (!fs::exists(routePath))
-        routePath = fs::path(L"data") / L"routes" / L"sholazar_flying.xml";
-      auto profile = loadGathererProfileFile(narrow(routePath.wstring()));
-      if (!applyFlyingProfile(profile, routeStatus)) {
-        routeStatus = L"Could not load data/routes/sholazar_flying.xml.";
-      } else {
-        framePatrol();
-      }
-      showRouteStatus();
-      movementControls();
-      break;
-    }
     case TOGGLE_HERBS:
     case TOGGLE_MINING:
     case TOGGLE_CHESTS:
     case TOGGLE_SKIN:
       applyGatherToggles();
-      break;
-    case AVOID_MOBS:
-      avoidMobs = SendMessageW(GetDlgItem(h, AVOID_MOBS), BM_GETCHECK, 0, 0) ==
-                  BST_CHECKED;
-      mobRefreshAt = 0;
-      refreshMobThreats(GetTickCount64());
-      InvalidateRect(canvas, nullptr, FALSE);
-      break;
-    case DPS:
-      startDps();
-      break;
-    case MOVE:
-      startMovement();
       break;
     case MAP_SELECT:
       if (HIWORD(wp) == CBN_SELCHANGE) {
@@ -4961,27 +4929,17 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case DETACH:
       detach();
       break;
-    case LIVE_START:
-      capture(false);
-      break;
-    case LIVE_END:
-      capture(true);
-      break;
-    case PLAN:
-      plan();
-      break;
-    case SAMPLE:
-      sampleRoute();
-      break;
     case EXPORT:
       exportReport();
       break;
     case ZOOM_IN:
       viewSpan = std::max(30.0, viewSpan / 1.5);
+      prepareVisibleMesh();
       InvalidateRect(canvas, nullptr, FALSE);
       break;
     case ZOOM_OUT:
       viewSpan = std::min(10000.0, viewSpan * 1.5);
+      prepareVisibleMesh();
       InvalidateRect(canvas, nullptr, FALSE);
       break;
     case ROSTER:
@@ -5008,30 +4966,73 @@ LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     }
     return 0;
+  case WM_MEASUREITEM: {
+    auto item=reinterpret_cast<MEASUREITEMSTRUCT *>(lp);
+    item->itemHeight=D(30);
+    return TRUE;
+  }
+  case WM_DRAWITEM: {
+    auto item=reinterpret_cast<DRAWITEMSTRUCT *>(lp);
+    if (item->CtlType!=ODT_COMBOBOX) break;
+    if (item->itemState & ODS_COMBOBOXEDIT) {
+      InvalidateRect(item->hwndItem,nullptr,FALSE);
+      return TRUE;
+    }
+    RECT r=item->rcItem;
+    SetDCBrushColor(item->hDC,item->itemState & ODS_SELECTED ? RGB(33,58,97) : surface);
+    FillRect(item->hDC,&r,(HBRUSH)GetStockObject(DC_BRUSH));
+    if (item->itemID!=UINT(-1)) {
+      auto n=SendMessageW(item->hwndItem,CB_GETLBTEXTLEN,item->itemID,0);
+      if (n>=0) {
+        std::wstring name(n+1,0);
+        SendMessageW(item->hwndItem,CB_GETLBTEXT,item->itemID,(LPARAM)name.data());
+        r.left+=D(10);
+        caption(item->hDC,r,name.c_str(),TEXT,font,DT_SINGLELINE|DT_VCENTER);
+      }
+    }
+    return TRUE;
+  }
   case WM_CTLCOLORSTATIC:
   case WM_CTLCOLOREDIT:
   case WM_CTLCOLORLISTBOX:
   case WM_CTLCOLORBTN: {
-    HDC dc = reinterpret_cast<HDC>(wp);
-    SetTextColor(dc, reinterpret_cast<HWND>(lp) == movementLabel && moving
-        ? (recovery.active ? RGB(248,190,98) : RGB(89,215,182)) : TEXT);
-    SetBkColor(dc, PANEL);
-    return reinterpret_cast<LRESULT>(panelBrush);
+    HDC dc=reinterpret_cast<HDC>(wp);
+    SetTextColor(dc,TEXT);
+    SetBkColor(dc,surface);
+    return reinterpret_cast<LRESULT>(surfaceBrush);
   }
-  case WM_ERASEBKGND:
-    return 1;
+  case WM_ERASEBKGND: return 1;
   case WM_PAINT: {
     PAINTSTRUCT ps;
-    HDC dc = BeginPaint(h, &ps);
+    HDC dc=BeginPaint(h,&ps);
     RECT r;
-    GetClientRect(h, &r);
-    FillRect(dc, &r, bgBrush);
-    RECT side{0, 0, D(ui::kSidebarW), r.bottom - D(ui::kStatusBarH)};
-    FillRect(dc, &side, panelBrush);
-    RECT bar{0, r.bottom - D(ui::kStatusBarH), r.right, r.bottom};
-    FillRect(dc, &bar, panelBrush);
-    textAt(dc, 16, 6, L"ICC NAVIGATOR", TEXT, titleFont);
-    EndPaint(h, &ps);
+    GetClientRect(h,&r);
+    FillRect(dc,&r,bgBrush);
+    RECT bar{0,r.bottom-D(ui::kStatusBarH),r.right,r.bottom};
+    FillRect(dc,&bar,panelBrush);
+    for (auto &c:currentLayout.cards)
+      box(dc,{D(c.x),D(c.y),D(c.right()),D(c.bottom())},PANEL,edge,11);
+    int y=D(currentLayout.windowH<845 ? 22 : 28);
+    box(dc,{D(16),y-D(14),D(44),y+D(14)},accent,accent);
+    POINT arrow[]={{D(37),y-D(8)},{D(32),y+D(8)},{D(29),y+D(2)},{D(22),y-D(1)}};
+    auto old=SelectObject(dc,GetStockObject(WHITE_BRUSH));
+    auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
+    Polygon(dc,arrow,4);
+    SelectObject(dc,old);
+    SelectObject(dc,pen);
+    caption(dc,{D(54),0,D(380),2*y},L"ICC Navigator",TEXT,titleFont,DT_SINGLELINE|DT_VCENTER);
+    if (auto key=ui::findItem(currentLayout,INTERACT_KEY)) {
+      int top=D(key->rect.y-8);
+      line(dc,D(32),top,D(368),top,edge,1);
+      for (int id:{INTERACT_KEY,MOUNT_KEY}) {
+        auto k=ui::findItem(currentLayout,id)->rect;
+        RECT cap{D(k.x),D(k.y),D(k.right()),D(k.bottom())};
+        box(dc,cap,edge,edge);
+        cap.bottom-=D(2);
+        box(dc,cap,surface,GetFocus()==GetDlgItem(h,id) ? accent : RGB(67,76,92));
+      }
+    }
+    EndPaint(h,&ps);
     return 0;
   }
   case WM_DESTROY:
@@ -5106,13 +5107,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                      CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
   titleFont =
-      CreateFontW(-D(27), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+      CreateFontW(-D(20), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                   CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
   smallFont =
-      CreateFontW(-D(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+      CreateFontW(-D(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                   CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+  LOGFONTW lf{};
+  GetObjectW(font,sizeof(lf),&lf);
+  lf.lfWeight=FW_BOLD;
+  headingFont=CreateFontIndirectW(&lf);
+  surfaceBrush=CreateSolidBrush(surface);
   bgBrush = CreateSolidBrush(BG);
   panelBrush = CreateSolidBrush(PANEL);
   WNDCLASSW c{};
@@ -5132,6 +5138,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
       D(ui::kDefaultW), D(ui::kDefaultH), nullptr, nullptr, instance, nullptr);
   if (!window)
     return 2;
+  if (HMODULE dwm=LoadLibraryW(L"dwmapi.dll")) {
+    using SetAttr=HRESULT(WINAPI *)(HWND,DWORD,LPCVOID,DWORD);
+    if (auto set=reinterpret_cast<SetAttr>(GetProcAddress(dwm,"DwmSetWindowAttribute"))) {
+      BOOL dark=TRUE;
+      if (FAILED(set(window,20,&dark,sizeof(dark)))) set(window,19,&dark,sizeof(dark));
+    }
+    FreeLibrary(dwm);
+  }
   ShowWindow(window, show);
   UpdateWindow(window);
   MSG msg;
@@ -5143,6 +5157,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   }
   DeleteObject(font);
   DeleteObject(titleFont);
+  DeleteObject(headingFont);
+  DeleteObject(surfaceBrush);
   DeleteObject(smallFont);
   DeleteObject(bgBrush);
   DeleteObject(panelBrush);
