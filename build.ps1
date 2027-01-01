@@ -13,11 +13,11 @@
 # tests.
 # The Initial Developer and Original Developer is HighCard9.
 # All portions written by HighCard9 are Copyright (c) 2026 HighCard9. All Rights Reserved.
-param([string]$Zig = "zig")
+param([string]$Zig = "zig", [string]$ExtractionTools)
 $ErrorActionPreference = "Stop"
 $Zig = (Get-Command $Zig -CommandType Application).Source
 function Invoke-ZigBuild {
-    & $Zig @args
+    & $Zig @args -g0 -s
     if ($LASTEXITCODE) { throw "Zig failed with exit code $LASTEXITCODE" }
 }
 Push-Location $PSScriptRoot
@@ -52,5 +52,8 @@ try {
     Copy-Item LICENSE.txt,SOURCES.md -Destination bin
     Copy-Item vendor/License.txt -Destination bin/Detour-LICENSE.txt
     Copy-Item vendor/bzip2/LICENSE -Destination bin/bzip2-LICENSE.txt
+    if ($ExtractionTools) {
+        & .\tools\BuildSetup.ps1 -ExtractionTools $ExtractionTools -Destination bin
+    }
     Write-Host "Build complete in bin"
 } finally { Pop-Location }

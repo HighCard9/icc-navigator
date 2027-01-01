@@ -5071,6 +5071,33 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   if (!count || count >= 32768)
     return 1;
   appDir = fs::path(path).parent_path();
+  // Start on the first available map, including Northrend-only installations.
+  bool installed = false;
+  for (int i = 0; i < mapProfileCount; ++i) {
+    if (!resolveMapDirectory(appDir, mapProfiles[i].id).empty()) {
+      installed = true;
+      selectedMap = i;
+      start = mapProfiles[i].sampleStart;
+      goal = mapProfiles[i].sampleEnd;
+      break;
+    }
+  }
+  const auto setup = appDir / L"NavigatorSetup.exe";
+  std::error_code setupError;
+  const bool incomplete = fs::is_regular_file(appDir / L".setup" / L"installing", setupError);
+  if ((!installed || incomplete) && fs::is_regular_file(setup, setupError)) {
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(setup.c_str(), nullptr, nullptr, nullptr, FALSE, 0,
+                       nullptr, appDir.c_str(), &si, &pi)) {
+      CloseHandle(pi.hProcess);
+      CloseHandle(pi.hThread);
+      return 0;
+    }
+    MessageBoxW(nullptr, L"Open NavigatorSetup.exe to prepare the maps.",
+                L"Navigator setup", MB_ICONWARNING);
+  }
   navigatorLog().setDirectory(appDir / L"logs");
   navigatorLog().write("combat","Gather keys 2 and 3. SpellHost disabled.");
   navigatorLog().write("start", std::string("ICC Navigator ") + kNavigatorVersion +

@@ -15,7 +15,7 @@
 // All portions written by HighCard9 are Copyright (c) 2026 HighCard9. All Rights Reserved.
 #pragma once
 
-inline constexpr const char *kNavigatorVersion = "0.23.2";
+inline constexpr const char *kNavigatorVersion = "0.24.0";
 
 #ifndef ICC_NAVIGATOR_GIT_SHA
 #define ICC_NAVIGATOR_GIT_SHA "unknown"

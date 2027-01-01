@@ -8,6 +8,12 @@ ICC Navigator automates Mining and Herbalism in World of Warcraft: Wrath of the 
 
 Use this project to test route planning and automated gathering on a private or local server where you have permission. Navigator reads client memory and can load a 32-bit input DLL into the game. It targets the Windows 3.3.5a client, build 12340. Other builds may fail verification.
 
+## Windows setup
+
+[Download Navigator with setup](https://github.com/HighCard9/icc-navigator/releases/download/v0.24.0/ICC-Navigator-0.24.0-Windows-x64.zip). Extract the entire ZIP to a writable folder outside WoW. Open `ICCNavigator.exe`. On a new installation, choose your 3.3.5a game folder, select your areas and click **Set up maps**. The wizard reads the local game archives and puts the results beside Navigator. Allow at least 6 GB free. Building large areas can take hours.
+
+Run `NavigatorSetup.exe` again to add an area or repair generated files. Completed stages are cached in `.setup`. Stopping during a stage means that stage starts over. Keep the cache for faster repairs and access to backups of replaced files. Setup supports Northrend, Eastern Kingdoms, Kalimdor, Outland and Icecrown Citadel.
+
 ## Build on Windows
 
 Install [Zig 0.13.0](https://ziglang.org/download/#release-0.13.0) for 64-bit Windows and add its folder to PATH. Open PowerShell in the repository root and run
@@ -18,9 +24,11 @@ Install [Zig 0.13.0](https://ziglang.org/download/#release-0.13.0) for 64-bit Wi
 
 If Zig isn't on PATH, run `.\build.ps1 -Zig "C:\Tools\zig\zig.exe"` with your own path. The script runs offline checks and builds the programs in `bin`. Keep `ICCNavigator.exe`, `ICCInputHost32.exe` and `ICCInput32.dll` together.
 
+The standard build uses your existing map files. The [Windows release](https://github.com/HighCard9/icc-navigator/releases/tag/v0.24.0) includes a Tools folder and a separate source archive for the TrinityCore tools. For the optional wizard, run `./build.ps1 -ExtractionTools "C:\Tools\TrinityCore"` with the four supported 3.3.5 Windows extractors and their `licenses` directory. The build checks the exact SHA-256 values in `tools/SetupEngine.cs` before copying any executables. Use the 64-bit .NET Framework 4.x compiler on Windows. Third-party executables and game data are excluded from Git.
+
 ## First run
 
-1. Copy your compatible navigation data into `bin/data/`. Keep the `maps`, `vmaps` and `mmaps` subfolders and their model files together. If you already have a working Navigator installation, copy its **data** folder here. Game data is excluded from this repository.
+1. Run the wizard if included, or copy your compatible `maps`, `vmaps` and `mmaps` folders into `bin/data/`. Keep the model files with their tiles.
 2. Log in to your character. Bind **2** to Wrath or your attack, **3** to a self-heal and a separate key to your flying mount. Close chat.
 3. Open `bin/ICCNavigator.exe`, click **Refresh**, select the client and click **Attach**.
 4. Open **Gather**, match the mount key and profession filters to your character, then draw a short loop or click **Load loop** to open a route for your current map.
