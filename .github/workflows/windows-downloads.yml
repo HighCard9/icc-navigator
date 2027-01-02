@@ -1,0 +1,35 @@
+name: Windows download badge
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency: windows-download-badge
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Count public Navigator ZIP downloads and update only the stats branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          count=$(gh api --paginate "$repo/releases?per_page=100" |
+            jq -es '[.[][] | select(.draft == false) | .assets[] |
+              select(.name | test("^ICC-Navigator-.*-Windows-x64[.]zip$")) |
+              .download_count] | add // 0')
+          file="$repo/contents/windows.json"
+          old=$(gh api "$file?ref=download-stats")
+          new=$(printf '{"schemaVersion":1,"label":"Windows downloads","message":"%s","color":"2563eb"}\n' "$count" | base64 -w0)
+          if [[ "$new" != "$(jq -r '.content' <<< "$old" | tr -d '\n')" ]]; then
+            gh api -X PUT "$file" -f branch=download-stats -f sha="$(jq -r .sha <<< "$old")" \
+              -f message="Update Windows downloads to $count" -f content="$new" --silent
+          fi
