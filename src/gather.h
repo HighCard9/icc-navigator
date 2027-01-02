@@ -101,6 +101,8 @@ struct GatherObservation {
 };
 
 struct GatherCommand {
+  bool recheckingNode = false;
+  const char *approachExit = nullptr;
   bool rejoinChanged = false;
   GatherPhase phase = GatherPhase::Idle;
   bool moving = false, faceNode = false, interact = false, arrivedHold = false;
@@ -308,6 +310,7 @@ class GatherController {
   };
   std::vector<PassMark> passedMarks_;
   uint64_t targetGuid_ = 0;
+  uint64_t missingSince_ = 0;
   uint64_t combatScanWait_ = 0;
   const NearbySnapshot *scan_ = nullptr;
   uint64_t selfGuid_ = 0;
@@ -385,6 +388,7 @@ class GatherController {
   }
 
   void enter(GatherPhase phase, uint64_t now, const char *status) {
+    missingSince_ = 0;
     if (phase == GatherPhase::Rejoin || phase_ == GatherPhase::Rejoin) {
       rejoinProgressAt_=0;rejoinBest_=1e9f;rejoinChanges_=0;
       hasRejoinGoal_ = false;
@@ -691,7 +695,7 @@ public:
   bool harvestAttempted() const { return harvestAttempted_; }
   void resumeInput(uint64_t elapsed) {
     for(auto t:{&phaseAt_,&interactAt_,&harvestStartAt_,&lootAt_,&harvestProgressAt_,
-                &mountAt_,&attackAt_,&stepCloserAt_,&combatScanWait_,&rejoinProgressAt_})
+                &mountAt_,&attackAt_,&stepCloserAt_,&combatScanWait_,&rejoinProgressAt_,&missingSince_})
       if(*t) *t+=elapsed;
     flight_.reset();
   }
@@ -1097,16 +1101,31 @@ public:
     if (phase_ == GatherPhase::Takeoff) {
       applyTakeoff();
     } else if (phase_ == GatherPhase::Descend) {
+      const bool missing = targetGuid_ && !findNode(nodes,targetGuid_) &&
+          gatherHorizontal(obs.player.position,target_.position) <= kGatherScanHoldYards;
+      if (!missing) missingSince_ = 0;
       if (targetGuid_ &&
           nodeContestedByPlayer(obs.scan, target_.position, obs.player.guid)) {
+        cmd.approachExit = "Another player at node";
         skipNode(targetGuid_, now);
         targetGuid_ = 0;
         enter(GatherPhase::Takeoff, now,
               "Another player is at the node; taking off to rejoin.");
         applyTakeoff();
-      } else if (targetGuid_ && !findNode(nodes, targetGuid_) && obs.scan.valid &&
-          gatherHorizontal(obs.player.position, target_.position) <=
-              kGatherScanHoldYards) {
+      } else if (missing) {
+        // One dropped scan should not discard a live herb or vein. Hold
+        // position while checking again, without interacting with stale data.
+        if (!missingSince_ || now < missingSince_) missingSince_ = now;
+        const bool confirmed = obs.scan.valid && obs.scan.complete &&
+            obs.scan.timeMs >= missingSince_ && obs.scan.timeMs <= now;
+        if (now - missingSince_ < (confirmed ? 650u : 1800u)) {
+          cmd.phase = phase_;
+          cmd.recheckingNode = true;
+          cmd.status = "Rechecking node visibility.";
+          return cmd;
+        }
+        cmd.approachExit = confirmed ? "Node missing after fresh scans" :
+                                       "Node visibility could not be confirmed";
         skipNode(targetGuid_, now);
         targetGuid_ = 0;
         enter(GatherPhase::Takeoff, now, "Node lost; taking off to rejoin.");
@@ -1126,6 +1145,7 @@ public:
         flight_.reset();
         flightState_ = FlightSubState::Idle;
         if (gatherHorizontal(obs.player.position,target_.position) > kFlightLandFarYards) {
+          cmd.approachExit = "Grounded too far from node";
           skipNode(targetGuid_,now);
           targetGuid_ = 0;
           scanAfter_ = now + 8000;

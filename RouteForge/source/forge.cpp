@@ -437,7 +437,72 @@ struct MapCheck {
    path[i-1]=rows[i-1][k].p;
   }
   if(!simple(path,false))throw runtime_error("Low lanes cross.");
+  // The offset search can leave kinks where the route changes lanes.
+  // Relax turns cyclically, including the closing edge. Recheck both
+  // incident chords before accepting a move and limit total lateral drift.
+  const Loop original=path;
+  for(int pass=0;pass<6;++pass){
+   for(int step=0;step<n;++step){
+    int i=pass%2?n-1-step:step;
+    P a=path[(i+n-1)%n],b=path[i],c=path[(i+1)%n];
+    if(turn(a,b,c)>.995f)continue;
+    P middle=mixp(a,c,len(a,b)/(len(a,b)+len(b,c)));
+    for(float strength:{.55f,.25f,.1f}){
+     P q=mixp(b,middle,strength);
+     if(len(q,original[i])>5.f || !project(q))continue;
+     if(!lowEdge(a,q)||!lowEdge(q,c))continue;
+     path[i]=q;
+     break;
+    }
+   }
+  }
+  if(!simple(path,false))path=original;
   l.swap(path);
+ }
+ // A periodic cubic B-spline shares position, tangent and curvature at
+ // every span boundary, including the one between the last and first spans.
+ // The original lanes guide the curve; they are not steering targets.
+ Loop curveLoop(const Loop& knots,bool wide){
+  const int n=int(knots.size());
+  Loop fine;
+  for(int i=0;i<n;++i){
+   auto a=knots[(i+n-1)%n],b=knots[i],c=knots[(i+1)%n],d=knots[(i+2)%n];
+   int steps=max(8,int(ceil(max({len(a,b),len(b,c),len(c,d)})/1.5f)));
+   for(int j=0;j<steps;++j){
+    double t=double(j)/steps,u=1-t;
+    double wa=u*u*u/6,wb=(4-6*t*t+3*t*t*t)/6;
+    double wc=(4-6*u*u+3*u*u*u)/6,wd=t*t*t/6;
+    fine.push_back({float(wa*a.x+wb*b.x+wc*c.x+wd*d.x),
+                    float(wa*a.y+wb*b.y+wc*c.y+wd*d.y),0});
+   }
+  }
+  // Space the XML samples by distance along the curve. Divide the entire
+  // perimeter evenly so the closing segment is the same length as the rest.
+  // Widen bends in distance space, so closely packed knots do not
+  // concentrate a full turn into a few yards. Refit and recheck once.
+  const double total=lengthOf(fine);
+  const int count=max(8,int(ceil(total/(wide?20.0:5.0))));
+  Loop curve;
+  double along=0;
+  for(size_t i=0;i<fine.size();++i){
+   P a=fine[i],b=fine[(i+1)%fine.size()];
+   double span=len(a,b);
+   while(span>0 && curve.size()<size_t(count) && curve.size()*total/count<along+span){
+    P q=mixp(a,b,float((curve.size()*total/count-along)/span));
+    // Validate the coordinates that the six-significant-digit XML will use.
+    q.x=stof(formatGathererFloat(q.x));
+    q.y=stof(formatGathererFloat(q.y));
+    curve.push_back(q);
+   }
+   along+=span;
+  }
+  if(curve.size()!=size_t(count)||!simple(curve,false))
+   throw runtime_error("Invalid closed flight curve.");
+  if(wide)return curveLoop(curve,false);
+  for(size_t i=0;i<curve.size();++i)
+   if(!strip(curve[i],curve[(i+1)%curve.size()]))
+    throw runtime_error("Unchecked curve near "+coord(curve[i]));
+  return curve;
  }
  void validate(Loop &l,float grade){
  soften(l);
@@ -454,6 +519,13 @@ struct MapCheck {
  }
  if(simple(eased,false))l.swap(eased);
  skirtObstacles(l);
+ Loop lanes=l;
+ try{validateCurve(l,grade,true);}
+ catch(const runtime_error&){l=lanes;validateCurve(l,grade,false);}
+ }
+ void validateCurve(Loop& l,float grade,bool wide){
+ l=curveLoop(l,wide);
+ int n=int(l.size());
  struct Sample {float t,low;};
  vector<vector<Sample>> samples(n);
  vector<float> floor(n,-1e8f);
@@ -631,7 +703,7 @@ int run(){
    for(float gap:heights)high+=max(0.f,gap-18.f);
    float value=covered*85.f-distance-.95f*vertical-75.f*turnCost-16.f*flightVerticalReversals(test,true)
                -100.f*high/heights.size()-6.f*max(0.f,heights.back()-30.f)
-               -100.f*max(0.f,sharpest-25.f);
+               -100.f*max(0.f,sharpest-6.f);
    ostringstream line;
    line<<(variant>=2?"Contour ":"")<<(variant%2?"Cluster":"Standard")<<" loop: "<<covered<<"/"<<sites.size()
        <<" within "<<radius<<" yd in 3D, "<<int(distance)<<" yd flown, "

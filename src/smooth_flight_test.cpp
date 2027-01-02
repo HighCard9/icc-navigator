@@ -19,6 +19,16 @@
 #include <iostream>
 
 int main() {
+  // Sweep through the closing bend. A tiny change of progress must not
+  // snap the steering target to the next six-yard lookahead interval.
+  PatrolLoop square;
+  square.setPoints({{0,0,10},{100,0,10},{100,100,10},{0,100,10}});
+  auto prior = flightPursuit(square,340.f);
+  for (int step=1; step<=7000; ++step) {
+    auto next = flightPursuit(square,340.f+step*.01f);
+    assert(gatherDistance3d(prior,next)<.25f);
+    prior = next;
+  }
   uint32_t seq = 0xffff0000;
   for (int x = -120; x <= 120; ++x)
     for (int y = -120; y <= 120; ++y) {

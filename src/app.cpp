@@ -1874,20 +1874,19 @@ void gatherTick(WowClient &client, uint64_t now) {
     Position ground{};
     bool haveGround = nav.pick(node.x, node.y, node.z + 60.f, ground) ||
                       nav.pick(node.x, node.y, node.z, ground);
+    world.prewarm(node);
+    const auto groundTile = world.groundAt(node.x, node.y).terrain;
     if (haveGround && ground.z - node.z >= 8.f)
       return true;
-    world.prewarm(node);
-    if (world.isUnderCover(node))
+    if (!world.isUnderCover(node)) return false;
+    // A canopy above a herb need not obstruct a short, lateral approach.
+    // Require a verified landing footprint and a clear incoming chord.
+    if (!groundTile.known || groundTile.hole ||
+        groundTile.z - node.z >= 8.f ||
+        (groundTile.liquid && groundTile.water >= node.z - 1.f) ||
+        gatherHorizontal(client.state.position, node) > 60.f)
       return true;
-    if (vmaps.loaded()) {
-      vmaps.prepare(node);
-      Position sky{node.x, node.y, node.z + 90.f};
-      Position nearNode{node.x, node.y, node.z + 1.2f};
-      auto hit = vmaps.raycast(sky, nearNode);
-      if (hit.hit && hit.point.z >= node.z + 6.f)
-        return true;
-    }
-    return false;
+    return !spatial::nodeApproach(world, client.state.position, node).clear;
   });
   refreshMobThreats(now);
   auto routeFn = [&](Position a, Position b) {
@@ -2004,6 +2003,9 @@ void gatherTick(WowClient &client, uint64_t now) {
   const auto beforeStep = gather.phase();
   const auto interruptedGuid = gather.targetGuid();
   auto cmd = gather.step(obs, now, routeFn, pickFn);
+  if (cmd.approachExit)
+    moveDiag.event(now, "node-skip", std::string(cmd.approachExit) +
+                    " guid=" + std::to_string(interruptedGuid));
   if(cmd.rejoinChanged){
     invalidateFlightPlan();patrolEscape={};forwardStall={};gatherHasGoal=false;
     moveDiag.event(now,"replan",cmd.status);
@@ -2023,6 +2025,15 @@ void gatherTick(WowClient &client, uint64_t now) {
   if (!client.state.valid) {
     recordMovementTick(now, client.state, gatherPhaseName(cmd.phase),
                        cmd.interact);
+    return;
+  }
+  if (cmd.recheckingNode) {
+    commandIdle();
+    lastFlightCmd = {};
+    invalidateFlightPlan();
+    forwardStall = {};
+    patrolEscape = {};
+    recordMovementTick(now, client.state, "RecheckNode", false);
     return;
   }
   if (cmd.phase != lastGatherPhase) {
@@ -2099,7 +2110,9 @@ void gatherTick(WowClient &client, uint64_t now) {
     // leaves Land. Keep departure independent of all transit overrides.
     const bool patrolAir = client.state.flying &&
         (cmd.phase == GatherPhase::Patrol || cmd.phase == GatherPhase::Rejoin);
-    if (!patrolAir) {
+    const bool nodeFlight = client.state.flying && cmd.phase == GatherPhase::Descend &&
+                            gather.targetGuid();
+    if (!patrolAir && !nodeFlight) {
       patrolEscape = {};
       forwardStall = {};
     }
@@ -2117,10 +2130,8 @@ void gatherTick(WowClient &client, uint64_t now) {
         gather.targetGuid()
             ? gatherHorizontal(client.state.position, gather.targetPosition())
             : 1e9f;
-    const bool nearNode = cmd.phase == GatherPhase::Descend &&
-                          gather.targetGuid() && client.state.flying &&
-                          nodeHoriz <= kFlightApproachHorizYards;
-    if (nearNode && approachProgress.expired(gather.targetGuid(),
+    const bool nearNode = nodeFlight && nodeHoriz <= kFlightApproachHorizYards;
+    if (nodeFlight && approachProgress.expired(gather.targetGuid(),
             gatherDistance3d(client.state.position, gather.targetPosition()), now)) {
       invalidateFlightPlan();
       gather.abandonAndAdvance(now, "No progress toward node. Rejoining.");
@@ -2128,11 +2139,17 @@ void gatherTick(WowClient &client, uint64_t now) {
       moveDiag.event(now, "flight", "Node approach stalled for 6.5 seconds");
       return;
     }
-    if (!nearNode && cmd.phase != GatherPhase::Descend)
+    if (!nodeFlight)
       approachProgress = {};
     const auto approach = nearNode && !launching && !fly.back
         ? spatial::nodeApproach(world, client.state.position, gather.targetPosition())
         : spatial::NodeApproach{};
+    const bool approachTravel = nodeFlight && !launching && !approach.centered &&
+                                fly.state != FlightSubState::Land;
+    if (nodeFlight && !approachTravel) {
+      patrolEscape = {};
+      forwardStall = {};
+    }
     auto noteCorridor = [&](float top) {
       corridorTop = std::max(corridorTop, top);
       haveCorridor = true;
@@ -2389,7 +2406,8 @@ void gatherTick(WowClient &client, uint64_t now) {
     }
     const bool wasEscaping = patrolEscape.active;
     const bool wedged = forwardStall.update(here,lastFlightCmd.aim,
-        patrolAir && !launching && !wasEscaping && lastFlightCmd.forward,now);
+        (patrolAir || approachTravel) && !launching && !wasEscaping &&
+        lastFlightCmd.forward,now);
     if(wedged){
       invalidateFlightPlan();
       patrolEscape.anchor=here;
@@ -2408,12 +2426,13 @@ void gatherTick(WowClient &client, uint64_t now) {
       }
       return true;
     };
-    const bool escaping = patrolAir && patrolEscape.update(
-        here, routeAim, client.state.facing, now, holdFlight || fly.back, exitClear);
+    const bool escaping = (patrolAir || approachTravel) && patrolEscape.update(
+        here, routeAim, client.state.facing, now,
+        wedged || (patrolAir && (holdFlight || fly.back)), exitClear);
     if (escaping) {
       if (!wasEscaping) {
         invalidateFlightPlan();
-        moveDiag.event(now, "unstick", patrolEscape.vertical
+        moveDiag.event(now, "unstick", approachTravel ? "Blocked node approach, trying a clear exit" : patrolEscape.vertical
                            ? "Blocked patrol, changing altitude"
                            : "Blocked patrol, following clear side exit");
       }
@@ -2430,7 +2449,7 @@ void gatherTick(WowClient &client, uint64_t now) {
                        here.y + 4.f * std::sin(client.state.facing), here.z};
         fly.forward = exitClear(here, ahead);
       }
-      fly.status = "Clearing a blocked patrol leg.";
+      fly.status = approachTravel ? "Clearing a blocked node approach." : "Clearing a blocked patrol leg.";
     } else if (wasEscaping) {
       // Reacquire the route next tick. Never reuse the unchecked raw aim.
       fly.forward = fly.ascend = fly.descend = fly.back = false;
@@ -2438,7 +2457,7 @@ void gatherTick(WowClient &client, uint64_t now) {
     } else if (fly.back || fly.state == FlightSubState::StuckRecover) {
       // The controller requests a timed back-out. Check the space behind
       // the character before reversing near a trunk.
-      if ((patrolAir || launching) && fly.back) {
+      if ((patrolAir || nodeFlight || launching) && fly.back) {
         Position rear{here.x - 4.f * std::cos(client.state.facing),
                       here.y - 4.f * std::sin(client.state.facing), here.z};
         fly.back = exitClear(here, rear);

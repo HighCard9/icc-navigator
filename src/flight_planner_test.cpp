@@ -203,6 +203,24 @@ int main() {
     assert(!watch.retrying(stuck,aim,5550));
     assert(!watch.update(stuck,aim,false,7000));
   }
+  // Reproduce the stationary Sholazar approach. A repeated partial path
+  // must not send the character straight back into the same branch.
+  {
+    const Position here{5459.6f,5142.56f,-121.395f};
+    const Position aim{5461.15f,5156.45f,-121.824f};
+    ForwardStall stall;
+    PatrolEscape escape;
+    ApproachProgress progress;
+    assert(!progress.expired(7,28.f,100));
+    assert(!stall.update(here,aim,true,100));
+    assert(stall.update(here,aim,true,1000));
+    escape.anchor=here;
+    escape.blockedAt=680;
+    auto clear=[&](Position a,Position b){return !stall.retrying(a,b,1000);};
+    assert(escape.update(here,aim,1.46f,1000,true,clear));
+    assert(!escape.vertical && clear(here,escape.target));
+    assert(progress.expired(7,28.f,6600));
+  }
   // Patrol stalled beside a palm after a successful harvest. A changing
   // route goal must not cancel the side exit halfway through the turn.
   {

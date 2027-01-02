@@ -2063,6 +2063,23 @@ int main() {
   assert(hoverTick.descend);
   assert(!hoverTick.mount);
   assert(!hoverTick.interact);
+  // A missing scan while descending must neither abandon a live herb
+  // immediately nor attempt to harvest from an old observation.
+  auto lost = hoverHerb;
+  auto gap = obs;
+  gap.scan.objects.clear();
+  gap.scan.complete = true;
+  gap.scan.timeMs = 90;
+  auto heldNode = hoverHerb.step(gap,90,route,pick);
+  assert(heldNode.recheckingNode && !heldNode.interact && !heldNode.moving);
+  assert(hoverHerb.targetGuid() == 503);
+  assert(lost.step(gap,90,route,pick).recheckingNode);
+  gap.scan.timeMs = 810;
+  assert(!lost.step(gap,810,route,pick).recheckingNode);
+  assert(lost.targetGuid() == 0);
+  obs.scan.timeMs = 110;
+  assert(!hoverHerb.step(obs,110,route,pick).recheckingNode);
+  assert(hoverHerb.targetGuid() == 503);
   player.position = at(20, 0, 4);
   player.flying = false;
   player.canFly = true;

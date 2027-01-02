@@ -7,6 +7,8 @@ Use the [Windows release or build from source](../README.md). For the Windows ZI
 3. Open the newest folder in `bin/RouteForge/output/`. Check `Preview.svg` and `Route.txt`. Green dots are herbs and orange dots are ore.
 4. In Navigator, select **Route → Load loop** and open the XML while in Northrend. Leave **Level flight Z** off for a checked RouteForge loop. Match your Gather filters to the route.
 
+The Windows ZIP includes a ready-to-load loop in `Routes/Sholazar Basin - Curved.xml`. You only need CSVs to generate new routes. RouteForge fits a continuous curve around the loop, including the closing turn, and checks the exported segments against terrain and collision data. Regenerate older loops to apply the new curves.
+
 RouteForge aims for 14–18 yards above sampled terrain or water while patrolling. It checks paths on both sides of trunks and tests the flying space beneath branches. The target is not a hard ceiling. Steep terrain and blocked passages may require higher flight. The search radius controls which sites count toward coverage, independently of flight height. See `Route.txt` for the minimum, median and peak clearance of each candidate.
 
 The terrain buffer cannot predict nearby enemies or guarantee aggro avoidance. Navigator controls the final descent to each live node. Existing XML files keep their original heights until you generate a new loop.

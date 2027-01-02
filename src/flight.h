@@ -208,17 +208,21 @@ inline void applyTransitAltitude(FlightCommand &fly, float currentZ,
 // point behind the player even when the next segment is straight ahead.
 inline Position flightPursuit(const PatrolLoop &loop, float progress) {
   const Position start = loop.pointAt(progress);
-  Position best = loop.pointAt(progress + 12.f);
+  // Fade out distant samples as the bend tightens. A hard cutoff used
+  // to move the aim by six yards from one tick to the next.
+  float reach = 12.f;
+  float weight = 1.f;
   for (float d = 18.f; d <= kFlightLookaheadYards; d += 6.f) {
     const Position end = loop.pointAt(progress + d);
     const Position mid = loop.pointAt(progress + d * .5f);
     const float deviation = std::hypot(mid.x - .5f * (start.x + end.x),
                                        mid.y - .5f * (start.y + end.y));
-    if (deviation > 5.f)
-      break;
-    best = end;
+    float t = std::clamp((6.f-deviation)/3.f,0.f,1.f);
+    weight = std::min(weight,t*t*(3.f-2.f*t));
+    reach += 6.f*weight;
+    if (weight == 0.f) break;
   }
-  return best;
+  return loop.pointAt(progress + reach);
 }
 
 class FlightController {
