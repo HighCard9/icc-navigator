@@ -1,5 +1,15 @@
 # ICC Navigator — WoW 3.3.5a Gathering Bot
 
+[![Release](https://img.shields.io/github/v/release/HighCard9/icc-navigator?label=Release&color=2563eb&style=flat)](https://github.com/HighCard9/icc-navigator/releases/latest)
+[![Windows downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FHighCard9%2Ficc-navigator%2Fdownload-stats%2Fwindows.json)](https://github.com/HighCard9/icc-navigator/releases)
+![README views](https://komarev.com/ghpvc/?username=HighCard9-icc-navigator&label=README%20views&color=2563eb)
+
+[![Stars](https://img.shields.io/github/stars/HighCard9/icc-navigator?label=Stars&color=2563eb&style=flat)](https://github.com/HighCard9/icc-navigator/stargazers)
+[![Forks](https://img.shields.io/github/forks/HighCard9/icc-navigator?label=Forks&color=2563eb&style=flat)](https://github.com/HighCard9/icc-navigator/forks)
+[![Watchers](https://img.shields.io/github/watchers/HighCard9/icc-navigator?label=Watchers&color=2563eb&style=flat)](https://github.com/HighCard9/icc-navigator/watchers)
+[![Open issues](https://img.shields.io/github/issues-raw/HighCard9/icc-navigator?label=Open%20issues&color=2563eb&style=flat)](https://github.com/HighCard9/icc-navigator/issues)
+[![Last commit](https://img.shields.io/github/last-commit/HighCard9/icc-navigator?label=Last%20commit&color=2563eb&style=flat)](https://github.com/HighCard9/icc-navigator/commits/main)
+
 ICC Navigator automates Mining and Herbalism in World of Warcraft: Wrath of the Lich King (WotLK 3.3.5a). It follows gathering routes, steers around terrain and resumes gathering after combat. The included RouteForge 2.1 tool builds Northrend routes from local herb and ore locations.
 
 [Join the support Discord](https://discord.gg/QQkmWdKJ96) · [RouteForge guide](RouteForge/README.md) · [CPAL 1.0](LICENSE)
